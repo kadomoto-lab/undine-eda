@@ -26,14 +26,15 @@ Kinds (one row each) and their impact:
     pdk_variant_removed (cell "")              a variant of [pdk] variants dropped                    breaking
 
 A cell renamed through [renames] is compared with its old self for every row below `renamed`. Internal cells get no
-row: their geometry reaches the exported cells through the layout's content and outline.
+row: their geometry reaches the exported cells through the layout's content and outline. Without [exports] every cell
+is exported but a generated PCell variant (Side.variants), as in the check report's cells.
 """
 from __future__ import annotations
 
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from undine.store import cas
@@ -66,11 +67,35 @@ class Side:
                         out[p[: -len(suf)]].append(view)
         return dict(sorted(out.items()))
 
+    _variants: set[str] | None = field(default=None, init=False, repr=False, compare=False)
+
     def exported(self) -> set[str]:
-        """The cells a consumer may place: [exports], every cell without it (or without a manifest)."""
+        """The cells a consumer may place: [exports], else (or without a manifest) every cell but the generated PCell
+        variants (variants()), as the check report's cells say: a variant regenerated under another name is no cell
+        removed and added, its parent's layout shows the change."""
         cells = set(self.cells)
         ex = self.manifest.exports if self.manifest is not None else None
-        return cells if ex is None else cells & set(ex)
+        return cells - self.variants() if ex is None else cells & set(ex)
+
+    def variants(self) -> set[str]:
+        """The top-level cells taken as generated PCell variants when [exports] is absent (checkreport's rule,
+        variant_candidate: a layout and nothing else, no intent file, and sdl.generated_cells says so); none when no
+        cell is a layout only or the layouts cannot be read (the layout comparison then says why)."""
+        if self._variants is None:
+            from undine.store import checkreport
+            only = {c for c, v in self.cells.items() if v == ["layout"] and f"{c}.intent.yaml" not in self.files}
+            self._variants = set()
+            if only:
+                tmp = Path(tempfile.mkdtemp(prefix="undine-celldiff-"))
+                try:
+                    cas.install({k: v for k, v in self.files.items() if "/" not in k and k.endswith(".oas")},
+                                tmp / "lib")
+                    self._variants = only & (checkreport._generated(tmp / "lib") or set())
+                except (OSError, cas.StoreError):
+                    pass
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+        return self._variants
 
     def text(self, path: str) -> str | None:
         """The file's text; None when the tree has no such file, or its store object cannot be read."""

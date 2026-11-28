@@ -36,11 +36,13 @@ def _sym(*pins, template: str = "") -> str:
     return out
 
 
-def _mf(version: str, exports=("inv",), more: str = "", include=("*.sch", "*.sym", "*.oas"), repo: str = "") -> str:
+def _mf(version: str, exports: tuple | None = ("inv",), more: str = "", include=("*.sch", "*.sym", "*.oas"),
+        repo: str = "") -> str:
     return (f'[package]\nname = "analog_ip"\nversion = "{version}"\nlicense = "Apache-2.0"\nrepository = "{repo}"\n'
             f'[pdk]\nfamily = "sky130"\nvariants = ["sky130A"]\ncommits = ["{PDK_COMMIT}"]\n'
-            f'built_with = "{PDK_COMMIT}"\n[exports]\ncells = [{", ".join(json.dumps(c) for c in exports)}]\n'
-            f'[files]\ninclude = [{", ".join(json.dumps(i) for i in include)}]\n{more}')
+            f'built_with = "{PDK_COMMIT}"\n'
+            + ("" if exports is None else f'[exports]\ncells = [{", ".join(json.dumps(c) for c in exports)}]\n')
+            + f'[files]\ninclude = [{", ".join(json.dumps(i) for i in include)}]\n{more}')
 
 
 INV = {"inv.sym": _sym(("a", -40, 0, "in"), ("y", 40, 0, "out")), "inv.sch": _sch()}
@@ -193,6 +195,7 @@ def test_a_previous_tree_that_differs_from_its_index_line_is_a_problem(tmp_path,
             f"{c100[:12]}: the previous version cannot be compared")
     assert _problems(rep, "semver") == [want]
     assert (rep["semver"]["state"], rep["semver"]["why"], rep["semver"]["passed"]) == ("error", want, False)
+    assert f"  semver   error: {want}" in capsys.readouterr().out
 
 
 def test_semver_previous_falls_back_to_the_release_tags_before_the_package_is_in_an_index(tmp_path):
@@ -322,12 +325,14 @@ def test_offline_without_an_index_copy_takes_the_tags_with_a_warning(tmp_path):
     assert _check(store, prj, d, "1.0.1")["semver"]["previous"]["source"] == "index"
 
 
-def test_a_version_whose_tree_cannot_be_read_has_semver_state_error_and_no_second_problem(tmp_path):
+def test_a_version_whose_tree_cannot_be_read_has_semver_state_error_and_no_second_problem(tmp_path, capsys):
     store, prj, d = _lib(tmp_path)
     _version(prj, d, "1.0.0")
     _version(prj, d, "1.0.1", {"lfs.sch": "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64
                                + "\nsize 9\n"})
+    capsys.readouterr()
     rep = _check(store, prj, d, "1.0.1")
+    assert "  semver   error: this version's tree could not be read (see files)" in capsys.readouterr().out
     assert rep["package"]["tree"] is None
     assert (rep["semver"]["state"], rep["semver"]["why"], rep["semver"]["passed"]) == (
         "error", "this version's tree could not be read (see files)", False)
@@ -531,6 +536,10 @@ def test_spec_results_that_changed_are_listed(tmp_path, monkeypatch):
          "after": {"status": "met", "value": 41.0, "margin": 1.0}},
         {"cell": "inv", "id": "pm", "before": None, "after": {"status": "not met", "value": 30, "margin": None}}]
     assert semvercheck.specs_changed({"comp": before["inv"]}, before, {"comp": "inv"}) == []
+    moved = {"inv": {"specs": {"results": [{**_spec(40.0), "margin": 2.0}]}}}   # the limit moved: the margin alone
+    assert semvercheck.specs_changed({"inv": {"specs": {"results": [_spec(40.0)]}}}, moved) == [
+        {"cell": "inv", "id": "gain", "before": {"status": "met", "value": 40.0, "margin": 1.0},
+         "after": {"status": "met", "value": 40.0, "margin": 2.0}}]
     store, prj, d = _lib(tmp_path)
     _version(prj, d, "1.0.0")
     value = {"v": 40.0}
@@ -555,6 +564,13 @@ def test_spec_results_that_changed_are_listed(tmp_path, monkeypatch):
     assert _cli(store, "check", str(d), "--offline", "--previous-report", str(given)) == 0
     sv = _report_of(prj, version="1.0.1")["semver"]
     assert sv["specs"]["report"] == "option" and sv["specs_changed"][0]["before"]["value"] == 38.0
+    for key, other in (("version", "0.9.0"), ("commit", "0" * 40)):     # another version or commit: not used
+        given.write_text(json.dumps({**rep, "package": {**rep["package"], key: other}}))
+        assert _cli(store, "check", str(d), "--offline", "--previous-report", str(given)) == 0
+        out = _report_of(prj, version="1.0.1")
+        assert out["semver"]["specs"] == {"state": "done", "report": "local"}, key   # the project's own instead
+        assert (f"the previous report <--previous-report given.json> is not used: it is for {key} {other!r}, the "
+                f"previous version's is {sv['previous'][key]!r}") in [w["message"] for w in out["warnings"]], key
     rep["package"]["tree"] = "sha256:" + "1" * 64
     first.write_text(json.dumps(rep))
     assert _cli(store, "check", str(d), "--offline") == 0
@@ -612,6 +628,107 @@ def test_the_semver_report_holds_no_machine_path(tmp_path):
     assert str(tmp_path).encode() not in data and b"_prev" not in data
 
 
+def test_a_previous_report_named_outside_the_project_puts_no_path_in_the_report(tmp_path, monkeypatch):
+    from undine.checks import pkgcheck
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "1.0.0")
+
+    def rows(c, e):
+        return {**_clean(c, e), "specs": _done(results=[_spec(40.0)])} if c == "inv" else {}
+    monkeypatch.setattr(pkgcheck, "run", _runner(rows))
+    assert _cli(store, "check", str(d), "--offline") == 0
+    _version(prj, d, "1.0.1")
+    ci = tmp_path / "srv" / "ci-artifacts"
+    ci.mkdir(parents=True)
+    other = ci / "old.json"
+    other.write_text(json.dumps({"package": {"name": "analog_ip", "version": "1.0.0", "commit": "0" * 40}}))
+    out = prj.path / ".undine" / "check" / "analog_ip-1.0.1" / checkreport.FILE
+    for given, want in ((ci / "missing.json", "--previous-report missing.json: no such file"),
+                        (other, "the previous report <--previous-report old.json> is not used: it is for commit ")):
+        assert _cli(store, "check", str(d), "--offline", "--previous-report", str(given)) == 0
+        rep = _report_of(prj, version="1.0.1")
+        assert any(w["message"].startswith(want) for w in rep["warnings"] if w["check"] == "semver"), want
+        assert rep["semver"]["specs"]["report"] == "local"
+        assert b"ci-artifacts" not in out.read_bytes()
+
+
+def test_the_name_v_tag_wins_over_the_v_tag_of_one_version(tmp_path):
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "1.0.0")
+    named = _version(prj, d, "1.0.0", {"inv.sym": _sym(("a", -40, 0, "in"), ("y", 40, 0, "out"), ("en", 0, 40))},
+                     tag="analog_ip-v1.0.0")
+    _version(prj, d, "1.0.1", {"inv.sym": INV["inv.sym"]})              # as v1.0.0: the en pin gone since the other
+    sv = _check(store, prj, d, "1.0.1")["semver"]
+    assert (sv["previous"]["tag"], sv["previous"]["commit"]) == ("analog_ip-v1.0.0", named)
+    assert _kinds(sv) == [("inv", "symbol_pin_removed", "major")]
+
+
+def test_a_problem_lists_three_changes_and_counts_the_rest(tmp_path):
+    store, prj, d = _lib(tmp_path, {**INV, "inv.sym": _sym(*[(n, i * 20, 0) for i, n in enumerate("abcde")])})
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1", {"inv.sym": _sym(("z", 0, 40))})
+    got = _problems(_check(store, prj, d, "1.0.1"), "semver")
+    assert len(got) == 1 and got[0].endswith("inv: symbol pin a removed; inv: symbol pin b removed; inv: symbol pin c "
+                                             "removed and 3 more: raise [package] version, or undo the change"), got
+
+
+def test_an_index_line_of_an_unreachable_repository_is_read_from_the_publishers_own_offline(tmp_path, monkeypatch):
+    url = "https://example.invalid/acme/analog_ip.git"
+    w = World(tmp_path)
+    w.default()
+    store, prj, d = _lib(tmp_path)
+    c100 = _version(prj, d, "1.0.0")
+    line = {**_line(prj, "1.0.0", c100), "git": url}
+    w.append(line)
+    ix.Index(str(w.index)).update()
+    (d / "inv.sym").write_text(_sym(("a", -40, 0, "in")))
+    _manifest(d, _mf("1.0.2", repo=url))
+    _release(prj, "1.0.2")
+    _git(prj.path, "tag", "v1.0.2")
+    assert cas.read_tree(line["tree"]) is None                          # the store has no record of the tree
+    real = gitsrc.fetch
+
+    def fetch(u, *a, **k):
+        assert "example.invalid" not in str(u), "fetched the line's repository"
+        return real(u, *a, **k)
+    monkeypatch.setattr(gitsrc, "fetch", fetch)
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    sv = _check(store, prj, d, "1.0.2")["semver"]
+    assert (sv["previous"]["version"], sv["previous"]["source"], sv["previous"]["commit"]) == ("1.0.0", "index", c100)
+    assert sv["previous"]["tree"] == line["tree"]
+    assert _kinds(sv) == [("inv", "symbol_pin_removed", "major")]
+
+
+def test_a_store_record_whose_objects_are_gone_is_read_again(tmp_path):
+    w = World(tmp_path)
+    w.default()
+    store, prj, d = _lib(tmp_path)
+    c100 = _version(prj, d, "1.0.0")
+    line = _line(prj, "1.0.0", c100)
+    w.append(line)
+    ix.Index(str(w.index)).update()
+    with cas.store_lock(shared=True):
+        files = gitsrc.blob_tree(str(prj.path), c100, "libs/analog_ip", "include")
+        assert cas.write_tree(files) == line["tree"]
+    cas.object_path(files["inv.sym"][1]).unlink()                      # as a gc that left the record
+    _version(prj, d, "1.0.1", {"inv.sym": _sym(("a", -40, 0, "in"), ("y", 40, 0, "out"), template="name=x1")})
+    sv = _check(store, prj, d, "1.0.1")["semver"]
+    assert sv["previous"]["source"] == "index"
+    assert _kinds(sv) == [("inv", "symbol_changed", "patch")] and sv["passed"] is True
+    assert sv["changes"][0]["detail"] == "the symbol changed, its pins did not"
+    assert cas.object_path(files["inv.sym"][1]).is_file()
+
+
+def test_a_symbol_whose_store_object_cannot_be_read_is_breaking():
+    from undine.store import celldiff
+    from undine.store.semver import Version
+    a = celldiff.Side(Version.parse("1.0.0"), {"inv.sym": ("100644", "a" * 64)}, None)
+    b = celldiff.Side(Version.parse("1.0.1"), {"inv.sym": ("100644", "b" * 64)}, None)
+    rows, _, _ = celldiff.compare(a, b)
+    assert [(c.kind, c.impact, c.detail) for c in rows] == [
+        ("symbol_changed", "breaking", "the symbol changed (it cannot be read or does not parse)")]
+
+
 # ------------------------------------------------------------------ layouts (KLayout)
 
 
@@ -619,9 +736,10 @@ MET1, MET1_PIN, MET1_LABEL = (68, 20), (68, 16), (68, 5)
 MET2, MET2_PIN, MET2_LABEL = (69, 20), (69, 16), (69, 5)
 
 
-def _oas(cell: str, shapes=(), texts=(), children=()) -> bytes:
+def _oas(cell: str, shapes=(), texts=(), children=(), ghosts=()) -> bytes:
     """The OASIS bytes of one cell file: boxes (layer, box in um), texts (layer, string, x, y in um), children
-    (cell name, x, y) placed as empty cells (the package's own file defines them)."""
+    (cell name, x, y) placed as empty cells (the package's own file defines them), those named in `ghosts` placed
+    undefined (no file defines them)."""
     kdb = pytest.importorskip("klayout.db")
     import tempfile
     ly = kdb.Layout()
@@ -633,6 +751,7 @@ def _oas(cell: str, shapes=(), texts=(), children=()) -> bytes:
         c.shapes(ly.layer(*ld)).insert(kdb.DText(s, x, y))
     for name, x, y in children:
         k = ly.cell(name) or ly.create_cell(name)
+        k.ghost_cell = name in ghosts
         c.insert(kdb.DCellInstArray(k.cell_index(), kdb.DTrans(kdb.DVector(x, y))))
     with tempfile.TemporaryDirectory() as t:
         p = Path(t) / f"{cell}.oas"
@@ -767,3 +886,69 @@ def test_cell_pins_are_the_labels_lvs_takes(tmp_path):
     names = {n.upper() for n in got}
     assert {"Y", "A"} <= names and not {"OFF", "INNER"} & names
     assert got["y"][0].boxes == ((0.0, 0.0, 0.5, 0.5),) and got["a"][0].boxes == ((0.0, 0.6, 0.4, 1.0),)
+
+
+def _with_variant(d: Path, variant: str) -> None:
+    """inv.oas placing a generated PCell variant (its own .oas, with sdl.PCELL_META) of the same geometry, whatever
+    its name."""
+    kdb = pytest.importorskip("klayout.db")
+    from undine.layouts import layoutstore, sdl
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    v = ly.create_cell(variant)
+    v.shapes(ly.layer(*MET1)).insert(kdb.DBox(0.1, 0.1, 0.3, 0.3))
+    v.add_meta_info(kdb.LayoutMetaInfo(sdl.PCELL_META, "{'pcell': 'mim_cap'}", None, True))
+    inv = ly.create_cell("inv")
+    for ld, box in BASE:
+        inv.shapes(ly.layer(*ld)).insert(kdb.DBox(*box))
+    for ld, t, x, y in LABELS:
+        inv.shapes(ly.layer(*ld)).insert(kdb.DText(t, x, y))
+    inv.insert(kdb.DCellInstArray(v.cell_index(), kdb.DTrans()))
+    layoutstore.write(d, ly, {})
+
+
+def test_a_generated_variant_regenerated_under_another_name_is_no_exported_cell_without_exports(tmp_path):
+    pytest.importorskip("klayout.db")
+    store, prj, d = _lib(tmp_path)
+    _with_variant(d, "var_a")
+    _version(prj, d, "1.0.0", exports=None)
+    (d / "var_a.oas").unlink()
+    _with_variant(d, "var_b")
+    _version(prj, d, "1.0.1", exports=None)
+    rep = _check(store, prj, d, "1.0.1")
+    assert (rep["cells"]["var_b"]["exported"], rep["cells"]["var_b"]["generated"]) == (False, True)
+    sv = rep["semver"]
+    assert not [c for c in sv["changes"] if c["cell"] in ("var_a", "var_b")], sv["changes"]
+    assert sv["passed"] is True and _problems(rep, "semver") == []
+    # a layout-only cell that is no variant (no meta information) stays exported: its removal is breaking
+    (d / "pad.oas").write_bytes(_oas("pad", [(MET1, (0, 0, 1, 1))]))
+    _version(prj, d, "1.0.2", exports=None)
+    _version(prj, d, "1.0.3", gone=("pad.oas",), exports=None)
+    assert _kinds(_check(store, prj, d, "1.0.3")["semver"]) == [("pad", "removed", "major")]
+
+
+def test_layouts_placing_a_cell_the_package_lacks_are_warned_of(tmp_path):
+    pytest.importorskip("klayout.db")
+    store, prj, d = _lib(tmp_path, {**INV, "inv.oas": _oas("inv", BASE, LABELS, [("ext_cell", 0, 0)],
+                                                                  ("ext_cell",))})
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1", {"inv.oas": _oas("inv", BASE + [(MET2, (0.1, 0.6, 0.2, 0.7))], LABELS,
+                                               [("ext_cell", 0, 0)], ("ext_cell",))})
+    rep = _check(store, prj, d, "1.0.1")
+    assert _kinds(rep["semver"]) == [("inv", "layout_changed", "patch")]
+    assert "the layouts place ext_cell, which the package does not hold: the outlines leave them out" in \
+        [w["message"] for w in rep["warnings"] if w["check"] == "semver"]
+
+
+def test_layout_pins_are_not_compared_without_pin_label_layers(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from undine.pdks import pdkprofile
+    store, prj, d = _laid(tmp_path)
+    _version(prj, d, "1.0.1", {"inv.oas": _oas("inv", BASE, LABELS[1:])})      # pin y's label gone
+    real = pdkprofile.for_pdk
+    monkeypatch.setattr(pdkprofile, "for_pdk", lambda *a, **k: replace(real(*a, **k), pin_label_layers=()))
+    rep = _check(store, prj, d, "1.0.1")
+    assert _kinds(rep["semver"]) == [("inv", "layout_changed", "patch")]
+    assert "layout pins are not compared: the package names no PDK whose profile has pin label layers ([pdk] " \
+           "family)" in [w["message"] for w in rep["warnings"] if w["check"] == "semver"]

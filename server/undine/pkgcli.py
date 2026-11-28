@@ -733,7 +733,8 @@ def _semver_lines(sv: dict) -> None:
     """The semver summary: the previous version and the verdict, at most 10 changes, the spec results changed."""
     prev = sv.get("previous")
     if prev is None:
-        print(f"  semver   no previous version ({sv.get('why')})")
+        print(f"  semver   error: {sv.get('why')}" if sv.get("state") == "error" else
+              f"  semver   no previous version ({sv.get('why')})")
         return
     where = prev["source"] + (f", {prev['tag']}" if prev.get("tag") else "")
     print(f"  semver   after {prev['version']} ({where}): needs {sv.get('required')}, raises {sv.get('actual')}"

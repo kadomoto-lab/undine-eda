@@ -353,15 +353,16 @@ def _results(cells) -> dict[tuple[str, str], dict]:
 
 
 def specs_changed(before: dict, after: dict, renames: dict[str, str] | None = None) -> list[dict]:
-    """A row {cell, id, before, after} per (cell, spec id) whose status or value differs between two reports' cells,
-    ids added (before null) or removed (after null) too; a renamed cell's results count under its new name."""
+    """A row {cell, id, before, after} per (cell, spec id) whose status, value or margin differs between two reports'
+    cells (the margin alone: the limit moved), ids added (before null) or removed (after null) too; a renamed cell's
+    results count under its new name."""
     renames = renames or {}
     a = {(renames.get(c, c), i): v for (c, i), v in _results(before).items()}
     b = _results(after)
     out = []
     for key in sorted(set(a) | set(b)):
         x, y = a.get(key), b.get(key)
-        if x is None or y is None or (x["status"], x["value"]) != (y["status"], y["value"]):
+        if x != y:
             out.append({"cell": key[0], "id": key[1], "before": x, "after": y})
     return out
 
@@ -403,8 +404,10 @@ def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: P
     prev = field.pop("_prev", None)
     if prev is None:
         return field
+    # the option's file is named by its file name only (the report is published; the path can be anywhere)
+    label = {Path(previous_report): f"<--previous-report {Path(previous_report).name}>"} if previous_report else {}
     if previous_report is not None and not Path(previous_report).is_file():
-        r.warn("semver", f"--previous-report {previous_report}: no such file")
+        r.warn("semver", f"--previous-report {Path(previous_report).name}: no such file")
     if not ran:
         return field
     name = src.manifest.name
@@ -412,7 +415,9 @@ def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: P
     try:
         tries.append((checkreport.check_dir(src, prev.version) / checkreport.FILE, "local"))
     except checkreport.CheckDirError as e:
-        r.warn("semver", f"the previous version's report is not read: {str(e).partition(': remove it')[0]}")
+        # the directory by its path in the project; not the target of a link, which can be anywhere
+        why = str(e).partition(": remove it")[0].partition(" (")[0]
+        r.warn("semver", f"the previous version's report is not read: {why}")
     for path, source in tries:
         if source == "local" and path.is_symlink():
             r.warn("semver", f"the previous report {path} is not used: it is a link")
@@ -422,7 +427,7 @@ def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: P
         rep = _read_report(path, nofollow=source == "local")
         why = "not a check report (JSON, at most FILE_MAX bytes)" if rep is None else _identity(rep, prev, name)
         if why is not None:
-            r.warn("semver", f"the previous report {path} is not used: {why}")
+            r.warn("semver", f"the previous report {label.get(path, path)} is not used: {why}")
             continue
         field["specs"] = {"state": "done", "report": source}
         field["specs_changed"] = specs_changed(rep.get("cells"), cells, field.get("renames"))

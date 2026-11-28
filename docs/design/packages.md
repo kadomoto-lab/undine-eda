@@ -508,8 +508,9 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
   yanked (a warning). The store stays locked shared from reading the previous tree through the comparison, so `store
   gc` cannot remove its objects meanwhile. `--previous VERSION` names it (the index's
   line, yanked too, else the tag; neither is refused before anything runs), `--previous none` makes a first release.
-- **What is compared**, per cell exported by either version (`[renames]` of the versions after the previous up to this
-  one pairing an old cell with its new name), each change with its impact: an exported cell removed or no longer
+- **What is compared**, per cell exported by either version (without `[exports]`, every cell but a generated PCell
+  variant, as the report's cells say: a variant regenerated under another name is no cell removed and added; `[renames]`
+  of the versions after the previous up to this one pairing an old cell with its new name), each change with its impact: an exported cell removed or no longer
   exported, a symbol pin removed, renamed (another name at its place), moved or added, a symbol template parameter
   removed, the symbol, the schematic or the layout removed, the layout's outline (the prBoundary's bounding box, else the drawn
   shapes', texts left out), a layout pin removed, moved (its shapes) or on other metals, a PDK variant dropped:
@@ -525,7 +526,8 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
 - **Spec results that changed** (with the runs) are compared with the previous version's report: `--previous-report
   FILE`, else `<project>/.undine/check/<name>-<previous>/undine-check.json` (not read through a link, a warning: a
   clone can carry one), used only when its name, version, commit and tree are the previous version's (another is a
-  warning). Only each result's status, value and margin are copied.
+  warning, naming a `--previous-report` file by its file name only). Only each result's status, value and margin are
+  copied; a result is listed when any of the three differs (the margin alone: its limit moved).
 
 **The check report.** `check` writes `undine-check.json`: the package name, version, commit and tree hash it ran on,
 the PDK commit (`built_with`) and the tools (as in the lock's `tools`), per cell the DRC and LVS results with the
@@ -1608,10 +1610,14 @@ repository and index local, none touching GitHub):
   caret rule, the bump), `test_manifest.py` (renames over a range) and `test_pkg_semver.py` (the previous version from
   the index, the tags, `--previous`; a version the index lists only as yanked never the baseline through its tag;
   the previous tree read from the line's repository when the publisher's lacks the commit; the dependencies' index
-  copy reused, and their unread index warned of; a tree that differs from its line; a check with no dependency
+  copy reused, and their unread index warned of; a tree that differs from its line (the summary's `error:` line); an
+  unreachable line's commit read from the publisher's own repository with `--offline`; a store record whose objects
+  are gone read again, and a symbol that cannot be read breaking; `<name>-v<version>` over `v<version>`; a check with no dependency
   fetching no remote index, an scp-style one included; a removed symbol pin or schematic needs a major version, a minor one before 1.0; pins renamed, moved or added; a renamed
   cell reported as renamed; cells added, removed, unexported, exported now; a symbol or layout removed or added; spec
-  results changed, a linked previous report not read; and, with KLayout, a moved layout pin needs a major version, the
+  results changed (a margin alone too), a previous report of another version or commit or a missing one warned of
+  with no path, a linked previous report not read; and, with KLayout, a generated variant regenerated under another
+  name without `[exports]` no cell removed, a placed cell the package lacks and no pin label layers warned of, a moved layout pin needs a major version, the
   outline (the prBoundary's when drawn), a new layout pin, an internal cell redrawn, a layout that cannot be read (no
   temporary path in the report), and `layoutpins.cell_pins`
   naming the labels LVS takes).

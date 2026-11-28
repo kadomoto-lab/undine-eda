@@ -361,6 +361,13 @@ those. An apply appends them to the project's log, renumbered (`merged_seq`: the
 `{"op": "merge", "args": {"changeset": <id>, "action": "apply"}}`; a revert appends only such a record, with `"action":
 "revert"`. Undo stops at a `merge` record. See [Live changesets](../design/live-changesets.md).
 
+A rewrite of references to cells a dependency renamed (the review's **Rewrite references**, the
+`rewrite_renamed_references` tool, `pkg update --rewrite-refs`, `pkg renames --rewrite`) is one record per schematic:
+`{"op": "rewrite_refs", "args": {"dep": "ip", "renames": {"ip/comp": "ip/comparator"}, "version": "1.1.0"},
+"cell": "top", "view": "schematic", "effects": [{"k": "i", "do": "mod", "id": "x1", "changes": {"sym":
+["ip/comp.sym", "ip/comparator.sym"]}}]}`. In a changeset the records of one rewrite share their `opid`; from the
+command line `changeset` is null. Undo takes back one schematic's record.
+
 ## Job provenance
 
 Every simulation, DRC and LVS job records in its `status.json` what it ran on and what it wrote, so a result can be

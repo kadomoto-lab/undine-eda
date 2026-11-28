@@ -132,6 +132,11 @@ export interface DepChangeset<T> {
   deps?: { name: string; action: string; commit: string | null; package?: string; warning?: string }[];
   deps_warning?: string;
   deps_dropped?: { name: string; used_by: string[] }[];
+  // an update: its review's cell report; with references to cells it renamed, those rewritten (rewrite_refs) or the
+  // changeset kept open for review ("open", kept_open "renamed_refs")
+  report?: { packages: DepReviewPackage[]; used_by: string[] } | null;
+  kept_open?: "renamed_refs"; deps_renames?: DepRenames;
+  rewritten?: RewriteRefsResult["rewritten"]; left?: RewriteRefsResult["left"];
 }
 /** A dependency operation in a changeset's working copy (POST /changesets/{id}/deps). */
 export type ChangesetDepBody =
@@ -158,6 +163,7 @@ export interface FetchRow {
 export interface FetchRequest {
   op: "add" | "update" | "remove" | "lock" | "sync"; name?: string; git?: string; rev?: string; subdir?: string;
   package?: string; version?: string; index?: string; changeset?: string; adopt?: boolean; reason?: string; title?: string;
+  rewrite_refs?: boolean;   // a one-click update rewrites references to cells it renamed
   op_id?: string;   // an agent's operation of the changeset waiting for a fetch: the person's Fetch replays it
 }
 /** What an operation over HTTP would fetch that no person confirmed (409 needs_fetch's params.plan): complete false
@@ -574,6 +580,7 @@ export interface ChangesetInfo {
   pending_deps?: PendingDep[];      // open: agents' dependency operations waiting for a person's fetch
   notices?: ChangesetNotice[];      // what a person's fetch told the agent (wait_for returns them)
   deps?: DepReviewRow[];            // the review of its dependency operations (open and closed); absent: an older server
+  deps_renames?: DepRenames;        // open: the working copy's references to cells a dependency renamed
 }
 /** project.json's or undine.lock's semantic diff, entry by entry (vcs/depmerge.diff): the Files tab's "deps" of those
  * two files, and each dependency review row's. */
@@ -590,8 +597,39 @@ export interface DepReviewPackage {
   license?: string | null; license_from?: "manifest" | "index" | null; license_files?: string[];
   size?: number | null; size_from?: "index" | "files" | null;
   changed: DepFileChanges | null;
-  cells?: { cell: string; do: "add" | "del" | "mod" | "renamed"; views: string[]; from?: string; exported?: boolean }[];
+  cells?: DepReviewCell[];
   cells_more?: number;
+  renamed?: { from: string; to: string; placed: number }[];   // every rename, with the schematics placing the old name
+  // the check report of each version, as the store holds it (never fetched by the review): its spec results
+  specs_state?: { from: string; to: string };
+  specs_note?: string;
+}
+/** A cell of an update report (store/celldiff.py): what changed, and who places it. */
+export interface DepReviewCell {
+  cell: string; do: "add" | "del" | "mod" | "renamed"; views: string[]; from?: string; exported?: boolean;
+  symbol?: { added: string[]; removed: string[]; moved: string[]; dir: { pin: string; from: string; to: string }[] };
+  intent?: { specs_added: string[]; specs_removed: string[]; specs_changed: string[] };
+  layout?: { changed: boolean | null; why?: string };
+  placed_by?: string[]; placed_by_more?: number;
+  specs?: { id: string; from: DepSpecResult | null; to: DepSpecResult | null }[]; specs_more?: number;
+}
+export interface DepSpecResult { status: string | null; value: number | string | null; margin: number | string | null }
+/** The references of a changeset's working copy to cells its dependencies renamed (store/renamerefs.py). */
+export interface DepRenameRef {
+  lib: string; cell: string; instance: string; dep: string; from: string; to: string; version: string | null;
+  pins_differ: boolean | null; pins?: string;
+}
+export interface DepRenames {
+  refs: DepRenameRef[]; refs_more: number;
+  unknown: { dep: string; from: string; to: string; why: string }[];
+  other: { lib: string; cell: string; where: string; text: string }[];
+  error?: string;
+}
+export interface RewriteRefsResult {
+  changeset: string; op: { gseq: number; opid: string } | null;
+  rewritten: { lib: string; cell: string; instances: string[]; dep: string; from: string[]; to: string[] }[];
+  left: { lib: string; cell: string; instance: string; from: string; to: string; why: string }[];
+  unknown: DepRenames["unknown"]; other: DepRenames["other"];
 }
 /** A code block of a package's cells (trust.listing): `refused` whether the trust rule refuses it in a dependency. */
 export interface DepCodeBlock {
@@ -1012,9 +1050,13 @@ export const api = {
   addPackageInChangeset: (p: string, name: string, pkg: string, version?: string, index?: string) =>
     req<DepChangeset<DepAdd>>(`${P(p)}/deps/changeset`, { action: "add", name, package: pkg,
       ...(version ? { version } : {}), ...(index ? { index } : {}) }),
-  updateDepInChangeset: (p: string, name: string, rev?: string, version?: string) =>
+  updateDepInChangeset: (p: string, name: string, rev?: string, version?: string, rewriteRefs?: boolean) =>
     req<DepChangeset<DepUpdate>>(`${P(p)}/deps/changeset`, { action: "update", name, rev: rev || null,
-      ...(version ? { version } : {}) }),
+      ...(version ? { version } : {}), ...(rewriteRefs ? { rewrite_refs: true } : {}) }),
+  // the references of a changeset's working copy to cells its dependencies renamed, rewritten there
+  rewriteRefs: (p: string, id: string, name?: string, reason?: string) =>
+    req<RewriteRefsResult>(`${P(p)}/changesets/${enc(id)}/deps/rewrite-refs`, { ...(name ? { name } : {}),
+      reason: reason ?? "" }),
   removeDepInChangeset: (p: string, name: string) =>
     req<DepChangeset<DepRemove>>(`${P(p)}/deps/changeset`, { action: "remove", name }),
   setPdkInChangeset: (p: string, pdk: string) =>

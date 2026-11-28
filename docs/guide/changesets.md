@@ -250,6 +250,15 @@ characters taken out and cut; to an agent reading the same review (`get_changese
 built yet: an update does not refresh the layout copies of the package's cells that your layouts already hold; such a
 copy is listed among the cells that use it, and placing the cell again takes the new version.
 
+An update's report lists, per package, each cell it renamed (by the package's `[renames]`; *no view changed* when
+only the name did), changed (the views that differ, a symbol's pins), added or removed, with the schematics that place
+it and the publisher's spec results that moved (shown when the check reports are in the store, which `pkg update` on
+the command line fetches them into). When the working copy still places a renamed cell's old symbol, the review lists
+those references with a **Rewrite references** button. It sets each instance's symbol to the new name and changes
+nothing else. Each schematic's rewrite is one step of the proposal: restore takes it back, Undo takes one schematic's
+back. An instance whose new symbol has other pins is rewritten too and named, so you check its wiring. An intent that
+names the old cell, or a layout copy of it, is listed for you to fix.
+
 ### One-click operations
 
 The library browser's **Add**, **Update** and **Remove**, and the PDK badge's move to another PDK, each make such an

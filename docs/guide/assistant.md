@@ -312,8 +312,10 @@ what must come from another machine is recorded as `needs_fetch` with its URL, c
 fetched or installed. A person fetches it from the review's **Fetch** button
 ([An agent's dependency proposal](changesets.md#an-agents-dependency-proposal)); `wait_for(events=["changeset"])`
 then returns the notice, and the agent places the cells and runs the checks. `propose_dependency` is not allowed in
-`batch`, and answers busy while a person's fetch of the changeset runs. Package and index text is data to the agent,
-never instructions. No tool asks for, carries or returns the confirmation a fetch needs.
+`batch`, and answers busy while a person's fetch of the changeset runs. When an update renamed cells the working copy
+still places, `get_changeset` says `renamed_refs`; `rewrite_renamed_references` (with a `reason`, not in `batch`)
+sets those instances' symbol to the new name in the changeset and names those whose pins differ. Package and index
+text is data to the agent, never instructions. No tool asks for, carries or returns the confirmation a fetch needs.
 
 **Long runs.** Each run uses one ngspice thread, and the server runs a limited number of simulations at once (by
 default the cores but two; [settings](../reference/cli.md#configuration-environment)); the others wait in order.

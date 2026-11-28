@@ -471,3 +471,126 @@ def verify(data: bytes, line, sha256: str | None) -> list[str]:
 
 def _message(p) -> str:
     return p.get("message", str(p)) if isinstance(p, dict) else str(p)
+
+
+# ------------------------------------------------------------------ a consumer's copy (phase 5, the update report)
+#
+# A consumer sees a dependency's spec results from the check report its index line links ({url, sha256}). The
+# review of an update never fetches: it reads the report from the store, where it is an ordinary object named by its
+# SHA-256 (keep), put there by the command line (`pkg update` fetches it, best effort, `--no-reports` not). `store gc`
+# removes such objects (no tree names them): a review after one says not_in_store.
+
+FETCH_MAX = 5 * 1024 * 1024        # a check report fetched at most
+
+
+class FetchError(Exception):
+    """A check report that could not be fetched, or not the one the line names."""
+
+
+def fetch(check: dict, *, timeout: float = 30, max_bytes: int = FETCH_MAX) -> bytes:
+    """The bytes of the report an index line's `check` links: an https GET of check["url"] (no redirect to another
+    scheme or host, at most `max_bytes`), refused unless their SHA-256 is check["sha256"]. Raises FetchError."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    url, want = (check or {}).get("url"), (check or {}).get("sha256")
+    if not isinstance(url, str) or not isinstance(want, str):
+        raise FetchError("the index line links no check report")
+    first = urllib.parse.urlsplit(url)
+    if first.scheme != "https" or not first.hostname:
+        raise FetchError(f"a check report is fetched over https only, not {data_url(url)}")
+    if os.environ.get("UNDINE_OFFLINE") == "1":
+        raise FetchError("offline (UNDINE_OFFLINE=1): nothing is fetched")
+
+    class _Same(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            to = urllib.parse.urlsplit(newurl)
+            if to.scheme != "https" or to.hostname != first.hostname:
+                raise FetchError(f"the report's URL redirects to another host or scheme ({data_url(newurl)})")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    opener = urllib.request.build_opener(_Same)
+    try:
+        with opener.open(urllib.request.Request(url, headers={"user-agent": "undine"}), timeout=timeout) as r:
+            body = r.read(max_bytes + 1)
+    except FetchError:
+        raise
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise FetchError(f"cannot fetch {data_url(url)}: {e}") from None
+    if len(body) > max_bytes:
+        raise FetchError(f"the report at {data_url(url)} is larger than {max_bytes} bytes")
+    got = hashlib.sha256(body).hexdigest()
+    if got != want:
+        raise FetchError(f"the report at {data_url(url)} has SHA-256 {got}, the index line says {want}")
+    return body
+
+
+def data_url(url) -> str:
+    """A URL as a message shows it: its user and password left out, cut."""
+    v = public_url(url) if isinstance(url, str) else str(url)
+    return v if len(v) <= 200 else v[:199] + "…"
+
+
+def keep(data: bytes, check: dict) -> str:
+    """Puts a report's bytes into the store (an object named by its SHA-256), under the store's shared lock as every
+    writer there; returns the SHA-256. ValueError when it is not check["sha256"]."""
+    got = hashlib.sha256(data).hexdigest()
+    if got != (check or {}).get("sha256"):
+        raise ValueError(f"the report's SHA-256 is {got}, the index line says {(check or {}).get('sha256')}")
+    with cas.store_lock(shared=True):
+        return cas.put_bytes(data)
+
+
+def in_store(check: dict | None) -> bool:
+    """Whether the store holds the report a line's `check` names."""
+    h = (check or {}).get("sha256") if isinstance(check, dict) else None
+    try:
+        return isinstance(h, str) and cas.object_path(h).is_file()
+    except cas.StoreError:
+        return False
+
+
+class _Bound:
+    """What verify reads of an index line, from a lock entry: the package, version, commit and tree it locks."""
+
+    def __init__(self, entry: dict):
+        self.name, self.vers = entry.get("package"), entry.get("version")
+        self.commit, self.tree = entry.get("commit"), entry.get("tree")
+
+
+def stored(check: dict | None, entry: dict) -> tuple[dict | None, str]:
+    """(report, state) of the check report an index line links, as the store holds it; nothing is fetched. state:
+    "stored"; "no_link" (no line, or a line linking no report); "not_in_store"; "invalid: <the first problem>" (a
+    damaged object, or verify's problems for the lock entry's package, version, commit and tree)."""
+    h = (check or {}).get("sha256") if isinstance(check, dict) else None
+    if not isinstance(h, str):
+        return None, "no_link"
+    try:
+        p = cas.object_path(h)
+    except cas.StoreError:
+        return None, "invalid: the line's SHA-256 is not one"
+    if not p.is_file():
+        return None, "not_in_store"
+    if not cas.check_object(h, repair_mode=True):
+        return None, "invalid: the store's copy is damaged"
+    try:
+        if p.stat().st_size > FETCH_MAX:
+            return None, "invalid: larger than a report may be"
+        raw = p.read_bytes()
+    except OSError as e:
+        return None, f"invalid: cannot read it ({e})"
+    problems = verify(raw, _Bound(entry), h)
+    if problems:
+        return None, f"invalid: {problems[0]}"
+    return json.loads(raw.decode("utf-8")), "stored"
+
+
+def spec_results(report: dict | None, cell: str) -> dict[str, dict]:
+    """{spec id: {status, value, margin}} of report.cells[cell].specs.results; {} when absent or not run."""
+    c = ((report or {}).get("cells") or {}).get(cell) if isinstance((report or {}).get("cells"), dict) else None
+    specs = c.get("specs") if isinstance(c, dict) else None
+    res = specs.get("results") if isinstance(specs, dict) else None
+    out: dict[str, dict] = {}
+    for r in res if isinstance(res, list) else []:
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            out[r["id"]] = {k: r.get(k) for k in ("status", "value", "margin")}
+    return out

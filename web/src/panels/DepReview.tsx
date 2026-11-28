@@ -4,8 +4,8 @@
 // the trust note, and "unchecked" until a run in the changeset read the package. An agent's operation waiting for a
 // fetch has its Fetch button here. Everything that came from a package is shown as text (the server took control
 // characters out and cut it): data written by others.
-import { AlertTriangle, Download, ShieldCheck } from "lucide-react";
-import type { DepReviewCode, DepReviewPackage, DepReviewRow, PendingDep } from "../api";
+import { AlertTriangle, Download, RefreshCw, ShieldCheck } from "lucide-react";
+import type { DepRenames, DepReviewCell, DepReviewCode, DepReviewPackage, DepReviewRow, DepSpecResult, PendingDep } from "../api";
 import { sizeText } from "../FetchConfirmDialog";
 import { t, useI18n } from "../i18n";
 import { DepDiffView } from "./gitViews";
@@ -52,17 +52,75 @@ function PackageReport({ p }: { p: DepReviewPackage }) {
       ) : <div className="small dim">{t("review:deps.filesUnknown")}</div>}
       {!!p.cells?.length && (
         <ul className="depcells small">
-          {p.cells.map((c) => (
-            <li key={c.cell} className={`fx fx-${c.do === "renamed" ? "mod" : c.do}`}>
-              <span className="mono">{c.cell}</span>{" "}
-              {c.do === "renamed" ? t("review:deps.cell.renamed", { from: c.from ?? "" }) : t(`review:deps.cell.${c.do}`)}
-              {c.do === "mod" && !!c.views.length && <> · {t("review:deps.cell.views", { views: c.views.join(", ") })}</>}
-              {c.exported === false && <span className="dim"> · {t("review:deps.cell.internal")}</span>}
-            </li>
-          ))}
+          {p.cells.map((c) => <CellRow key={c.cell} c={c} />)}
           {!!p.cells_more && <li className="dim">{t("review:deps.more", { count: p.cells_more })}</li>}
         </ul>
       )}
+      {(["from", "to"] as const).map((side) => {
+        const st = p.specs_state?.[side];
+        const version = side === "from" ? p.from : p.to;
+        if (st === "not_in_store") return <div key={side} className="small dim" data-testid="dep-specs-state">{t("review:deps.specs.notInStore", { version: version ?? "" })}</div>;
+        if (st?.startsWith("invalid")) return <div key={side} className="small warn" data-testid="dep-specs-state">{t("review:deps.specs.invalid", { version: version ?? "", why: st })}</div>;
+        return null;
+      })}
+      {p.specs_note && <div className="small dim">{p.specs_note}</div>}
+    </div>
+  );
+}
+
+const specText = (r: DepSpecResult | null): string =>
+  r ? [r.status, r.value].filter((x) => x !== null && x !== undefined).join(" ") || "—" : "—";
+
+/** A cell of the update report: what changed (a renamed one's views compared with the old name's files), a symbol's
+ * pins, the publisher's spec results that moved, and the project's schematics that place it. */
+function CellRow({ c }: { c: DepReviewCell }) {
+  useI18n();
+  const pins = c.symbol ? [
+    ...c.symbol.added.map((x) => `+${x}`), ...c.symbol.removed.map((x) => `−${x}`),
+    ...c.symbol.moved.map((x) => t("review:deps.cell.moved", { pin: x })),
+    ...c.symbol.dir.map((d) => `${d.pin} ${d.from}→${d.to}`)] : [];
+  return (
+    <li className={`fx fx-${c.do === "renamed" ? "mod" : c.do}`} data-testid="dep-cell">
+      <span className="mono">{c.cell}</span>{" "}
+      {c.do === "renamed" ? t("review:deps.cell.renamed", { from: c.from ?? "" }) : t(`review:deps.cell.${c.do}`)}
+      {(c.do === "mod" || c.do === "renamed") && !!c.views.length && <> · {t("review:deps.cell.views", { views: c.views.join(", ") })}</>}
+      {c.do === "renamed" && !c.views.length && <span className="dim"> · {t("review:deps.cell.pureRename")}</span>}
+      {!!pins.length && <> · <span className="mono">{t("review:deps.cell.pins", { pins: pins.join(", ") })}</span></>}
+      {c.layout?.changed === null && <span className="dim" title={c.layout.why}> · {t("review:deps.cell.layoutNotCompared")}</span>}
+      {c.exported === false && <span className="dim"> · {t("review:deps.cell.internal")}</span>}
+      {!!c.placed_by?.length && <div className="dim">{t("review:deps.cell.placedBy", { cells: c.placed_by.join(", ") })}
+        {!!c.placed_by_more && <> {t("review:deps.more", { count: c.placed_by_more })}</>}</div>}
+      {(c.specs ?? []).map((sp) => (
+        <div key={sp.id} className="mono" data-testid="dep-spec">{t("review:deps.cell.spec", { id: sp.id, from: specText(sp.from), to: specText(sp.to) })}</div>
+      ))}
+    </li>
+  );
+}
+
+/** The working copy's references to cells its dependencies renamed, and the button that rewrites them there. */
+export function DepRenamesView({ r, open, busy, onRewrite }: {
+  r: DepRenames; open: boolean; busy: boolean; onRewrite: () => void;
+}) {
+  useI18n();
+  const n = r.refs.length + (r.refs_more ?? 0);
+  if (!n && !r.unknown.length && !r.other.length && !r.error) return null;
+  return (
+    <div className="deprenames" data-testid="dep-renames">
+      <div className="row">
+        <span className="small grow">{t("review:deps.renames.title", { count: n })}</span>
+        {open && n > 0 && <button className="ghost" disabled={busy} title={t("review:deps.renames.rewriteHint")} onClick={onRewrite}
+          data-testid="dep-rewrite"><RefreshCw size={13} /> {t("review:deps.renames.rewrite", { count: n })}</button>}
+      </div>
+      {r.error && <div className="small warn">{r.error}</div>}
+      {r.refs.map((x, i) => (
+        <div key={`${x.lib}/${x.cell}/${x.instance}/${i}`} className={`small mono${x.pins_differ ? " warn" : ""}`}>
+          {x.lib}/{x.cell} {x.instance}: {x.dep}/{x.from}.sym → {x.dep}/{x.to}.sym
+          {x.pins_differ && <> · {t("review:deps.renames.pinsDiffer", { pins: x.pins ?? "" })}</>}
+        </div>
+      ))}
+      {!!r.refs_more && <div className="small dim">{t("review:deps.more", { count: r.refs_more })}</div>}
+      {r.unknown.map((u) => <div key={`${u.dep}/${u.from}`} className="small warn">{u.dep}/{u.from}.sym → {u.to}: {u.why}</div>)}
+      {r.other.map((o, i) => <div key={`o${i}`} className="small dim">{o.lib}/{o.cell} ({o.where}): {o.text}</div>)}
     </div>
   );
 }
@@ -209,9 +267,9 @@ function DepRow({ r, pending, onFetch, busy, status }: {
 }
 
 /** The Dependencies section of a changeset's review: one row per dependency operation in effect, oldest first. */
-export function DepReview({ rows, pending, open, busy, onFetch, status }: {
+export function DepReview({ rows, pending, open, busy, onFetch, status, renames, onRewrite }: {
   rows: DepReviewRow[]; pending: PendingDep[]; open: boolean; busy: boolean; onFetch: (p: PendingDep) => void;
-  status?: string;
+  status?: string; renames?: DepRenames; onRewrite?: () => void;
 }) {
   useI18n();
   if (!rows.length) return null;
@@ -222,6 +280,7 @@ export function DepReview({ rows, pending, open, busy, onFetch, status }: {
       <div className="small dim">{t("review:deps.note")}</div>
       {rows.map((r) => <DepRow key={`${r.gseq}|${r.op_id ?? ""}|${r.name ?? ""}`} r={r} status={status ?? (open ? "open" : "closed")}
         pending={open && r.op_id ? byOp.get(r.op_id) : undefined} onFetch={onFetch} busy={busy} />)}
+      {renames && <DepRenamesView r={renames} open={open && !!onRewrite} busy={busy} onRewrite={() => onRewrite?.()} />}
     </div>
   );
 }

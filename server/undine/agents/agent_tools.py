@@ -494,6 +494,15 @@ def get_changeset(c: ToolCtx, a: dict):
                                     "when its own files need no download (each package's and each fetch's are in "
                                     "packages and needs)")
         out["data_rule"] = DATA_RULE
+    refs = (g.get("deps_renames") or {}).get("refs") or []
+    if refs:                              # the working copy places cells a dependency renamed
+        n_refs = len(refs) + ((g.get("deps_renames") or {}).get("refs_more") or 0)
+        out["renamed_refs"] = n_refs
+        out["renamed_refs_first"] = [f"{r['lib']}/{r['cell']} {r['instance']}: {r['dep']}/{r['from']}.sym -> "
+                                     f"{r['dep']}/{r['to']}.sym" for r in refs[:DEP_ROWS]]
+        out["next"] = ("rewrite_renamed_references(reason=...) rewrites them (the instances' symbol only); then "
+                       "run_checks on the cells that place them")
+        out["data_rule"] = DATA_RULE
     if g["status"] == "open":
         n = a.get("restore_points")
         if n in (None, ""):
@@ -4220,6 +4229,7 @@ def _dep_review_public(r: dict) -> dict:
                              "trust_replaced", "trust_unknown", "trust_drop", "review_error")
            if r.get(k) is not None and r.get(k) != []}
     out["by"], out["reason"] = r.get("actor"), r.get("reason") or ""
+    ordered: list[dict] = []
     if r.get("packages"):
         named = [p for p in r["packages"] if r.get("name") in (p.get("names") or [])]   # the named one first
         ordered = named + [p for p in r["packages"] if p not in named]
@@ -4228,6 +4238,14 @@ def _dep_review_public(r: dict) -> dict:
                            for p in ordered[:DEP_ROWS]]
         if (more := len(r["packages"]) - DEP_ROWS + (r.get("packages_more") or 0)) > 0:
             out["packages_more"] = more
+    for p, q in zip(ordered[:DEP_ROWS], out.get("packages") or []):
+        if p.get("cells"):
+            q["cells"] = [{k: c[k] for k in ("cell", "do", "from", "views", "exported") if c.get(k) is not None}
+                          for c in p["cells"][:DEP_ROWS]]
+            if (more := len(p["cells"]) - DEP_ROWS + (p.get("cells_more") or 0)) > 0:
+                q["cells_more"] = more
+        if p.get("renamed"):
+            q["renamed"] = p["renamed"][:DEP_ROWS]
     if r.get("used_by"):
         out["used_by"] = r["used_by"][:DEP_ROWS]
         if (more := len(r["used_by"]) - DEP_ROWS + (r.get("used_by_more") or 0)) > 0:
@@ -4325,7 +4343,10 @@ def propose_dependency(c: ToolCtx, a: dict):
                         "installed; then place its cells and run_checks. Tell the user what you proposed and why",
                 "data_rule": DATA_RULE}
     res = out["result"] or {}
-    return {"state": "installed", "name": args["name"], **replaced,
+    renamed = _renamed_refs(c) if action == "update" else []
+    hint = ({"renamed_refs": len(renamed), "next": "your schematics place cells this update renamed: "
+             "rewrite_renamed_references(reason=...) rewrites them"} if renamed else {})
+    return {"state": "installed", "name": args["name"], **replaced, **hint,
             "result": {k: res.get(k) for k in ("package", "version", "commit", "cells", "public_cells",
                                                "internal_cells", "changed", "used_by", "removed_packages", "kept")
                        if res.get(k) is not None},
@@ -4729,6 +4750,40 @@ def _job_next(c: ToolCtx, jid: str, state: str) -> dict:
                     + (" or why it failed" if state == "failed" else "")}
 
 
+def _renamed_refs(c: ToolCtx) -> list:
+    """The working copy's references to cells its dependencies renamed (renamerefs.plan); [] when none can be read."""
+    from undine.store import renamerefs
+    try:
+        return renamerefs.plan(c.srv.project(c.work)).refs
+    except Exception:
+        return []
+
+
+def rewrite_renamed_references(c: ToolCtx, a: dict):
+    """Rewrites your changeset's references to cells a dependency renamed (Changesets.rewrite_refs): each instance
+    placing `<dep>/<old>.sym`, which the locked version renamed by its [renames], places `<dep>/<new>.sym`, nothing
+    else changed, recorded in the changeset. `left`: instances whose new symbol's pins differ (check their wiring)."""
+    c.need_changeset()
+    _check_limit(c)
+    reason = (a.get("reason") or "").strip()
+    if not reason:
+        raise ToolError("reason is required: say why the references are rewritten (the reviewer reads it)")
+    try:
+        out = c.cs.rewrite_refs(c.project, c.changeset, a.get("name") or None, c.actor, reason)
+    except deps.DepsBusy:
+        raise ToolError("a dependency operation of this changeset is running: nothing was changed; try again once it "
+                        "has finished") from None
+    except (ChangesetError, KeyError, ValueError, PermissionError, deps.DepError) as e:
+        raise ToolError(str(e).strip("'\"")) from None
+    if out["op"] is not None:
+        c.writes += 1
+    return {"rewritten": out["rewritten"][:DEP_ROWS * 4], "left": out["left"][:DEP_ROWS * 4],
+            "unknown": out["unknown"], "other": out["other"],
+            "note": ("nothing to rewrite" if out["op"] is None else
+                     "rewritten in your changeset; run_checks on the cells that place them, and fix the wiring of "
+                     "those in left"), "data_rule": DATA_RULE}
+
+
 # ------------------------------------------------------------------ several edits as one step
 
 BATCH_EXCLUDED = {"open_changeset", "list_changesets", "get_changeset", "batch", "run_checks", "run_simulation",
@@ -4736,7 +4791,7 @@ BATCH_EXCLUDED = {"open_changeset", "list_changesets", "get_changeset", "batch",
                   "extract_parasitics", "cancel_job", "restore_changeset",
                   # a step's put-back (a failure, dry_run) restores the working copy's files from its snapshot, which
                   # must not undo a dependency operation's install, nor a person's fetch replaying it meanwhile
-                  "propose_dependency"}   # changeset management and jobs: not in a step
+                  "propose_dependency", "rewrite_renamed_references"}   # changeset management and jobs: not in a step
 BATCH_MAX = 2000         # a CDAC's shapes in one step: 2000 add_box take about 4 s on sky130A (bench_layout_assembly.py)
 
 
@@ -5487,6 +5542,14 @@ TOOLS: list[dict] = [
                            "rev": {"type": "string", "description": "a git library's branch, tag or commit"},
                            "subdir": {"type": "string", "description": "add: the library's folder in the repository"},
                            **REASON}, ["action", "name", "reason"])},
+    {"name": "rewrite_renamed_references", "write": True, "fn": rewrite_renamed_references,
+     "description": "Rewrite your changeset's references to cells a dependency renamed: an instance of <dep>/<old>.sym, "
+                    "which the locked version renamed in its [renames], becomes <dep>/<new>.sym (only its symbol "
+                    "changes). get_changeset says renamed_refs when there are some. Returns rewritten, left (instances "
+                    "whose new symbol's pins differ: check their wiring), unknown and other (listed, not rewritten). "
+                    "Not in batch.",
+     "input_schema": _obj({"name": {"type": "string", "description": "one dependency's local name (default: every "
+                                    "one)"}, **REASON}, ["reason"])},
     {"name": "export_verilog", "write": False, "fn": export_verilog,
      "description": "The gate-level (structural) Verilog of a cell drawn from the PDK's standard cells: one module named like the cell, its ports in the schematic's order, every standard cell as an instance with its pins by name (power pins inside `ifdef USE_POWER_PINS). Returns the text, the cells used and warnings (an input on a supply instead of a tie cell ...); refuses an instance that is not a standard cell. Writes nothing: a flow with source schematic takes this netlist.",
      "input_schema": _obj(LIBCELL, ["lib", "cell"])},

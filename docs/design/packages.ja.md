@@ -519,6 +519,42 @@ index 側の CI(Undine がワークフローのファイルを用意する)は�
 `src: {"lib": "analog_ip", "package": "analog_ip@1.2.0", "tree": "sha256:..."}` を記録するようにします(それより前のコピーは、
 内容の `sha` を古いバージョンのセルと比べて見つける)。古くなる結果。
 
+*実装済み(段階 5。store/celldiff.py、store/renamerefs.py、store/depreview.py、store/checkreport.py、pkgcli.py、
+Changesets.rewrite_refs):* `celldiff.cells` はパッケージの 2 つの木をストアのオブジェクトから比べ、セルごとの行を作ります。
+改名の行を先に置くので、切り詰めで改名が落ちることはありません。その後に削除、変更、追加が続き、それぞれ名前の順です。
+古い木にあって新しい木にないセルで、2 つのバージョンの間の `[renames]` が名前を挙げ、その新しい名前が新しい木にある(古い木には
+なかった)ものは `renamed` です(`from` は古い名前)。そのファイルは古い名前のファイルと接尾辞ごとに比べるので(`comp.sym` と
+`comparator.sym`)、`views` には違うものだけが出て、名前だけの変更は `views: []` になります。`renames_between` は、またいだ
+バージョンについて新しい manifest の表を合成します。各バージョンの組は同時に当てはめます(入れ替え `{a = "b", b = "a"}` は
+入れ替わる。`a`→`b` の後の `b`→`c` は `a`→`c`。元の名前に戻ったものは落とす)。ダウングレードは古い manifest の表を使って
+逆にするので、1.1.0 から 1.0.0 に戻すと `comparator` が `comp` に戻った改名として出ます。変わったシンボルには
+`symbol: {added, removed, moved, dir}`(名前ごとのピン)、変わった意図には `intent: {specs_added, specs_removed,
+specs_changed}`(id ごとのスペック項目)が付きます。レイアウトのファイルはトップセルの名前を持つので、改名したレイアウトの
+バイト列は必ず違います。そこで形はセルの名前を変えてから比べます(KLayout の `LayoutDiff`)。形が同じなら変更ではありません。
+比べられないときは、レイアウトのビューを出さずに `layout: {changed: null, why}` と書きます。セルの行には `exported`
+(`[exports]` のない manifest はすべてのセルを公開する)と `placed_by` があります。`placed_by` はそのセルを置くプロジェクトの
+回路図で、改名したセルなら古い名前で探します。回路図は文字列として読み、パッケージの名前があるときだけ解析し、埋め込みの
+シンボルは数えません。パッケージの行には `renamed` があります。すべての改名を、古い名前を置く回路図の数 `placed` と一緒に
+出し、切り詰めません。`used_by` は改名したセルを `comp (renamed comparator)` と書きます。レビューでも `deps.update` の報告でも
+同じです。スペックの結果は、2 つのバージョンの index の行がリンクするチェックの報告から取ります。報告はストアにあるもの
+(報告の SHA-256 を名前とするオブジェクト)だけを読み、レビューが取得することはありません。`specs_state` は両側それぞれに
+`stored`、`no_link`、`not_in_store`、`invalid: <理由>` を示します(`invalid` は、lock のエントリのパッケージ、バージョン、commit、
+木に対して `checkreport.verify` が通さなかったもの)、index の写しを取得し直している間は `index_busy`(レビューはそれを待たない)。両方がストアにあれば、セルの行の `specs` は、状態か値が違うスペックと、
+片方の報告にしかないスペックを `{id, from: {status, value, margin}, to}` として並べます。ファイルは変わらず結果だけが変わった
+セルにも、それだけの行ができます(`views: []`)。`specs_note` は、それが利用者の PDK ではなく、公開者が自分の PDK
+(`built_with`)で走らせた結果だと示します。`pkg update` は先にできる範囲で報告を取得します(`checkreport.fetch` と `keep`。
+`--no-reports` では取得しない)。報告がないと記録した保存済みのレビューは、その報告がストアに入ると作り直します。
+参照の書き換えは `renamerefs` が状態から行います。対象は、プロジェクト自身の回路図にある `<dep>/<old>.sym` への参照のうち、
+固定した manifest の `[renames]`(固定したバージョンまでのすべてを合成したもの)で説明でき、固定した木にそのシンボルがもう
+ないものです。changeset と `pkg update` は更新の前の lock も渡します。それでダウングレードの改名が加わり、古いシンボルと新しい
+シンボルのピンを比べられます(`pins_differ`)。各インスタンスの `sym` を `<dep>/<new>.sym` にし、ほかは何も変えず、ファイルは
+Undine が回路図を書くとおりに書きます。回路図ごとにそのライブラリのログに `rewrite_refs` の記録を 1 つ書き
+(`args: {dep, renames, version}`)、全部で 1 つの操作になります。元に戻すは回路図 1 つ分の書き換えを戻します。書き換えないもの:
+依存のライブラリの回路図、埋め込みのシンボル、シンボル、意図、レイアウト。パッケージにないセルへの改名は一覧にし(`unknown`)、
+古いセルを名指しする意図や、そのレイアウトのコピーも人のために一覧にします(`other`)。改名したセルのレイアウトのコピーは、
+下のコピーの更新の役目で、まだ作っていません。「古くなる結果」は、どの変更とも同じくチェックの鮮度が示します(段階 4 の
+evidence)。
+
 **レイアウトのコピーの更新。** パッケージのセルを置くと、そのレイアウトが利用側にコピーされます。もう一度置いたり sync したり
 しても、レイアウトにすでにある同じ名前のセルは置き換わりません。そこで `dep_update` はコピーも更新します。由来が古いバージョンの
 コピーしたセルはどれも、changeset の中で、同じ名前のまま新しいバージョンのセルとサブセルに置き換えます(同じ名前で中身の違う
@@ -684,8 +720,9 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   保存した実行を見ます。needs_fetch の行は計画の URL、大きさ、ライセンスを持ち、コードはありません。その Fetch は
   `pending_deps` のものです。`get_changeset` は同じ行を短くしてエージェントに渡します(`dependencies`: 省いたものの数を付けた数、
   最初の拒否の指摘、言葉での信頼の注記)。DATA の規則も付きます。ファイルタブの `other` のうち `project.json` と `undine.lock` は
-  `deps`(その `depmerge.diff`)を持ちます(history.diff なので、履歴のコミットの差分にも付く)。作っていないもの: 更新の報告の
-  仕様の結果と古くなる結果(チェックの鮮度が示す)、`dep_update` のレイアウトのコピーの更新(段階 5 の行)。
+  `deps`(その `depmerge.diff`)を持ちます(history.diff なので、履歴のコミットの差分にも付く)。作っていないもの: 古くなる
+  結果(チェックの鮮度が示す)、`dep_update` のレイアウトのコピーの更新(段階 5 の行)。*段階 5:* 更新の報告のセル、改名、
+  スペックの結果と、changeset の GET の `deps_renames` は[バージョンをまたいだセル](#cells-across-versions)にあります。
 - **採用**では `project.json`(`libraries`、`indexes`、`pdk`)と `undine.lock` をエントリ単位でマージし、もう一度解決します。
   マージした要求が解決できないとき、またはマージした lock がそれを満たさないときは、理由を示して採用を拒否します。その後、
   ストアからプロジェクトに install します。採用の時点では何も取得しません。これは新しいことです。今の採用は git のマージで、
@@ -807,6 +844,7 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   | `pkg search TEXT`、`pkg info NAME[@VER]` | index の clone から |
   | `pkg add PROJECT NAME[@REQ] [--as LOCAL] [--index I]` | 解決し、取得し(先に尋ねる)、固定し、install する |
   | `pkg update PROJECT [NAME] [--to VER] [--dry-run]`、`pkg lock`、`pkg outdated`、`pkg tree`、`pkg why NAME` | `lock` は取得せずに解決し直す |
+  | `pkg renames PROJECT [NAME] [--rewrite]` | 依存が名前を変えたセルへの参照(段階 5) |
   | `pkg remove`、`pkg sync [--offline] [--from-vendor DIR]`、`pkg licenses` | `sync` は lock をそのまま install する |
   | `pkg vendor PROJECT DIR` | 固定した木とそのライセンス。テープアウトのバンドル用 |
   | `pkg init`、`pkg check`、`pkg pack`、`pkg publish`、`pkg yank NAME@VER` | 公開 |
@@ -821,6 +859,15 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   `GET /api/p/{p}/pdk/fetch-plan`(取得のダイアログが示すもの)、`POST /api/p/{p}/pdk/fetch`、`GET .../pdk/fetch/{job}`。
   `/deps/sync` は `{offline}` を受け取り、`/deps/lock` は解決し直します。どれも [HTTP API](../reference/api.ja.md#pdk-fetch) に
   あります。`lib lock --format 2` と `pdk verify --pin` のルートはありません。段階 1 ではコマンドラインだけです。
+  *実装済み(段階 5):* `POST /api/p/{p}/changesets/{id}/deps/rewrite-refs {name?, reason?}` は、作業コピーにある改名した
+  セルへの参照を書き換えます(`Changesets.rewrite_refs`)。答えは `{changeset, op, rewritten, left, unknown, other}` です。
+  ベースラインでは 403、changeset がなければ 404、依存でない `name` は 400 です。ほかの書き手がリースを持つとき、または依存の
+  操作が作業コピーの依存のロックを持つときは 409 `busy` です(ロックは待たずに取るので、計画の途中で lock は動かない)。開いた
+  changeset の GET は、その操作がセルの名前を変えたとき `deps_renames {refs, refs_more, unknown, other}` を返します。
+  ワンクリックの `POST /deps/changeset` の更新は `report`(レビューの packages と `used_by`)を返します。プロジェクトが改名した
+  セルを置いているとき、`rewrite_refs: true` なら採用の前に書き換えます。そうでなければ changeset は採用せず(`status: "open"`、
+  `kept_open: "renamed_refs"`、`deps_renames`)、人がそれを確認して、そこで **参照を書き換える** を押します。確認した取得の
+  ジョブは要求に `rewrite_refs` を持ち、同じように答えます。
 - **確認のトークン。** HTTP からの取得、index の更新、PDK の取得には、これが要ります。UI は、URL、大きさ、ライセンスを示す
   ダイアログで人がクリックした後にだけ、`POST /api/confirmations {kind, url, commit, tree}` でトークンを求めます。トークンは
   1 回だけ使え、5 分で切れ、その(URL、commit、tree)の組(PDK なら commit、variant、ライブラリ)だけに使え、その応答でだけ返します。
@@ -887,6 +934,11 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   needs を付けた `needs_fetch` を返します。どの結果にも `data_rule` があります。システムプロンプト、MCP の指示文、skill
   (`references/dependencies.md`)が、パッケージと index の文字列についての DATA の規則を持ちます。トークンを求め、持ち、返すツール、
   `undine call` のコマンド、クライアントのメソッド、エージェントのコードはありません(`test_api_phase1.py`、`test_agent_phase2.py`)。
+  *実装済み(段階 5):* `rewrite_renamed_references {name?, reason}`(書き込みで、理由が要り、`batch` では拒否)は、エージェントの
+  changeset で `Changesets.rewrite_refs` を実行し、`rewritten`、`left`(新しいシンボルのピンが違うインスタンス)、`unknown`、
+  `other`、`data_rule` を返します。作業コピーが改名したセルを置いているとき、`get_changeset` は `renamed_refs`(数)、最初の
+  参照、`next` を返し、パッケージの行ごとに最初の `cells` と `renamed` を付けます。`propose_dependency` の install した更新も
+  `renamed_refs` と `next` を返します。人の採用が同意になります。
 
 ## 移行
 
@@ -1016,6 +1068,13 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   消します。取得したものは何も残りません(`FetchTooBig`)。
 - index の行は使う前に確かめます(スキーマ、名前の規則、URL のスキーム、ハッシュの形式)。木は、lock か index と一致して
   はじめて install します。
+- **利用者が取得するチェックの報告**(段階 5)。index の行の `check` の URL は index から来るので、信頼しません。取得するのは
+  コマンドラインだけです(`pkg update` ができる範囲で。`--no-reports` では取得しない)。レビューも HTTP からも取得しません。
+  URL は https でなければならず、ほかのスキームやホストへのリダイレクトには従わず、読むのは 5 MB まで
+  (`checkreport.FETCH_MAX`)です。SHA-256 が行と同じときだけバイト列を残し、ストアの共有ロックの下でストアに入れます。
+  `UNDINE_OFFLINE=1` では取得しません。レビューは、固定したパッケージ、バージョン、commit、木について `checkreport.verify` が
+  通した報告だけを読みます。その文字列はデータとして示します(`depreview.data`)。`store gc` は、どの木も名指ししない報告の
+  オブジェクトを消すので、その後のレビューは `not_in_store` と言います。
 - **人が確かめる取得。** *実装済み(段階 1)、PDK についてだけ:* HTTP からの PDK の取得には、1 回だけ使える確認のトークンが要り、
   トークンはプロジェクトと計画そのもの(ファミリー、variant、commit 全体、ライブラリ、ciel の取得元、ルート)に結び付きます。
   それを求めるのは、人がクリックした後のブラウザのダイアログだけです。HTTP からは ciel の既定の取得元からだけ取得します
@@ -1438,10 +1497,26 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   index やリポジトリのパスは `<local index>` や `<local repository>` にします。`checkreport.verify` は、publish と index の CI の
   ために、違う SHA-256、知らない形式や種類、行と違う名前、バージョン、commit、木、通らない報告を拒否します。
 
+- **`[renames]` を使うセル単位の更新の報告と、改名したセルへの参照の書き換え**(store/celldiff.py、store/renamerefs.py、
+  store/depreview.py、`checkreport.stored` / `spec_results` / `fetch` / `keep`、`deps.update(dry=True)`、
+  `Changesets.rewrite_refs` と changeset の GET の `deps_renames`、`POST .../deps/rewrite-refs`、ワンクリックの更新の
+  `rewrite_refs` と `kept_open`、エージェントのツール `rewrite_renamed_references`、`pkg update [--dry-run] [--rewrite-refs]
+  [--no-reports] [--json]` と `pkg renames [NAME] [--rewrite] [--json]`、web/src/panels/DepReview.tsx のレビューのセル、参照、
+  **参照を書き換える** のボタン、更新のダイアログの **名前が変わったセルへの参照を書き換える**)。
+  [バージョンをまたいだセル](#cells-across-versions)を参照。必須のテストは
+  `test_pkg_review.py::test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten` です。ほかのテストは
+  `test_pkg_update_report.py`(CLI の報告、何も変えない dry run、`pkg update --rewrite-refs` と `pkg renames --rewrite` による
+  書き換え、切り詰められない改名、バージョンをまたいで合成した改名とダウングレードで逆にした改名、ストアにある 2 つの報告からの
+  スペックの結果、ない報告、リンクのない報告、別の木の報告を示しレビューは取得しないこと、取得の https と SHA-256 の規則、
+  シンボルのピン、改名して変わったセル、セルの名前を変えて比べる改名したレイアウト、入れ替え、書き換えが触れないもの、
+  パッケージにないセルへの改名)、changeset のテストは `test_pkg_review.py`(拒否、ダウングレードで戻す書き換え、回路図ごとの
+  元に戻す、ピンの違う参照を確認に残すこと、確認のため開いたままにするワンクリックの更新と書き換えるもの、報告がストアに
+  入ってから作り直すレビュー)、エージェントのものは `test_pkg_agents.py`、web のものは `ChangesPanel.test.tsx` にあります。
+
 段階 5 でこれから作るもの: `pkg check` でのシンボルとネットリストの検証、免除つきの DRC と LVS の実行(KLayout で、ジョブの
 ルートを持たないサーバーを使う)、スペックの結果と semver の報告、`pkg publish` と `pkg yank`、index の CI(`pkg index check`
-とそのワークフローのファイル)、`[renames]` を使うセル単位の更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の
-後)。
+とそのワークフローのファイル)、`dep_update` でのレイアウトのコピーの更新(段階 4 の後)。コピーの更新は、改名したセルの
+レイアウトのコピーの名前も変える必要があります。それまでは、書き換えがそのコピーを一覧にします(`other`)。
 
 上の本文との違いと、加えたもの:
 
@@ -1451,6 +1526,20 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   問題にし、PDK を入れるよう促します。
 - `parse_line` は `check` について厳しくなりました。既定の index にパッケージがない今は、それで困ることはありません。
 - `pkg init` は互換性タグではなく `commits = [built_with]` を書きます。タグは PDK プロファイルとともに来ます(段階 6)。
+- 更新の報告のスペックの結果は、ストアにあるものです。レビューは報告を取得せず、HTTP からも何も取得しません。取得するのは
+  コマンドラインの `pkg update` で、`pkg add` は取得しません。それは公開者が自分の `built_with` で走らせた結果で、報告にも
+  そう書きます。`pkg update` の `--to VER` は、段階 3 で作ったとおり `--version REQ`(project.json に書く要求)です。
+- ブラウザのワンクリックの更新はすぐに採用するので、報告を見せてから尋ねることができません。そこでダイアログに
+  **名前が変わったセルへの参照を書き換える** のチェックを置きます。チェックせず、プロジェクトが改名したセルを置いているときは、
+  changeset を採用せずに確認のため開いたままにします。
+- 書き換えは更新からではなく状態から行います。そのため `pkg renames` は後からでも参照を見つけますが、見つけるのは固定した
+  manifest で説明できるものだけです。ダウングレードの後は、前の lock を持つ changeset と `pkg update` だけが書き換えます。
+- セルの行の `placed_by` とレビューの `used_by` は、保存したどのレビューとも同じく、レビューを作ったときのものです。今の参照は
+  `deps_renames` で、操作がセルの名前を変えたとき GET のたびに読みます。
+- 回路図ごとの書き換えはそれぞれ 1 つの記録なので、元に戻すは 1 つのファイルを戻します。シンボルのグループ(まとめて 1 回で
+  戻す)は元になるシンボルを要しますが、書き換えにはそれがありません。
+- CLI はプロジェクトの回路図とログを自分で書きます(`renamerefs.apply_direct`。複数ファイルのシンボルの編集と同じように
+  エディタとログを押さえる)。サーバーが動いているときは、レビューのボタンを使うほうがよいです。
 
 <a id="decisions"></a>
 <a id="open-questions"></a>

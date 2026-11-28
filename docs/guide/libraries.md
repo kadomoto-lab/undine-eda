@@ -39,10 +39,14 @@ directly.
   libraries (your `inv` and a dependency's `inv`) that netlist to other lines, netlisting is refused, naming both;
   rename yours, or place the same cell in both places. Two that netlist to the same lines are written once
   ([troubleshooting](../troubleshooting.md#two-cells-named-inv-are-netlisted-ainv-and-binv-and-they-differ)).
-- **Update** reports the files that changed and the cells of the project that use them. Simulation and LVS results
-  of those cells become [outdated](verification.md#outdated-results), since their netlists change. Layout cells are
-  copied into the project's library when placed, so they keep the old geometry until placed again; the report
-  names them.
+- **Update** reports the files that changed and, per cell, what the update did to it: renamed (by the package's
+  `[renames]`), changed (which views; a symbol's pins added, removed or moved), added or removed, with the cells of
+  the project that place it. Simulation and LVS results of those cells become
+  [outdated](verification.md#outdated-results), since their netlists change. Layout cells are copied into the
+  project's library when placed, so they keep the old geometry until placed again; the report names them. When the
+  update renames a cell your schematics place, tick **Rewrite references to renamed cells** in the Update dialog: the
+  instances then take the new symbol before the change is adopted. Left unticked, the change stays open as a proposal,
+  and its review's **Rewrite references** does it ([Changesets](changesets.md)).
 - **Revert:** undine.lock and project.json are ordinary files of the project. Reverting their change (e.g.
   `git checkout HEAD~1 -- undine.lock project.json`) and running `lib sync` installs the previous version again.
   A dependency the reverted project.json no longer names is a *leftover*: `lib status` reports it as `leftover`
@@ -210,7 +214,13 @@ is another, `index` when it is not the default index):
 - **Moving.** `pkg update demo [NAME]` fetches the index again and moves a package, with what only it reaches, to the
   newest version its requirement accepts (every package from an index when no name is given); `--version ^2` gives
   it a new requirement too. `pkg outdated demo` lists each locked version with the newest its requirement accepts
-  and the newest listed.
+  and the newest listed. `pkg update` prints per cell what changed (`renamed  comp -> comparator`, `changed  buf: symbol (pins
+  + en)`, `added`, `removed`), the schematics that place each cell, and the publisher's spec results that moved, from
+  the check reports the index lines link (fetched into the store; `--no-reports` fetches none). `--dry-run` resolves
+  and fetches, prints the same report, and changes nothing. When the project places a cell the update renamed, it says
+  so. `--rewrite-refs` sets those instances' symbol to the new name (recorded in the library's history, so Undo takes
+  it back), and `pkg renames demo [NAME]` lists such references later (`--rewrite` rewrites them; it exits 1 while some
+  are left). With Undine running, prefer the review's **Rewrite references** in a changeset.
 - **Yanked versions.** A version its publisher yanked is skipped by every new resolution, but stays where it is
   locked; `lib status` warns about it.
 - **The graph.** `pkg tree demo` prints the dependencies as locked, `pkg why demo sar_common` the chains that bring a
@@ -318,8 +328,8 @@ include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**
   = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean once arrayed" }]`: a waiver applies to
   that cell's own DRC run only, needs at least one rule and a reason, and names a cell among the package's files.
 - **`[renames]`**: old cell name to new, per version that renamed it: `"1.2.0" = { comp = "comparator" }`. The version
-  is at most the package's own; no two old names take one new name in one version. Updates will use it to report a
-  rename as a rename (see [Publishing a library](#publishing-a-library)).
+  is at most the package's own; no two old names take one new name in one version. Updates use it to report a rename
+  as a rename and to rewrite the consumers' references to the old cell (see [Publishing a library](#publishing-a-library)).
 - Any other table or key is refused, naming it and the known ones: a typo such as `revision =` would otherwise mean
   something else silently.
 
@@ -558,6 +568,11 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   the [trust rule](#trusting-a-dependencys-code) would refuse it in a consumer's project. DRC, LVS, the symbol and
   netlist checks and the specs are not run yet, so the report does not pass yet.
 - **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute.
+- **Renaming a cell.** Rename its files, then list the rename under the new version in `[renames]`. A consumer's update
+  then reports `comp -> comparator` instead of a removal and an addition, and can rewrite their schematics' references.
+  Keep the pins as they were where you can: a consumer is told about each instance whose new symbol's pins differ.
+  The spec results in your check report are shown to consumers when they update, as the results of your runs on your
+  `built_with` PDK.
 
 `pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking), running DRC, LVS and the specs
 in `pkg check`, and the semver report against the previous version come later; nothing is published yet, and there

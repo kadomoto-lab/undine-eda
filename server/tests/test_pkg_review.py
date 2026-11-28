@@ -182,6 +182,8 @@ def test_review_update_report(tmp_path):
     cells = {c["cell"]: c for c in pkg["cells"]}
     assert cells["buf"]["do"] == "mod" and cells["buf"]["views"] == ["symbol"]
     assert cells["inverter"]["do"] == "renamed" and cells["inverter"]["from"] == "inv" and "inv" not in cells
+    assert cells["inverter"]["views"] == []                # the same bytes under the new name: a pure rename
+    assert pkg["renamed"] == [{"from": "inv", "to": "inverter", "placed": 0}]
     assert row["used_by"] == ["l/top (schematic) places buf"]
     # what deps.update reported is what the review shows
     assert row["used_by"] == up["result"]["used_by"]
@@ -1358,3 +1360,220 @@ def test_a_partly_replaced_rows_words_are_per_version(tmp_path):
     by = {c["key"]: c for c in first["code"]}
     assert by["ip@1.0.0"].get("replaced") is True and not by["ip@1.0.0"].get("taken_back")
     assert "still run" not in by["ip@1.0.0"]["trust"] and by["core@1.0.0"].get("taken_back") is True
+
+
+# ------------------------------------------------------------------ phase 5: a renamed cell, and its references rewritten
+
+
+COMP_SCH = V + "C {devices/res.sym} 0 0 0 0 {name=R1 value=1k}\n"
+
+
+def test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten(tmp_path):
+    """ip 1.1.0 renames comp to comparator ([renames], the same bytes). The update in a changeset reports it as
+    renamed (no view changed), with the project's schematics that place it, and the review's used_by says so as
+    deps.update's does. The changeset GET lists the references; the rewrite sets the instances' symbol, nothing else,
+    as rewrite_refs records of the changeset; restore takes them back and the adopt brings them to the project."""
+    from undine.schematics import xschem
+    root, srv, cs = _setup(tmp_path)
+    ip = _release(tmp_path / "ip", "1.0.0", {"comp.sym": SYM, "comp.sch": COMP_SCH, "buf.sym": SYM})
+    _release(ip, "1.1.0", {"comp.sym": None, "comp.sch": None, "comparator.sym": SYM, "comparator.sch": COMP_SCH,
+                           "undine-package.toml": MANIFEST.format(v="1.1.0") +
+                           '\n[renames]\n"1.1.0" = { comp = "comparator" }\n'})
+    prj = srv.project("p")
+    deps.add(prj, "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    for cell, at in (("top", 200), ("top", 400), ("tb", 0)):
+        ed = srv.editor("p", "l", cell, "schematic")
+        with ed.recording("add_instance", {"sym": "ip/comp.sym"}, "user", "place comp"):
+            ed.add_instance("ip/comp.sym", at, 0)
+    meta = cs.create("p", "update ip", "", "user")
+    cid, P = meta["id"], meta["preview"]
+    L = srv.project(P).library("l").path
+    top_before = xschem.parse((L / "top.sch").read_text())
+    up = cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "the renamed comparator",
+                   local_roots=[tmp_path.resolve()])
+    cl = TestClient(create_app(srv, None))
+    g = cl.get(f"/api/p/p/changesets/{cid}").json()
+    [row] = g["deps"]
+    [pkg] = row["packages"]
+    cells = {c["cell"]: c for c in pkg["cells"]}
+    assert pkg["cells"][0]["cell"] == "comparator"                 # renames first
+    assert {k: cells["comparator"][k] for k in ("do", "from", "views", "exported")} == \
+        {"do": "renamed", "from": "comp", "views": [], "exported": True}
+    assert cells["comparator"]["placed_by"] == ["l/tb", "l/top"] and "comp" not in cells
+    assert pkg["renamed"] == [{"from": "comp", "to": "comparator", "placed": 2}]
+    assert "l/top (schematic) places comp (renamed comparator)" in row["used_by"]
+    assert row["used_by"] == up["result"]["used_by"]               # what deps.update reported, the same words
+    assert pkg["specs_state"] == {"from": "no_link", "to": "no_link"}
+    # the references, from the working copy
+    refs = g["deps_renames"]["refs"]
+    assert sorted((r["lib"], r["cell"]) for r in refs) == [("l", "tb"), ("l", "top"), ("l", "top")]
+    assert {(r["dep"], r["from"], r["to"], r["version"], r["pins_differ"]) for r in refs} == \
+        {("ip", "comp", "comparator", "1.1.0", False)}
+    # the rewrite
+    out = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"reason": "follow the rename"}).json()
+    assert sorted((r["lib"], r["cell"], len(r["instances"])) for r in out["rewritten"]) == [("l", "tb", 1),
+                                                                                           ("l", "top", 2)]
+    assert out["left"] == [] and out["unknown"] == [] and out["op"]["gseq"]
+    top = xschem.parse((L / "top.sch").read_text())
+    placed = [c for c in top.comps if c.sym.startswith("ip/")]
+    assert [c.sym for c in placed] == ["ip/comparator.sym", "ip/comparator.sym"]
+    was = [c for c in top_before.comps if c.sym.startswith("ip/")]
+    assert [(c.x, c.y, c.rot, c.flip, c.props) for c in placed] == [(c.x, c.y, c.rot, c.flip, c.props) for c in was]
+    recs = [r for r in srv.oplog(P, "l").read(limit=None) if r["op"] == "rewrite_refs"]
+    assert len(recs) == 2 and {r["changeset"] for r in recs} == {cid} and len({r["gseq"] for r in recs}) == 2
+    assert len({r["opid"] for r in recs}) == 1                     # one operation
+    fx = [e for r in recs if r["cell"] == "top" for e in r["effects"]]
+    assert {tuple(e["changes"]["sym"]) for e in fx} == {("ip/comp.sym", "ip/comparator.sym")}
+    from undine.schematics import netlist
+    assert "comparator" in netlist.path_of(L / "top.sch").read_text()
+    assert cl.get(f"/api/p/p/changesets/{cid}").json()["deps_renames"]["refs"] == []
+    # restore to the update: the references come back
+    cs.restore("p", cid, up["op"]["gseq"], "user")
+    assert "ip/comp.sym" in (L / "top.sch").read_text()
+    assert len(cs.get("p", cid)["deps_renames"]["refs"]) == 3
+    cs.rewrite_refs("p", cid, "ip", "user", "again")
+    # the adopt: the project's schematic rewritten, its lock at 1.1.0
+    cs.apply("p", cid, "user")
+    text = (srv.project("p").library("l").path / "top.sch").read_text()
+    assert "ip/comparator.sym" in text and "ip/comp.sym" not in text
+    assert deps.read_lock(srv.project("p").path)["libraries"]["ip"]["commit"] == up["result"]["to"]
+
+
+def test_rewrite_refs_refuses_the_baseline_and_another_writer(tmp_path):
+    root, srv, cs = _setup(tmp_path)
+    meta = cs.create("p", "x", "", "user")
+    cid = meta["id"]
+    cl = TestClient(create_app(srv, None))
+    r = cl.post(f"/api/p/p~{cid}~base/changesets/{cid}/deps/rewrite-refs", json={})
+    assert r.status_code == 403
+    r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": "nope"})
+    assert r.status_code == 400 and "not a dependency" in r.json()["detail"]
+    srv.leases.acquire(cid, "mcp:other", "mcp")
+    top = srv.project(meta["preview"]).library("l").path / "top.sch"
+    before = top.read_text()
+    r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={})
+    assert r.status_code == 409 and r.json().get("code") == "busy"
+    assert top.read_text() == before
+    assert cl.post("/api/p/p/changesets/nosuch/deps/rewrite-refs", json={}).status_code == 404
+
+
+def _renamed_ip(tmp_path, new_sym: str = SYM) -> Path:
+    """ip 1.0.0 with comp, 1.1.0 renaming it comparator (its symbol `new_sym`)."""
+    ip = _release(tmp_path / "ip", "1.0.0", {"comp.sym": SYM, "buf.sym": SYM})
+    _release(ip, "1.1.0", {"comp.sym": None, "comparator.sym": new_sym,
+                           "undine-package.toml": MANIFEST.format(v="1.1.0") +
+                           '\n[renames]\n"1.1.0" = { comp = "comparator" }\n'})
+    return ip
+
+
+def _placing(srv, project: str, sym: str, cells=("top",), cid: str | None = None) -> None:
+    for i, cell in enumerate(cells):
+        ed = srv.editor(project, "l", cell, "schematic")
+        with ed.recording("add_instance", {"sym": sym}, "user", "place", cid):
+            ed.add_instance(sym, 200 + 200 * i, 0)
+
+
+def test_a_downgrade_in_a_changeset_rewrites_the_references_back(tmp_path):
+    """At 1.1.0 the project places ip/comparator.sym; a changeset moves ip back to 1.0.0. The review reports
+    comparator renamed back to comp (the older manifest's [renames], inverted) and the rewrite follows it, from the
+    lock before the downgrade."""
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.1.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comparator.sym")
+    meta = cs.create("p", "back", "", "user")
+    cid, P = meta["id"], meta["preview"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.0.0"}, "user", "back", local_roots=[tmp_path.resolve()])
+    g = cs.get("p", cid)
+    cells = {c["cell"]: c for c in g["deps"][0]["packages"][0]["cells"]}
+    assert (cells["comp"]["do"], cells["comp"]["from"]) == ("renamed", "comparator")
+    assert [(r["from"], r["to"]) for r in g["deps_renames"]["refs"]] == [("comparator", "comp")]
+    out = cs.rewrite_refs("p", cid, None, "user", "back")
+    assert [r["cell"] for r in out["rewritten"]] == ["top"]
+    assert "ip/comp.sym" in (srv.project(P).library("l").path / "top.sch").read_text()
+
+
+def test_a_rewrite_is_undone_one_schematic_at_a_time(tmp_path):
+    """Each schematic's rewrite is its own record: Undo in one takes that one back and leaves the other rewritten."""
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym", ("top", "tb"))
+    meta = cs.create("p", "update", "", "user")
+    cid, P = meta["id"], meta["preview"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
+    cs.rewrite_refs("p", cid, "ip", "user", "follow")
+    L = srv.project(P).library("l").path
+    ed = srv.editor(P, "l", "tb", "schematic")
+    with ed.recording("undo", {}, "user", None, cid):
+        assert ed.undo() is True
+    assert "ip/comp.sym" in (L / "tb.sch").read_text() and "ip/comparator.sym" in (L / "top.sch").read_text()
+    assert [r["cell"] for r in cs.get("p", cid)["deps_renames"]["refs"]] == ["tb"]
+
+
+def test_rewritten_references_whose_pins_differ_are_left_to_check(tmp_path):
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path, SYM + "B 5 -2.5 -2.5 2.5 2.5 {name=en dir=in}\n")
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
+    meta = cs.create("p", "update", "", "user")
+    cid = meta["id"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
+    [ref] = cs.get("p", cid)["deps_renames"]["refs"]
+    assert ref["pins_differ"] is True and ref["pins"] == "pins + en"
+    out = cs.rewrite_refs("p", cid, None, "user", "follow")
+    [left] = out["left"]
+    assert left["cell"] == "top" and left["why"] == "its pins differ from comp's: pins + en; check the wiring"
+    assert [r["cell"] for r in out["rewritten"]] == ["top"]               # rewritten all the same
+
+
+def test_one_click_update_with_renames_keeps_the_changeset_open(tmp_path):
+    """The browser's Update: references to a renamed cell keep its changeset open for review (not adopted); with
+    rewrite_refs the update rewrites them and is adopted. Both answers carry the cell report."""
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
+    cl = TestClient(create_app(srv, None))
+    r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "open" and out["kept_open"] == "renamed_refs"
+    assert [x["to"] for x in out["deps_renames"]["refs"]] == ["comparator"]
+    assert out["report"]["packages"][0]["renamed"] == [{"from": "comp", "to": "comparator", "placed": 1}]
+    assert deps.read_lock(srv.project("p").path)["libraries"]["ip"]["rev"] == "v1.0.0"      # not adopted
+    cs.discard("p", out["changeset"], "user")
+    r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0",
+                                                 "rewrite_refs": True})
+    out = r.json()
+    assert r.status_code == 200 and out["status"] == "applied", r.text
+    assert [x["cell"] for x in out["rewritten"]] == ["top"] and out["report"]["packages"][0]["cells"]
+    text = (srv.project("p").library("l").path / "top.sch").read_text()
+    assert "ip/comparator.sym" in text and "ip/comp.sym" not in text
+
+
+def test_a_check_report_that_reaches_the_store_later_remakes_the_review(tmp_path, monkeypatch):
+    """A kept review that found a version's check report missing is made again once the report is in the store (the
+    command line fetched it), so its spec results show."""
+    from undine.store import checkreport
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    meta = cs.create("p", "update", "", "user")
+    cid = meta["id"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
+    [lc] = [x for x in cs.changes("p", cs._load("p", cid)) if x["lib"] == PROJECT_LOG]
+    op = lc["ops"][0]
+    kept = cs._stored_review("p", cid, op, 0, op["effects"][0])
+    review = kept["review"]
+    body = b'{"x": 1}'
+    sha = __import__("hashlib").sha256(body).hexdigest()
+    review["packages"][0]["specs_state"] = {"from": "no_link", "to": "not_in_store"}
+    review["packages"][0]["specs_check"] = {"from": None, "to": sha}
+    f = cs._review_dir("p", cid) / f"{cs._review_key(op, 0)}.json"
+    f.write_text(json.dumps({**kept, "review": review}))
+    assert cs.get("p", cid)["deps"][0]["review_state"] == "stored"
+    checkreport.keep(body, {"sha256": sha})
+    [row] = cs.get("p", cid)["deps"]
+    assert row["review_state"] == "made" and row["packages"][0]["specs_state"] == {"from": "no_link",
+                                                                                   "to": "no_link"}

@@ -2293,6 +2293,65 @@ class Changesets:
         return {"changeset": cid, "op": guard.public(), "result": result,
                 **({"superseded": guard.superseded} if guard.superseded else {})}
 
+    @staticmethod
+    def _deps_before(changes: list[dict], name: str | None) -> dict | None:
+        """undine.lock before the changeset's first installed dependency operation on `name` (None: on any): the
+        older trees a rewrite of references reads the old symbols from (pins_differ) and a downgrade's renames."""
+        ops = next((lc["ops"] for lc in changes if lc.get("lib") == PROJECT_LOG), [])
+        for op in ops:
+            for e in op.get("effects") or []:
+                if e.get("k") == "d" and e.get("state") == "installed" and (name is None or e.get("name") == name) \
+                        and isinstance(e.get("before"), dict):
+                    return e["before"].get("lock")
+        return None
+
+    def rewrite_refs(self, project: str, cid: str, name: str | None = None, actor: str = "user",
+                     reason: str = "") -> dict:
+        """Rewrites the working copy's references to cells its dependencies renamed (store/renamerefs.py: a schematic
+        of its own libraries placing `ip/comp.sym`, which the locked tree no longer has and its [renames] names
+        `comparator`, places `ip/comparator.sym` then), as `rewrite_refs` records of the changeset in each library's
+        log, one per schematic, all one operation (restore takes them back, the adopt merges them). `name`: one
+        dependency (default: every one). Holds the working copy's dependency lock without waiting (busy while a
+        dependency operation runs, so the lock cannot move under the plan), then every own schematic's editor and its
+        log, in path order. Returns {changeset, op: {gseq, opid} | None (nothing to rewrite), rewritten: [{lib, cell,
+        instances, dep, from, to}], left: [{lib, cell, instance, from, to, why}] (rewritten, but the new symbol's pins
+        differ: check the wiring), unknown, other (listed, not rewritten)}."""
+        from undine.store import renamerefs
+        project = self._real_of(project)
+        meta, prj = self._writable(project, cid)
+        spec = prj.library_specs().get(name) if name is not None else None
+        if name is not None and not (isinstance(spec, dict) and deps.is_dep(spec)):
+            raise ValueError(f"{name} is not a dependency of the changeset's working copy")
+        before = self._deps_before(self.changes(project, meta), name)
+        with deps._deps_lock(prj.path, wait=False):
+            keys = [(lib, p.stem) for lib, p in renamerefs._own_schematics(prj)]
+            editors = {k: self.srv.editor(meta["preview"], k[0], k[1], "schematic") for k in keys}
+            with ExitStack() as stack:
+                for ed in sorted(set(editors.values()), key=lambda ed: str(ed.path.resolve())):
+                    stack.enter_context(ed.lock)
+                for log in sorted({ed.log for ed in editors.values()}, key=lambda log: str(log.path)):
+                    stack.enter_context(log.lock)
+                plan = renamerefs.plan(prj, [name] if name else None, before=before)
+                rows, op = renamerefs.write(editors, plan, actor, reason, cid)
+        public = plan.public()
+        return {"changeset": cid, "op": op, "rewritten": renamerefs._clean(rows),
+                "left": renamerefs._clean(renamerefs.left(plan)), "unknown": public["unknown"],
+                "other": public["other"]}
+
+    def _deps_renames(self, meta: dict, rows: list[dict]) -> dict | None:
+        """GET's `deps_renames`: the working copy's references to cells its dependencies renamed (renamerefs.plan),
+        when a dependency operation of the changeset renamed some (else None: nothing is read)."""
+        from undine.store import renamerefs
+        if not any(p.get("renamed") for r in rows for p in r.get("packages") or []):
+            return None
+        try:
+            prj = self.srv.project(meta["preview"])
+            plan = renamerefs.plan(prj, before=self._deps_before(meta.get("changes") or [], None))
+        except Exception as e:
+            return {"refs": [], "refs_more": 0, "unknown": [], "other": [],
+                    "error": depreview.data(f"the references could not be read: {e}", 400)}
+        return plan.public()
+
     def pdk_set(self, project: str, cid: str, spec: str, actor: str = "user", reason: str = "") -> dict:
         """Pins the changeset's working copy to another PDK (Project.set_pdk under _DepGuard, recorded as `pdk_set` in
         its project log, the effect's "pdk": [old id, new id]); the working copy's cached layouts and editors
@@ -2778,6 +2837,9 @@ class Changesets:
                                     for x in self.pending_ops(meta)]
         meta["deps"] = self._dep_review(project, meta, meta["changes"], depreview.Checks(self.srv, work=meta["preview"])
                                         if meta["status"] == "open" else None)
+        if meta["status"] == "open" and meta.get("git"):
+            if (dr := self._deps_renames(meta, meta["deps"])) is not None:
+                meta["deps_renames"] = dr
         return {**meta, **git}
 
     # ------------------------------------------------------------------ the review of the dependency operations
@@ -2879,9 +2941,11 @@ class Changesets:
         """(review, state) of an installed dependency effect of an open changeset, for the PDK it has now: "stored",
         "made" (by this call), "pending" (not made: a lock is held) or "failed"."""
         kept = self._stored_review(project, cid, op, i, e)
-        if kept is not None and kept.get("pdk") == self._pdk_of(project, cid):
+        # a check report the review found missing is in the store now (`pkg update` fetched it): made again in full
+        arrived = kept is not None and depreview.reports_arrived(kept["review"])
+        if kept is not None and not arrived and kept.get("pdk") == self._pdk_of(project, cid):
             return kept["review"], "stored"
-        r = self._build_review(project, cid, op, i, e, kept, force=force)
+        r = self._build_review(project, cid, op, i, e, None if arrived else kept, force=force)
         if r is None:                        # not made under a lock: a review for another PDK is not shown as this one
             return None, "pending"
         return r, "failed" if r.get("error") else "made"

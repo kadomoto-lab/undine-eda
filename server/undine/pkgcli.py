@@ -3,7 +3,10 @@
     pkg search QUERY            packages whose name or description holds QUERY
     pkg info PACKAGE            every version of a package, and what the newest says
     pkg add PROJECT PACKAGE     add it (PACKAGE@REQ for a requirement; --as for another local name)
-    pkg update PROJECT [NAME]   move it (default: every package from an index) to the newest version it accepts
+    pkg update PROJECT [NAME]   move it (default: every package from an index) to the newest version it accepts,
+                                reporting per cell what changed (renamed, changed, added, removed, spec results);
+                                --dry-run changes nothing, --rewrite-refs rewrites references to renamed cells
+    pkg renames PROJECT [NAME]  references to cells a dependency renamed; --rewrite rewrites them
     pkg outdated PROJECT        locked versions against the newest accepted and the newest listed
     pkg tree PROJECT            the dependency tree as locked
     pkg why PROJECT PACKAGE     the chains from the project to a package
@@ -51,6 +54,18 @@ def add_parser(sub) -> None:
     u.add_argument("project")
     u.add_argument("names", nargs="*", help="project.json names (default: every package from an index)")
     u.add_argument("--version", help="a new requirement for the one NAME given, written to project.json")
+    u.add_argument("--dry-run", action="store_true", help="resolve and fetch into the store, print the report, "
+                   "change nothing")
+    u.add_argument("--rewrite-refs", action="store_true", help="then rewrite the project's references to cells the "
+                   "update renamed ([renames]), recorded in the libraries' operation logs")
+    u.add_argument("--no-reports", action="store_true", help="fetch no check report (the spec results are then "
+                   "only those the store has)")
+    u.add_argument("--json", action="store_true", help="print the report as JSON")
+    rn = pk.add_parser("renames", help="references to cells a dependency renamed that its locked version lacks")
+    rn.add_argument("project")
+    rn.add_argument("name", nargs="?", help="one dependency (default: every one)")
+    rn.add_argument("--rewrite", action="store_true", help="rewrite them (recorded in the libraries' operation logs)")
+    rn.add_argument("--json", action="store_true", help="print them as JSON")
     for name, text in (("outdated", "locked versions against the newest"), ("tree", "the dependency tree as locked"),
                        ("lock", "resolve what the lock does not pin (as lib lock)")):
         x = pk.add_parser(name, help=text)
@@ -137,6 +152,10 @@ def run(args: argparse.Namespace, store) -> int:
             _add(prj, args)
         elif args.pkg_cmd == "update":
             _update(prj, args)
+            if args.json:
+                return 0                               # the JSON alone: no status lines after it
+        elif args.pkg_cmd == "renames":
+            return _renames(prj, args)
         elif args.pkg_cmd == "lock":
             from undine.__main__ import lib_command
             args.lib_cmd, args.format = "lock", None
@@ -258,8 +277,15 @@ def _add(prj, args) -> None:
 
 
 def _update(prj, args) -> None:
+    """pkg update: per name, the update (or, --dry-run, its resolution and fetch only), the check reports of the
+    versions that moved fetched into the store (unless --no-reports), the review of what changed per cell
+    (depreview.record, as a changeset's review shows it), then the references to renamed cells: rewritten with
+    --rewrite-refs, else named with the command that rewrites them."""
+    import copy
+    import json
+
     from undine.__main__ import _versions
-    from undine.store import deps
+    from undine.store import depreview, deps, renamerefs
     specs = prj.library_specs()
     names = args.names or [n for n, s in specs.items() if deps.is_index_spec(s)]
     if args.version and len(names) != 1:
@@ -267,17 +293,167 @@ def _update(prj, args) -> None:
     if not names:
         print("no package from an index in project.json")
         return
+    dry, out = getattr(args, "dry_run", False), []
     for name in names:
-        before = _versions(deps.read_lock(prj.path))
-        r = deps.update(prj, name, version=args.version)
-        after = _versions(deps.read_lock(prj.path))
-        moved = {p for p in after if before.get(p) != after.get(p)} | {p for p in before if p not in after}
-        if not moved:
+        before = {"project": copy.deepcopy(prj.meta), "lock": deps.read_lock(prj.path)}
+        r = deps.update(prj, name, version=args.version, dry=dry)
+        after = r["after"] if dry else {"project": copy.deepcopy(prj.meta), "lock": deps.read_lock(prj.path)}
+        moved_pairs = depreview.changed(before, after)
+        if not getattr(args, "no_reports", False):
+            for msg in _fetch_reports(moved_pairs):
+                if not args.json:
+                    print(msg)
+        rv = depreview.record(prj, before, after, name=name, code=False)
+        moved = sorted({n for _, _, ns in moved_pairs for n in ns})
+        p = renamerefs.plan(prj, moved, lock=after["lock"], before=before["lock"]) if moved else renamerefs.Plan()
+        rows = renamerefs.apply_direct(prj, p, "user", f"pkg update {name}") \
+            if p.refs and args.rewrite_refs and not dry else []
+        if args.json:
+            out.append({"name": name, "dry": dry, "review": rv, "renames": p.public(),
+                        **({"rewritten": rows} if rows else {})})
+            continue
+        va, vb = _versions(before["lock"]), _versions(after["lock"])
+        changed = {x for x in vb if va.get(x) != vb.get(x)} | {x for x in va if x not in vb}
+        if not changed:
             print(f"{name}: as locked")
-        for p in sorted(moved):
-            print(f"{p}: {before.get(p, '-')} -> {after.get(p, '-')}")
+        rows_by = {pk.get("package"): pk for pk in rv.get("packages") or []}
+        for x in sorted(changed):
+            print(f"{x}: {va.get(x, '-')} -> {vb.get(x, '-')}" + (" (dry run: nothing changed)" if dry else ""))
+            for line in _cell_lines(rows_by.get(x) or {}):
+                print(f"  {line}")
+        if rv.get("error"):
+            print(f"~ {rv['error']}")
         for u in r["used_by"]:
             print(f"  used by  {u}")
+        _say_refs(prj, p, rows, dry, args.rewrite_refs)
+    if args.json:
+        print(json.dumps(out if len(out) != 1 else out[0], indent=2, default=str))
+
+
+def _fetch_reports(pairs) -> list[str]:
+    """The check reports of the versions an update moved, fetched into the store when their index line links one the
+    store does not have (checkreport.fetch / keep): what the review shows spec results from. A failure is a '~'
+    line; the update stands."""
+    from undine.store import checkreport, deps
+    out = []
+    for ea, eb, names in pairs:
+        for e in (ea, eb):
+            if not isinstance(e, dict) or not e.get("index"):
+                continue
+            line = deps._index_line(e)
+            if line is None or not line.check or checkreport.in_store(line.check):
+                continue
+            try:
+                checkreport.keep(checkreport.fetch(line.check), line.check)
+            except (checkreport.FetchError, ValueError, OSError) as err:
+                out.append(f"~ {e.get('package')} {e.get('version')}: check report not fetched: {err}")
+    return out
+
+
+_DO_WORDS = {"renamed": "renamed", "mod": "changed", "add": "added", "del": "removed"}
+
+
+def _spec_value(v: dict | None) -> str:
+    if not v:
+        return "none"
+    return " ".join(str(v[k]) for k in ("status", "value") if v.get(k) is not None) or "none"
+
+
+def _cell_lines(pkg: dict) -> list[str]:
+    """A package row of the review in words, a line per cell (renamed, changed, added, removed), per spec result
+    that moved and for a check report not there."""
+    from undine.store import celldiff
+    out = []
+    for c in pkg.get("cells") or []:
+        what = f"{c['from']} -> {c['cell']}" if c["do"] == "renamed" else c["cell"]
+        detail = []
+        for v in c.get("views") or []:
+            if v == "symbol" and c.get("symbol") and (t := celldiff.pins_text(c["symbol"])):
+                detail.append(f"symbol ({t})")
+            elif v == "intent" and c.get("intent"):
+                it = c["intent"]
+                bits = [f"{w} {', '.join(it[k])}" for k, w in (("specs_added", "+"), ("specs_removed", "-"),
+                                                                ("specs_changed", "changed")) if it.get(k)]
+                detail.append(f"intent ({'; '.join(bits)})" if bits else "intent")
+            else:
+                detail.append(v)
+        if (c.get("layout") or {}).get("changed") is None and c.get("layout"):
+            detail.append("layout not compared")
+        text = what + (f": {', '.join(detail)}" if detail and c["do"] in ("mod", "renamed") else "")
+        if c.get("exported"):
+            text += " (exported)"
+        if c.get("placed_by"):
+            more = f" and {c['placed_by_more']} more" if c.get("placed_by_more") else ""
+            text = f"{text:<52} placed by {', '.join(c['placed_by'])}{more}"
+        out.append(f"{_DO_WORDS[c['do']]:<8} {text}")
+        for sp in c.get("specs") or []:
+            out.append(f"{'spec':<8} {c['cell']} {sp['id']}: {_spec_value(sp.get('from'))} -> "
+                       f"{_spec_value(sp.get('to'))}")
+    if pkg.get("cells_more"):
+        out.append(f"{'':<8} and {pkg['cells_more']} more cells")
+    st = pkg.get("specs_state") or {}
+    for side, ver in (("from", pkg.get("from")), ("to", pkg.get("to"))):
+        if st.get(side) == "not_in_store":
+            out.append(f"{'specs':<8} no check report of {ver} in the store")
+        elif str(st.get(side) or "").startswith("invalid"):
+            out.append(f"{'specs':<8} the check report of {ver} is {st[side]}")
+    if pkg.get("specs_note"):
+        out.append(f"{'specs':<8} {pkg['specs_note']}")
+    return out
+
+
+def _say_refs(prj, p, rows: list[dict], dry: bool, rewrite: bool) -> None:
+    """The references to renamed cells: rewritten (rows), what a dry run would rewrite, or the command that does."""
+    files = sorted({f"{r.lib}/{r.cell}" for r in p.refs})
+    pairs = ", ".join(sorted({f"{r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym" for r in p.refs}))
+    if rows:
+        print(f"rewrote {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})")
+    elif p.refs and (dry or rewrite):
+        print(f"would rewrite {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})")
+    elif p.refs:
+        deps_ = ", ".join(sorted({r.dep for r in p.refs}))
+        now = ", ".join(sorted({f"{r.dep}/{r.old}.sym is now {r.dep}/{r.new}.sym" for r in p.refs}))
+        print(f"~ {len(p.refs)} reference(s) to cells {deps_} renamed ({now}): run `python -m undine pkg renames "
+              f"{prj.name} --rewrite` to rewrite them")
+    for r in p.refs:
+        if r.pins_differ:
+            print(f"~ {r.lib}/{r.cell} {r.instance}: its pins differ from {r.old}'s: {r.pins}; check the wiring")
+    for u in p.unknown:
+        print(f"~ {u['dep']}/{u['from']}.sym is placed, but {u['dep']} renamed it to {u['to']}, which it lacks: "
+              "not rewritten")
+    for o in p.other:
+        print(f"~ {o['lib']}/{o['cell']} ({o['where']}): {o['text']}")
+
+
+def _renames(prj, args) -> int:
+    """pkg renames: the project's references to cells a dependency renamed that its locked version no longer has
+    (renamerefs.plan); --rewrite rewrites them. Exit 1 when some are listed and not rewritten."""
+    import json
+
+    from undine.store import deps, renamerefs
+    spec = prj.library_specs().get(args.name) if args.name is not None else None
+    if args.name is not None and not (isinstance(spec, dict) and deps.is_dep(spec)):
+        raise deps.DepError(f"{args.name} is not a dependency of {prj.name}")
+    p = renamerefs.plan(prj, [args.name] if args.name else None)
+    rows = renamerefs.apply_direct(prj, p, "user", "pkg renames --rewrite") if args.rewrite and p.refs else []
+    if args.json:
+        print(json.dumps({**p.public(), **({"rewritten": rows} if rows else {})}, indent=2))
+        return 1 if p.refs and not rows else 0
+    if not p.refs and not p.unknown and not p.other:
+        print("no reference to a renamed cell")
+        return 0
+    for r in p.refs:
+        print(f"{r.lib}/{r.cell} {r.instance}: {r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym (version {r.version})")
+    if rows:
+        print(f"rewrote {len(p.refs)} reference(s) in {', '.join(sorted({f'{r.lib}/{r.cell}' for r in p.refs}))}")
+    elif p.refs:
+        print(f"`python -m undine pkg renames {prj.name}{' ' + args.name if args.name else ''} --rewrite` rewrites "
+              "them")
+    for u in p.unknown:
+        print(f"~ {u['dep']}/{u['from']}.sym: renamed to {u['to']}, which {u['dep']} lacks: not rewritten")
+    for o in p.other:
+        print(f"~ {o['lib']}/{o['cell']} ({o['where']}): {o['text']}")
+    return 1 if p.refs and not rows else 0
 
 
 def _outdated(prj, args) -> int:

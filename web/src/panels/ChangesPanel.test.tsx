@@ -15,7 +15,7 @@ vi.mock("../layout", () => ({ Splitter: () => null }));
 vi.mock("../api", async (original) => ({ ...await original<typeof import("../api")>(), api: {
   changesets: vi.fn(), changeset: vi.fn(), openChangeset: vi.fn(), changesetAction: vi.fn(), changesetDiff: vi.fn(),
   timeline: vi.fn(), writerStop: vi.fn(), evidenceSizes: vi.fn(), pruneEvidence: vi.fn(),
-  confirmDependencyFetch: vi.fn(), depsFetch: vi.fn(), depsFetchStatus: vi.fn(),
+  confirmDependencyFetch: vi.fn(), depsFetch: vi.fn(), depsFetchStatus: vi.fn(), rewriteRefs: vi.fn(),
 } }));
 
 const git = { branch: "undine/p/cs1", base: "b".repeat(40), head: "a".repeat(40), prefix: "", tip: "c".repeat(40), ref: null, commits: 3 };
@@ -968,6 +968,33 @@ describe("the review of a dependency change", () => {
     expect(row.textContent).toContain(t("review:deps.cell.renamed", { from: "inv" }));
     expect(row.textContent).toContain("l/top (schematic) places buf");
     expect(row.textContent).toContain(t("review:deps.trustDropOpen", { keys: "ip@1.0.0" }));
+  });
+
+  it("shows a renamed cell, its pins, spec results and who places it, and rewrites the references", async () => {
+    const update: DepReviewRow = { ...added, gseq: 3, op: "dep_update", action: "update", used_by: ["l/top (schematic) places comp (renamed comparator)"],
+      packages: [{ ...added.packages[0], do: "mod", from: "1.0.0", to: "1.1.0", changed: { added: ["comparator.sym"], removed: ["comp.sym"], modified: [] },
+        renamed: [{ from: "comp", to: "comparator", placed: 1 }], specs_state: { from: "stored", to: "not_in_store" },
+        cells: [{ cell: "comparator", do: "renamed", from: "comp", views: [], placed_by: ["l/top"] },
+          { cell: "buf", do: "mod", views: ["symbol"], symbol: { added: ["en"], removed: [], moved: [], dir: [] },
+            specs: [{ id: "s1", from: { status: "met", value: 62.1, margin: 2 }, to: { status: "met", value: 61, margin: 1 } }] }] }] };
+    const renames = { refs: [{ lib: "l", cell: "top", instance: "x1", dep: "ip", from: "comp", to: "comparator", version: "1.1.0",
+      pins_differ: false }], refs_more: 0, unknown: [], other: [] };
+    vi.mocked(api.rewriteRefs).mockResolvedValue({ changeset: "cs1", op: { gseq: 9, opid: "op-1" }, unknown: [], other: [], left: [],
+      rewritten: [{ lib: "l", cell: "top", instances: ["x1"], dep: "ip", from: ["ip/comp.sym"], to: ["ip/comparator.sym"] }] });
+    const p = await open({ ...rec, deps: [update], deps_renames: renames });
+    const [row] = screen.getAllByTestId("dep-row");
+    const cells = within(row).getAllByTestId("dep-cell");
+    expect(cells[0].textContent).toContain(t("review:deps.cell.pureRename"));
+    expect(cells[0].textContent).toContain(t("review:deps.cell.placedBy", { cells: "l/top" }));
+    expect(cells[1].textContent).toContain(t("review:deps.cell.pins", { pins: "+en" }));
+    expect(cells[1].textContent).toContain(t("review:deps.cell.spec", { id: "s1", from: "met 62.1", to: "met 61" }));
+    expect(within(row).getByTestId("dep-specs-state").textContent).toContain("1.1.0");
+    const box = screen.getByTestId("dep-renames");
+    expect(box.textContent).toContain("l/top x1: ip/comp.sym → ip/comparator.sym");
+    fireEvent.click(within(box).getByTestId("dep-rewrite"));
+    await act(async () => {});
+    expect(api.rewriteRefs).toHaveBeenCalledWith("p", "cs1", undefined, t("review:deps.renames.reason"));
+    expect(p.toast).toHaveBeenCalled();
   });
 
   it("gives an agent's operation waiting for a fetch its Fetch button in its row", async () => {

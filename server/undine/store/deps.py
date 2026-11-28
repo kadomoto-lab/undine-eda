@@ -1982,7 +1982,7 @@ def _dep_spec(prj, name: str) -> dict:
 
 def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list[Path] | None = None, *,
            version: str | None = None, hosts=(), replace: dict | None = None, expect: dict | None = None,
-           allow: Allow | None = None) -> dict:
+           allow: Allow | None = None, dry: bool = False) -> dict:
     """Moves a dependency to `rev` (default: its rev again, e.g. a branch that moved), hashed as the lock's format says
     (a format 2 lock's entry gets a `tree` and loses its `sha`; a package moves onto its [files] include set). Its
     packages are resolved again with it, every other locked package held as locked; a package no longer reached is
@@ -1994,7 +1994,9 @@ def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list
     this index one, resolved and installed in the same way. `expect` (migrate): {spec, entry, commit, tree}, what the
     caller checked: refused when project.json's requirement or the lock entry is no longer that, or when the
     resolution chose another commit or tree. `allow`: as add's; over HTTP the index is read as its local copy is (a
-    person refreshes it first)."""
+    person refreshes it first). `dry` (`pkg update --dry-run`): resolved and fetched into the store as an update is,
+    nothing installed or written; the report then has `dry: true` and `after: {project, lock}`, project.json and
+    undine.lock as the update would leave them (what the review and the rewrite of references read)."""
     allow = as_allow(allow)
     _dep_spec(prj, name)
     with _held(prj, allow):
@@ -2044,6 +2046,11 @@ def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list
                 _put_tables(preview, libs, pkgs)
                 changed = g.changed(preview, walked)
                 report = _update_report(prj, g, res, name, spec, staged, changed, preview)
+                if dry:
+                    meta = copy.deepcopy(prj.meta)
+                    meta.setdefault("libraries", {})[name] = spec
+                    _untrust(meta, g.untrust(changed) + g.fresh(res))
+                    return report | {"dry": True, "after": {"project": meta, "lock": preview}}
                 env = environment(prj.pdk)
                 with _committing(prj, guard):
                     if prj.library_specs().get(name) != base:   # removed or changed meanwhile (an adopt, git)
@@ -2170,14 +2177,37 @@ def _update_report(prj, g: _Graph, res: resolve.Resolution, name: str, spec: dic
             moved.append({"package": node.package, "names": names, "from": None, "to": node.commit,
                           "changed": _diff_files(prj.path / DEPS / ".none", staged.get(names[0], dep_dir(prj.path,
                                                                                                          names[0])))})
-    used_by = _used_by_all(prj, name, changes, moved)
+    used_by = _used_by_all(prj, name, changes, moved, _renamed(dest, staged.get(name, dest), name))
     return {"name": name, "from": old.get("commit"), "to": entry.get("commit"), "rev": spec.get("rev"),
             "changed": changes, "used_by": used_by, "packages_changed": moved}
 
 
-def _used_by_all(prj, name: str, changes: dict, moved: list[dict]) -> list[str]:
-    """_used_by for the dependency itself and for every local name of each package that moved."""
-    out = _used_by(prj, name, changes)
+def _renamed(old: Path, new: Path, name: str) -> dict[str, str]:
+    """The cells an update from the install `old` to the staged `new` renamed, by their manifests' [renames]
+    (celldiff.renames_between, a downgrade's from the older manifest), as the review reports them."""
+    from undine.store import celldiff
+
+    def manifest(d: Path):
+        try:
+            return mf.from_dir(d, name)
+        except (mf.ManifestError, OSError, ValueError):
+            return None
+
+    def cells(d: Path) -> set[str]:
+        return {cv[0] for f in (d.iterdir() if d.is_dir() else []) if f.is_file()
+                and (cv := celldiff.view_of(f.name)) is not None}
+    ma, mb = manifest(old), manifest(new)
+    if mb is None and ma is None:
+        return {}
+    ren = celldiff.renames_between(ma, mb, str(ma.version) if ma else None, str(mb.version) if mb else None)
+    return celldiff.effective(ren, cells(old), cells(new)) if ren else {}
+
+
+def _used_by_all(prj, name: str, changes: dict, moved: list[dict], renames: dict[str, str] | None = None
+                 ) -> list[str]:
+    """_used_by for the dependency itself (`renames`: the cells its update renamed) and for every local name of each
+    package that moved."""
+    out = _used_by(prj, name, changes, renames)
     for p in moved:
         for n in p["names"]:
             if n != name:
@@ -3381,9 +3411,12 @@ def _diff_files(old: Path, new: Path) -> dict[str, list[str]]:
             "modified": sorted(k for k in set(a) & set(b) if a[k] != b[k])}
 
 
-def _used_by(prj, name: str, changes: dict[str, list[str]]) -> list[str]:
+def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, str] | None = None) -> list[str]:
     """Cells of the project's own libraries that use a changed cell: schematics placing its symbol, and layout cells
-    of the same name (copied into the library when placed, so they keep the old geometry until replaced)."""
+    of the same name (copied into the library when placed, so they keep the old geometry until replaced). `renames`:
+    the cells the update renamed (celldiff.effective), named "comp (renamed comparator)"."""
+    from undine.store import celldiff
+    renames = renames or {}
     changed = {Path(f).stem: Path(f).suffix for f in changes["modified"] + changes["removed"]}
     out = []
     for lname, spec in prj.library_specs().items():
@@ -3394,7 +3427,8 @@ def _used_by(prj, name: str, changes: dict[str, list[str]]) -> list[str]:
             text = sch.read_text(errors="replace")
             hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(name)}/{re.escape(c)}\.sym\}}", text))
             if hits:
-                out.append(f"{lname}/{sch.stem} (schematic) places {', '.join(hits)}")
+                out.append(f"{lname}/{sch.stem} (schematic) places "
+                           f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         own = set(lib.layout_cells()[0]) if lib.path.is_dir() else set()
         for c in sorted(c for c, ext in changed.items() if ext == ".oas" and c in own):
             out.append(f"{lname}/{c} (layout) is a copy of {name}/{c}: not updated, place it again to take the new version")

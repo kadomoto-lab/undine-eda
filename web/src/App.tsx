@@ -22,7 +22,7 @@ import { RtlView } from "./editors/RtlView";
 import { SymbolEditor } from "./editors/SymbolEditor";
 import { CellOverview } from "./editors/CellOverview";
 import { SymbolCheckPanel } from "./panels/SymbolCheckPanel";
-import { ask, confirmDialog, DialogHost, validName } from "./dialog";
+import { ask, confirmDialog, DialogHost, validName, type Field } from "./dialog";
 import { RowSplitter, Splitter, TabStrip } from "./layout";
 import { apiErrorText, joinText, msg, resolveText, useI18n, type UiText } from "./i18n";
 
@@ -869,28 +869,29 @@ export function App() {
     const done = await ask({
       title: msg("app:dependency.update", { library: lib }), submitLabel: msg("common:actions.update"),
       message: msg("app:dependency.updateDescription", { revision: d?.rev ?? msg("app:dependency.defaultBranch"), commit: (d?.locked ?? "").slice(0, 7) }),
-      fields: [{ name: "rev", label: msg("app:dependency.revision"), value: d?.rev ?? "", placeholder: msg("app:dependency.defaultBranch"), mono: true }],
+      fields: [{ name: "rev", label: msg("app:dependency.revision"), value: d?.rev ?? "", placeholder: msg("app:dependency.defaultBranch"), mono: true },
+        rewriteField()],
       submit: async (v) => {
-        let r: DepUpdate;
+        let out: DepChangeset<DepUpdate>;
         try {
-          const out = await api.updateDepInChangeset(project, lib, v.rev);
-          r = out.result;
+          out = await api.updateDepInChangeset(project, lib, v.rev, undefined, v.rewrite === "yes");
           adoptWarning(out);
         } catch (e) {
           if (keptOpen(e)) return;
-          if (askFetch(e, async (res) => { const out = res as DepChangeset<DepUpdate>; adoptWarning(out); await gitUpdated(lib, out.result); })) return;
+          if (askFetch(e, async (res) => { const o = res as DepChangeset<DepUpdate>; adoptWarning(o); if (!renamesKept(o)) await gitUpdated(lib, o.result, o); })) return;
           const listed = listedRefusal(e);
           if (!listed) throw e;
           setRefusal(listed);
           return firstLine(e);
         }
-        await gitUpdated(lib, r);
+        if (renamesKept(out)) return;
+        await gitUpdated(lib, out.result, out);
       },
     });
     return done;
   };
   /** A git dependency moved: the files that changed, the packages that moved with it and the cells that use them. */
-  const gitUpdated = async (lib: string, r: DepUpdate) => {
+  const gitUpdated = async (lib: string, r: DepUpdate, out?: DepChangeset<DepUpdate>) => {
     if (!project) return;
     const lines: UiText[] = [`${(r.from ?? "-").slice(0, 7)} → ${r.to.slice(0, 7)}`, ""];
     for (const k of ["added", "modified", "removed"] as const) r.changed[k].forEach((f) => lines.push(msg(`app:dependency.${k}`, { file: f })));
@@ -904,10 +905,33 @@ export function App() {
       }));
     }
     if (r.used_by.length) lines.push("", msg("app:dependency.usedBy"), ...r.used_by);
+    lines.push(...cellReport(out));
     await loadProject(project);
     await loadDeps(project);
     await loadCells(lib);
     setTimeout(() => ask({ title: msg("app:dependency.updated", { library: lib }), message: joinText(lines), fields: [], submitLabel: msg("common:actions.ok") }), 0);
+  };
+  /** The Update dialogs' choice: rewrite the project's references to cells the update renamed, before the adopt. */
+  const rewriteField = (): Field => ({ name: "rewrite", label: msg("app:dependency.renamedRefs"), type: "checks",
+    options: [{ value: "yes", label: msg("app:dependency.rewriteRefs"), hint: msg("app:dependency.rewriteRefsHint") }] });
+  /** An update whose changeset was kept open (the project places cells it renamed): the person reviews it there. */
+  const renamesKept = (out: DepChangeset<DepUpdate>): boolean => {
+    if (out.status !== "open" || out.kept_open !== "renamed_refs") return false;
+    const n = (out.deps_renames?.refs.length ?? 0) + (out.deps_renames?.refs_more ?? 0);
+    setTimeout(async () => {
+      if (await confirmDialog({ title: msg("app:dependency.renamesKeptTitle"), message: msg("app:dependency.renamesKept",
+        { id: out.changeset, count: n }), okLabel: msg("app:review") })) setReviewId(out.changeset);
+    }, 0);
+    return true;
+  };
+  /** An update's cell report in words: the cells it renamed, and the references it rewrote. */
+  const cellReport = (out?: DepChangeset<DepUpdate>): UiText[] => {
+    const lines: UiText[] = [];
+    const renamed = (out?.report?.packages ?? []).flatMap((p) => (p.renamed ?? []).map((x) => ({ ...x, pkg: p.package ?? p.names[0] })));
+    if (renamed.length) lines.push("", msg("app:dependency.renamedCells"), ...renamed.map((x) => msg("app:dependency.renamedCell", { package: x.pkg ?? "", from: x.from, to: x.to })));
+    if (out?.rewritten?.length) lines.push("", msg("app:dependency.rewrote", { cells: out.rewritten.map((x) => `${x.lib}/${x.cell}`).join(", ") }));
+    (out?.left ?? []).forEach((x) => lines.push(msg("app:dependency.rewroteLeft", { cell: `${x.lib}/${x.cell}`, instance: x.instance, why: x.why })));
+    return lines;
   };
 
   /** A package from an index moves to the newest version its requirement accepts, or a new requirement given here. */
@@ -916,28 +940,29 @@ export function App() {
     return ask({
       title: msg("app:dependency.updatePackage", { library: lib }), submitLabel: msg("common:actions.update"),
       message: msg("app:dependency.updatePackageDescription", { library: lib, version: d.version ?? "" }),
-      fields: [{ name: "version", label: msg("app:packages.requirement"), value: d.requirement ?? "", mono: true }],
+      fields: [{ name: "version", label: msg("app:packages.requirement"), value: d.requirement ?? "", mono: true }, rewriteField()],
       submit: async (v) => {
-        let r: DepUpdate;
+        let out: DepChangeset<DepUpdate>;
         try {
           const next = v.version?.trim();
-          const out = await api.updateDepInChangeset(project, lib, undefined, next && next !== d.requirement ? next : undefined);
-          r = out.result;
+          out = await api.updateDepInChangeset(project, lib, undefined, next && next !== d.requirement ? next : undefined,
+            v.rewrite === "yes");
           adoptWarning(out);
         } catch (e) {
           if (keptOpen(e)) return;
-          if (askFetch(e, async (res) => { const out = res as DepChangeset<DepUpdate>; adoptWarning(out); await packageUpdated(lib, out.result); })) return;
+          if (askFetch(e, async (res) => { const o = res as DepChangeset<DepUpdate>; adoptWarning(o); if (!renamesKept(o)) await packageUpdated(lib, o.result, o); })) return;
           const listed = listedRefusal(e);
           if (!listed) throw e;
           setRefusal(listed);
           return firstLine(e);
         }
-        await packageUpdated(lib, r);
+        if (renamesKept(out)) return;
+        await packageUpdated(lib, out.result, out);
       },
     });
   };
   /** A package from an index moved: the packages that came, moved or went with it, and the cells that use them. */
-  const packageUpdated = async (lib: string, r: DepUpdate) => {
+  const packageUpdated = async (lib: string, r: DepUpdate, out?: DepChangeset<DepUpdate>) => {
     if (!project) return;
     await loadProject(project);
     await loadDeps(project);
@@ -948,6 +973,7 @@ export function App() {
       return msg(x.from === null ? "app:dependency.packageAdded" : x.to === null ? "app:dependency.packageDropped" : "app:dependency.packageMoved", named);
     }) : [msg("app:dependency.noChanges")];
     if (r.used_by.length) lines.push("", msg("app:dependency.usedBy"), ...r.used_by);
+    lines.push(...cellReport(out));
     setTimeout(() => ask({ title: msg("app:dependency.updated", { library: lib }), message: joinText(lines), fields: [], submitLabel: msg("common:actions.ok") }), 0);
   };
 

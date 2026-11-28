@@ -417,6 +417,21 @@ export function ChangesPanel({ initialId, project, onClose, onPreview, onOpen, o
     } finally { setBusy(false); }
   };
 
+  // the working copy's references to cells a dependency renamed: rewritten there, as records of the changeset
+  const rewriteRefs = async (id: string) => {
+    setBusy(true);
+    try {
+      const r = await api.rewriteRefs(project, id, undefined, t("review:deps.renames.reason"));
+      const cells = r.rewritten.map((x) => `${x.lib}/${x.cell}`).join(", ");
+      toast(r.left.length ? msg("review:deps.renames.rewroteLeft", { cells, count: r.left.length })
+        : msg("review:deps.renames.rewrote", { cells }), r.left.length ? "info" : undefined);
+      await loadOne(id);
+      onWorkChanged?.();
+    } catch (e) {
+      toast(apiErrorText(e), "error");
+    } finally { setBusy(false); }
+  };
+
   // the waveforms of a closed changeset's evidence: the person's call, the size named before it is done (and what of it
   // a working copy its closure kept still holds: freed only when that copy goes)
   const prune = async () => {
@@ -673,7 +688,8 @@ export function ChangesPanel({ initialId, project, onClose, onPreview, onOpen, o
           ) : <>
           {!cs.changes?.length && <div className="empty" style={{ padding: 0 }}>{cs.status === "open" ? t("review:noChanges") : "—"}</div>}
           {!!cs.deps?.length && <DepReview rows={cs.deps} pending={cs.pending_deps ?? []} open={cs.status === "open"} status={cs.status}
-            busy={busy || !!closing} onFetch={setFetching} />}
+            busy={busy || !!closing} onFetch={setFetching} renames={cs.deps_renames}
+            onRewrite={writer ? undefined : () => rewriteRefs(cs.id)} />}
           {items.filter((it) => !it.causedBy.length).map((it) => renderItem(it, cs.preview))}
           {!!cs.changes?.length && (
             <details className="oplog">

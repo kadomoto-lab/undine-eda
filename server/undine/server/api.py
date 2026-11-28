@@ -1521,12 +1521,19 @@ class ChangesetPdk(BaseModel):
     reason: str = ""
 
 
+class ChangesetRewriteRefs(BaseModel):
+    """The rewrite of the references to cells a dependency renamed (Changesets.rewrite_refs)."""
+    name: str | None = None              # one dependency (default: every one)
+    reason: str = ""
+
+
 class DepChangeset(ChangesetDep):
     """The browser's own Add, Update, Remove and Set PDK: the operation in a small changeset of its own, adopted at
     once (action "pdk" with `pdk`; `name` unused then)."""
     name: str = ""
     pdk: str | None = None
     title: str | None = None             # the changeset's title (default: "Add <name>", "Set the PDK to <pdk>" ...)
+    rewrite_refs: bool = False           # update: rewrite references to cells it renamed, before the adopt
 
 
 class Confirm(BaseModel):
@@ -1556,6 +1563,7 @@ class Confirm(BaseModel):
     adopt: bool = False                  # the browser's one-click operation: a small changeset, adopted
     reason: str = ""
     title: str | None = None
+    rewrite_refs: bool = False           # its update rewrites references to cells it renamed (DepChangeset)
     fetches: list[dict] | None = None    # kind 'dependency': [{url, rev, commit, subdir, tree}] as the dialog showed
 
 
@@ -2258,11 +2266,11 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
     _DEP_KEYS = ("name", "git", "rev", "subdir", "package", "version", "index")
 
     def _dep_request(op: str, args: dict, changeset: str | None = None, adopt: bool = False, reason: str = "",
-                     title: str | None = None) -> dict:
+                     title: str | None = None, rewrite_refs: bool = False) -> dict:
         """The operation a needs_fetch plan names (its `request`), as the confirmation and the fetch job take it."""
         out = {"op": op, **{k: args.get(k) for k in _DEP_KEYS if args.get(k) not in (None, "")}}
-        out |= {k: v for k, v in (("changeset", changeset), ("adopt", adopt), ("reason", reason), ("title", title))
-                if v}
+        out |= {k: v for k, v in (("changeset", changeset), ("adopt", adopt), ("reason", reason), ("title", title),
+                                  ("rewrite_refs", rewrite_refs)) if v}
         return out
 
     def _needs(e: deps.NeedsFetch, project: str, request: dict) -> deps.NeedsFetch:
@@ -2349,7 +2357,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         if cid and req.adopt:
             raise ValueError("a one-click operation (adopt) opens a changeset of its own: give no changeset")
         args = {k: getattr(req, k) for k in _DEP_KEYS}
-        request = _dep_request(req.op, args, cid, req.adopt, req.reason, req.title)
+        request = _dep_request(req.op, args, cid, req.adopt, req.reason, req.title, req.rewrite_refs)
         prj = _dep_target(real, request)
         plan = deps.plan_fetch(prj, req.op, args, srv.dep_roots, srv.dep_hosts)
         if not _same_fetches(req.fetches or [], plan["fetches"]):
@@ -2379,7 +2387,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                     deps._check_files(prj, allow)
                     yield
             body = DepChangeset(action=op, **{k: v for k, v in args.items() if v is not None}, reason=reason,
-                                title=request.get("title"))
+                                title=request.get("title"), rewrite_refs=bool(request.get("rewrite_refs")))
             return _one_click(real, body, actor, dataclasses.replace(allow, files=None), opening)
         if request.get("op_id"):
             # an agent's operation waiting for this fetch: replayed in its changeset, marked installed, and the
@@ -2540,6 +2548,25 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         except Exception as e:
             raise _err(e)
 
+    def _update_extra(real: str, cid: str, req: DepChangeset, actor: str) -> dict:
+        """What a one-click update adds before its adopt (docs/design/packages.md, Cells across versions): the cell
+        report its review made (`report`: the review's packages and used_by), and, when the project's schematics
+        place cells it renamed, those references rewritten (`rewrite_refs`: `rewritten`, `left`) or the changeset
+        kept open for the person to review them (`kept_open: "renamed_refs"`, `deps_renames`)."""
+        g = changesets.get(real, cid)
+        row = next((r for r in reversed(g.get("deps") or []) if r.get("action") == "update"
+                    and r.get("name") == req.name), None)
+        out: dict = {"report": {"packages": row.get("packages") or [], "used_by": row.get("used_by") or []}
+                     if row is not None else None}
+        refs = (g.get("deps_renames") or {}).get("refs") or []
+        if not refs:
+            return out
+        if req.rewrite_refs:
+            rw = changesets.rewrite_refs(real, cid, req.name, actor,
+                                         req.reason or f"follow the cells {req.name} renamed")
+            return out | {"rewritten": rw["rewritten"], "left": rw["left"]}
+        return out | {"kept_open": "renamed_refs", "deps_renames": g["deps_renames"]}
+
     def _one_click(project: str, req: DepChangeset, actor: str, allow: deps.Allow, opening=None) -> dict:
         """POST /deps/changeset's work, with what `allow` lets the operation fetch (the route: no remote; a fetch job:
         what the person confirmed). `opening` (a job): a context that holds the project's dependency lock, waiting for
@@ -2550,7 +2577,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             raise _err(ValueError(f"unknown action {req.action!r} (add, update, remove, pdk)"))
         preview = "~" in project
         request = _dep_request(req.action, _dep_args(req), project.split("~")[1] if preview else None, not preview,
-                               req.reason, req.title)
+                               req.reason, req.title, req.rewrite_refs)
 
         def run(real: str, cid: str):
             if req.action == "pdk":
@@ -2615,13 +2642,24 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             except Exception as e2:              # left open: the list shows it
                 print(f"undine: cannot discard {real}/{cid} after its operation failed: {e2}", file=sys.stderr)
             raise _err(_needs(e, project, request) if isinstance(e, deps.NeedsFetch) else e)
+        extra: dict = {}
+        if req.action == "update":
+            try:
+                extra = _update_extra(real, cid, req, actor)
+            except Exception as e:               # kept open: the review shows the references
+                err = _err(e)
+                err.extra = {**(getattr(err, "extra", None) or {}), "changeset": cid}
+                raise err
+            if extra.get("kept_open"):
+                return {"changeset": cid, "status": "open", "result": result, **extra,
+                        **{k: meta.get(k) for k in ("git_setup", "first_commit", "first_commit_note")}}
         try:
             applied = changesets.apply(real, cid, actor).get("applied") or {}
         except Exception as e:                   # kept open for review (MergeConflict: its files and conflicts)
             err = _err(e)
             err.extra = {**(getattr(err, "extra", None) or {}), "changeset": cid}
             raise err
-        return {"changeset": cid, "status": "applied", "result": result,
+        return {"changeset": cid, "status": "applied", "result": result, **extra,
                 **{k: meta.get(k) for k in ("git_setup", "first_commit", "first_commit_note")},
                 **{k: applied[k] for k in ("deps", "deps_warning", "deps_dropped", "deps_pending")
                    if applied.get(k) is not None}}
@@ -2631,7 +2669,11 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         """The browser's own Add, Update, Remove and Set PDK (docs/design/packages.md, Changesets and evidence): a
         small changeset opened (a project in no git repository is made one first, as any changeset open does), the
         operation run in its working copy (Changesets.dep_op, pdk_set), then adopted, which installs it in the project
-        from the store. Returns {changeset, status: "applied", result: what the direct route returns (/deps,
+        from the store. An update also returns `report` (its review's cell report: packages with their cells,
+        renamed, used_by); when the project's schematics place cells it renamed, `rewrite_refs: true` rewrites them
+        first (`rewritten`, `left`), else the changeset is not adopted: {status: "open", kept_open: "renamed_refs",
+        deps_renames} for the person to review it and rewrite them there. Returns {changeset, status: "applied",
+        result: what the direct route returns (/deps,
         /deps/{name}/update, /deps/{name}/remove, /pdk), deps?: the install's rows, deps_warning?, deps_dropped?,
         deps_pending? (another operation held the dependencies: `lib sync` installs them), git_setup, first_commit,
         first_commit_note (as the changeset's open answers them)}. What the request alone shows wrong (no git nor
@@ -3946,6 +3988,20 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             return {**out, "status": deps.status(srv.project(meta["preview"]))}
         except deps.NeedsFetch as e:
             raise _err(_needs(e, project, _dep_request(req.action, _dep_args(req), cid, reason=req.reason)))
+        except Exception as e:
+            raise _err(e)
+
+    @app.post("/api/p/{project}/changesets/{cid}/deps/rewrite-refs")
+    def changeset_rewrite_refs(project: str, cid: str, req: ChangesetRewriteRefs,
+                               x_undine_actor: str = Header("user")):
+        """Rewrites the working copy's references to cells its dependencies renamed (Changesets.rewrite_refs: a
+        schematic placing ip/comp.sym, which the locked version renamed to comparator, places ip/comparator.sym),
+        one rewrite_refs record per schematic: {changeset, op, rewritten, left, unknown, other}. 403 on the baseline,
+        404 no such changeset, 400 a `name` that is no dependency, 409 busy (another writer holds the changeset, or a
+        dependency operation runs)."""
+        try:
+            return changesets.rewrite_refs(changesets._real_of(project), cid, req.name, x_undine_actor,
+                                           req.reason)
         except Exception as e:
             raise _err(e)
 

@@ -22,8 +22,10 @@ Publishing (phase 5; LIBRARY is a project library's directory, or PROJECT/LIBRAR
                                 it guessed
     pkg pack LIBRARY            the index line of the release: the package's subdirectory clean, HEAD at its tag
                                 (v<version>, or <name>-v<version> in a repository of several packages)
-    pkg check LIBRARY --no-run  the checks that need no PDK, into <project>/.undine/check/<name>-<version>/
-                                undine-check.json (DRC, LVS and specs are not run yet, so it does not pass)
+    pkg check LIBRARY           what a publish requires, into <project>/.undine/check/<name>-<version>/
+                                undine-check.json: the checks that need no PDK, then the symbol check, netlist, DRC
+                                with [checks], LVS and the specs on the tag's tree (pkgcheck.py); --no-run for the
+                                first part only (the report then does not pass)
 
 search, info and outdated read the local copy of each index (fetched once on first use); `pkg index update`, `pkg
 update` and a resolution that finds no version it needs fetch it again."""
@@ -96,8 +98,14 @@ def add_parser(sub) -> None:
     pa.add_argument("--check-url", metavar="URL", help="the https URL the report is served at")
     ck = pk.add_parser("check", help="what a publish requires, into undine-check.json")
     ck.add_argument("library", help=lib_help)
-    ck.add_argument("--no-run", action="store_true", help="only the checks that need no PDK (DRC, LVS, symbols, "
-                    "netlists and specs are not run, so the report does not pass); required for now")
+    ck.add_argument("--no-run", action="store_true", help="only the checks that need no PDK; the report does not "
+                    "pass")
+    ck.add_argument("--jobs", type=_positive_int, metavar="N", help="DRC / LVS jobs at once (default "
+                    "UNDINE_PKG_CHECK_JOBS or half the cores, at most 4)")
+    ck.add_argument("--timeout", type=_positive_float, metavar="SECONDS", help="the whole run's time limit (default "
+                    "UNDINE_PKG_CHECK_TIMEOUT or 21600): past it what runs is stopped and the report is incomplete")
+    ck.add_argument("--fresh", action="store_true", help="run every check anew instead of reusing runs on the same "
+                    "inputs")
     ck.add_argument("--index", help="the index the package is for (default: the default index)")
     ck.add_argument("--offline", action="store_true", help="fetch no index and read no remote repository")
     ck.add_argument("--out", metavar="FILE", help="write the report here (default: <project>/.undine/check/"
@@ -113,6 +121,26 @@ def add_parser(sub) -> None:
             x.add_argument("url", help="the index's git URL")
         x.add_argument("--project", help="a project, for the indexes its project.json names" if name != "add"
                        else "write it into this project's project.json (a clone finds it) instead of config.toml")
+
+
+def _positive_int(v: str) -> int:
+    try:
+        n = int(v)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"{v!r} is not a whole number of 1 or more")
+    return n
+
+
+def _positive_float(v: str) -> float:
+    try:
+        x = float(v)
+    except ValueError:
+        x = 0.0
+    if not x > 0:
+        raise argparse.ArgumentTypeError(f"{v!r} is not a number of seconds above 0")
+    return x
 
 
 def run(args: argparse.Namespace, store) -> int:
@@ -518,17 +546,34 @@ def _pack(src, args) -> int:
 
 def _check(src, args) -> int:
     import json
+    import sys
     from pathlib import Path
 
     from undine.store import checkreport, pkgsource
     from undine.store import index as ix
-    if not args.no_run:
-        raise pkgsource.PackageSourceError("pkg check runs DRC, LVS and the specs in a later version of Undine: for "
-                                           "now give --no-run, for the checks that need no PDK")
     m = pkgsource.need_manifest(src)
     tag, commit = pkgsource.at_tag(src)
-    report = checkreport.build(src, tag, commit, index_url=ix.url_of(args.index, src.prj.meta),
-                               offline=args.offline, run=False)
+    url = ix.url_of(args.index, src.prj.meta)
+    runs = None
+    hold = None
+    if not args.no_run:
+        from undine.checks import pkgcheck                   # KLayout, the server: not for --no-run or other commands
+        opts = pkgcheck.Options(offline=args.offline, fresh=args.fresh, index_url=url,
+                                progress=lambda s: print(s, file=sys.stderr, flush=True))
+        if args.jobs:
+            opts.jobs = args.jobs
+        if args.timeout:
+            opts.timeout_s = args.timeout
+
+        def runs(src_, tree, cells, problems):
+            return pkgcheck.run(src_, tree, cells, problems, opts)
+        hold = pkgcheck.exclusive(pkgcheck.check_dir_of(src), f"{m.name} {m.version}")
+    try:
+        with hold if hold is not None else _nothing():
+            report = checkreport.build(src, tag, commit, index_url=url, offline=args.offline, runs=runs)
+    except KeyboardInterrupt:
+        print("interrupted: the runs were stopped; no report written")
+        return 130
     path = Path(args.out) if args.out else checkreport.default_path(src)
     sha = checkreport.write(path, report)
     if args.json:
@@ -540,14 +585,55 @@ def _check(src, args) -> int:
                                                             f"({f['largest']['bytes']})" if f["largest"] else ""))
     print(f"  license  {report['license']['expression'] or '-'}")
     for d in report["dependencies"]:
-        print(f"  needs    {d['package']} {d['req']}" + (f" -> {d['resolved']}" if d.get("resolved") else ""))
+        print(f"  needs    {d['package']} {d['req']}" + (f" -> {d['resolved']}" if d.get("resolved") else "")
+              + (f" (checked with {d['checked_with']['version']})" if d.get("checked_with") else ""))
     code = report["code"]
     flagged = sum(1 for b in code["blocks"] if b["refused"]) + sum(1 for x in code["rtl"] if x["refused"])
     print(f"  code     {len(code['blocks'])} block(s), {len(code['rtl'])} RTL file(s), {flagged} the trust rule "
           "refuses")
+    rs = report["runs"]
+    if rs.get("state") != "not_run":
+        width = min(24, max((len(c) for c in report["cells"]), default=0))
+        for c, e in report["cells"].items():
+            print(f"  cell     {c:<{width}}  {_cell_line(e)}")
+        print(f"  runs     {rs['state']}: {rs.get('new', 0)} new, {rs.get('reused', 0)} reused, jobs in "
+              f"{rs.get('jobs_dir')}")
     for w in report["warnings"]:
-        print(f"~ {w['check']}: {w['message']}")
+        print(f"~ {w['check']}: " + (f"{w['cell']}: " if w.get("cell") else "") + w["message"])
     for p in report["problems"]:
-        print(f"! {p['check']}: {p['message']}")
+        print(f"! {p['check']}: " + (f"{p['cell']}: " if p.get("cell") else "") + p["message"])
     print(f"wrote {path} (sha256 {sha}): {'passes' if report['passed'] else 'does not pass'}")
     return 0 if report["passed"] else 1
+
+
+def _nothing():
+    import contextlib
+    return contextlib.nullcontext()
+
+
+def _cell_line(e: dict) -> str:
+    """One cell's checks in a line: `symbol ok  netlist ok  drc ok (klayout 0, magic 0; 1 waived)  lvs match  specs
+    3/3 met`; '-' for a check that does not apply."""
+    if e.get("generated"):
+        return "a generated PCell variant: checked where it is placed"
+
+    def state(x: dict, ok: str, bad: str) -> str:
+        if not x.get("applies"):
+            return "-"
+        if x.get("state") == "not_run":
+            return "not run"
+        if x.get("state") != "done":
+            return "error"
+        return ok if x.get("passed") else bad
+    drc = e["drc"]
+    d = state(drc, "ok", f"{drc.get('counted')}")
+    if drc.get("applies") and drc.get("checkers"):
+        per = ", ".join(f"{k['checker']} {k['counted'] if k.get('counted') is not None else k.get('state')}"
+                        for k in drc["checkers"])
+        nw = sum(1 for w in drc.get("waived") or [] if w.get("matched"))
+        d += f" ({per}" + (f"; {nw} waived" if nw else "") + ")"
+    sp = e["specs"]
+    res = sp.get("results") or []
+    specs = state(sp, "", "") if not res else f"{sum(1 for x in res if x['status'] == 'met')}/{len(res)} met"
+    return "  ".join([f"symbol {state(e['symbol'], 'ok', 'mismatch')}", f"netlist {state(e['netlist'], 'ok', 'error')}",
+                      f"drc {d}", f"lvs {state(e['lvs'], 'match', 'mismatch')}", f"specs {specs or '-'}"])

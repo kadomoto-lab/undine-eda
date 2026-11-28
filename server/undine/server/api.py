@@ -158,7 +158,10 @@ def _real(p: Path) -> Path:
 class Server:
     def __init__(self, root: Path, pdks: dict[str, Pdk], import_roots: list[Path], llm_policy: str | None = None,
                  mcp: bool = False, dep_roots: list[Path] | None = None, pdk_roots: list[Path] | None = None,
-                 dep_hosts: list[str] | None = None):
+                 dep_hosts: list[str] | None = None, *, job_root: bool = True):
+        """`job_root` False (`pkg check`, checks/pkgcheck.py): its jobs are a script's and end with it; nothing of the
+        root's job queue is read, taken or written (no LOCK, no journal), so it runs beside a server on the same
+        root."""
         self.store = ProjectStore(root, pdks)
         self.gateway = llm.Gateway(root, llm_policy)
         self.mcp_enabled = mcp and self.gateway.policy != "none"
@@ -182,7 +185,7 @@ class Server:
         self.logs: dict[Path, OpLog] = {}
         # the root's simulations: what a server stopped before this one left running or queued goes on here, and
         # what this one runs goes on in the next one (sim.py, Jobs.shutdown)
-        self.jobs = sim.Jobs(root=self.store.root)
+        self.jobs = sim.Jobs(root=self.store.root if job_root else None)
         # set when this server is asked to stop (`undine serve`: Ctrl-C, SIGTERM): a tool that waits for jobs or the
         # person (wait_for, run_simulation, check_specs ...) answers at once with what it has, so that the calls in
         # flight end and the server stops without cutting one (its jobs go on in the next server)

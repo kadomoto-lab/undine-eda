@@ -309,7 +309,10 @@ include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**
 - **`[checks]`**: `pkg check` がパッケージのセルに DRC をどう実行するか。`drc = { deck = "sky130A_mr.drc", options = {
   density = false } }`(PDK の deck をファイル名で。オプションは true、false、数、文字列)と、`waive = [{ cell = "unit_cap",
   rules = ["m1.2"], reason = "abutment cell: clean once arrayed" }]`。免除はそのセル自身の DRC の実行にだけ効き、規則を
-  1 つ以上と理由が要り、パッケージのファイルにあるセルを名指しします。
+  1 つ以上と理由が要り、パッケージのファイルにあるセルを名指しします。PDK が Magic でもサインオフするところ(sky130、GF180、
+  IHP)では、規則は検証器ごとに 1 度ずつ名指しします: KLayout の deck の分類(`m1.1`)と Magic の規則の id(`met1.1`。
+  Magic の文の末尾の括弧の中の部分、なければ最初の 40 文字)です。`rules = ["m1.1", "met1.1"]` なら、細い met1 を両方で
+  免除します。
 - **`[renames]`**: 改名したバージョンごとの、古いセル名から新しいセル名への対応: `"1.2.0" = { comp = "comparator" }`。
   バージョンはパッケージ自身のもの以下で、1 つのバージョンで 2 つの古い名前が 1 つの新しい名前を取ることはできません。更新は
   これを使って、改名を改名として報告するようになります([ライブラリを公開する](#publishing-a-library)を参照)。
@@ -531,7 +534,7 @@ vendor したディレクトリは、どのファイルもストアに入れる�
 ```sh
 pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # undine-package.toml を書く
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
-pixi run python -m undine pkg check demo/analog_ip --no-run   # PDK の要らない検証
+pixi run python -m undine pkg check demo/analog_ip            # 検証と実行(PDK のインストールが要る)
 pixi run python -m undine pkg pack demo/analog_ip             # インデックスの行を表示する
 ```
 
@@ -545,16 +548,40 @@ pixi run python -m undine pkg pack demo/analog_ip             # インデック�
   パッケージのディレクトリにコミットしていない変更も追跡していないファイルもなく(リポジトリのほかの部分は見ません)、HEAD が
   そのタグにあることを求めます。`pkg check` は、`repository` の URL がそのコミットでタグを渡すかどうかも尋ねるので、先に
   タグを push してください(`--offline` ならこれを省き、警告を出します)。
-- **`pkg check --no-run`** は `<project>/.undine/check/<name>-<version>/undine-check.json` を書きます。実行したコミットと木、
-  ファイルのサイズ(50 MB を超えるものも Git LFS のポインタもないこと)、ライセンス(SPDX の式)、依存関係(インデックスの
-  ものだけで、解決できること)、PDK(`built_with` がプロジェクトの PDK であること)、回路図が置くライブラリ(パッケージ自身、
-  宣言した依存関係、PDK のライブラリ)、そしてすべてのコードブロックと RTL ファイルで、利用する側のプロジェクトで
-  [信頼の規則](#trusting-a-dependencys-code)が拒否するものには印を付けます。DRC、LVS、シンボルとネットリストの検証、スペックは
-  まだ実行しないので、報告はまだ通りません。
+- **`pkg check`** は `<project>/.undine/check/<name>-<version>/undine-check.json` を書きます。まず PDK の要らないもの:
+  実行したコミットと木、ファイルのサイズ(50 MB を超えるものも Git LFS のポインタもないこと)、ライセンス(SPDX の式)、
+  依存関係(インデックスのものだけで、解決できること)、PDK(`built_with` がプロジェクトの PDK であること)、回路図が置く
+  ライブラリ(パッケージ自身、宣言した依存関係、PDK のライブラリ)、公開するセルの意図にあって公開するファイルにないスペック
+  (その `.intent.yaml` が `[files].include` の外にある)、そしてすべてのコードブロックと RTL ファイルで、利用する側の
+  プロジェクトで[信頼の規則](#trusting-a-dependencys-code)が拒否するものには印を付けます。次に実行です。タグの木の上で
+  (作業コピーの上ではなく)、報告の隣の専用のプロジェクト `.undine/check/<name>-<version>/work/` で、プロジェクトの PDK と、
+  その `undine.lock` が固定する依存関係のバージョンを使って実行します:
+    - 公開する各セルの**シンボルの検証**(ピンと回路図のポートの比較)と**ネットリスト**;
+    - レイアウトのあるすべてのセルの **DRC**。`[checks]` の deck(既定は PDK の最初の KLayout の deck)とオプションで実行し、
+      PDK が Magic でもサインオフするところでは Magic の `drc(full)` も実行します。免除を除いて両方がきれいなら、セルは
+      きれいです;
+    - レイアウトと回路図のあるすべてのセルの **LVS**(KLayout)。ERC の指摘は警告です;
+    - 公開する各セルの意図の**スペック**。各スペックが示すコーナーと温度で測ります。
+
+  Undine が生成した PCell の変種は、単独ではなく、それを置くセルの中で検証します。ジョブは `work/runs/` に残り(報告は id で
+  示します)、2 回目の `pkg check` は入力が同じ実行を再利用し、`--fresh` ならすべてを実行し直します。同時に動く DRC / LVS の
+  ジョブは `--jobs N` 個まで(既定は `UNDINE_PKG_CHECK_JOBS`、なければコア数の半分で 4 まで)、シミュレーションはいつもどおり
+  待ち行列に並びます(`UNDINE_SIM_JOBS`)。`--timeout SECONDS`(既定は `UNDINE_PKG_CHECK_TIMEOUT`、6 時間)を過ぎると、
+  まだ動いているものを止め、報告は incomplete になります。Ctrl-C は実行を止め、報告を書きません(終了コード 130)。
+  `undine serve` が動いていてもいなくても動き、1 つのバージョンの検証は一度に 1 つです。
+- **報告を通らなくするもの**は、どの問題もです。たとえば: 実行しなかった、または失敗した検証、回路図と合わないシンボル、
+  シンボルのない公開する回路図(テストベンチ、つまりポートのない回路図には要りません)、どちらかの検証器で免除されていない
+  DRC の違反、LVS の不一致、いずれかの点で満たさない、またはすべての点で測れていないスペック、ファイルが lock と違う PDK、
+  実行のためにインストールできない依存関係。**警告**は報告を通らなくしません: 何にも当たらなかった免除(消してください)、
+  ERC の指摘、ネットリストの警告、意図と違う辺にあるシンボルのピン、代わりのモデルで測ったスペック、回路図のない公開する
+  シンボルやレイアウトだけのセル、インデックスの受け入れる最新より古いバージョンで検証した依存関係。コマンドはセルごとに
+  1 行を表示し(`symbol ok  netlist ok  drc ok (klayout 0, magic 0; 1 waived)  lvs match  specs 2/2 met`)、報告が通れば
+  0 で終わります。
+- **`pkg check --no-run`** は最初の部分だけを作ります。PDK のない機械のためで、その報告は決して通りません。
 - **`pkg pack`** は、`pkg publish` がインデックスに加える行を、利用する側が計算するのと同じ木のハッシュとともに表示します。
 
-`pkg publish` と `pkg yank`(尋ねたうえで、インデックスにブランチとプルリクエストを作る)、`pkg check` での DRC、LVS、
-スペックの実行、前のバージョンに対する semver の報告は後で作ります。まだ何も公開されず、ブラウザにそのためのボタンもありません。
+`pkg publish` と `pkg yank`(尋ねたうえで、インデックスにブランチとプルリクエストを作る)と、前のバージョンに対する semver の
+報告は後で作ります。まだ何も公開されず、ブラウザにそのためのボタンもありません。
 
 ## undine.lock
 

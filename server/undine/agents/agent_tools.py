@@ -3700,6 +3700,8 @@ def cancel_job(c: ToolCtx, a: dict):
 
 
 def _spec_probes(c: ToolCtx, lib: str, cell: str, ids) -> list[dict]:
+    """specs.cell_probes as a tool's: its refusals a ToolError, and an intent without specs one too. Each spec's
+    corners are checked again by _measure, with the call's stand-ins."""
     try:
         model = c.srv.intent_view(c.work, lib, cell)["intent"]
         found = specsmod.probes(model, lib, [ids] if isinstance(ids, str) else ids)
@@ -3714,16 +3716,11 @@ def _spec_probes(c: ToolCtx, lib: str, cell: str, ids) -> list[dict]:
 
 
 def _corners(c: ToolCtx, corners, whose: str = "") -> list[str] | None:
-    if not corners:
-        return None
     prj = c.srv.project(c.work)
-    known = list(prj.pdk.profile.corners) if prj.pdk else []
-    corners = [corners] if isinstance(corners, str) else list(corners)
-    if corners == ["all"]:
-        corners = known
-    if (bad := [x for x in corners if x not in known]):
-        raise ToolError(f"{whose}no corner {', '.join(bad)} in this PDK; it has: {', '.join(known) or 'none'}")
-    return corners
+    try:
+        return specsmod.check_corners(prj.pdk.profile if prj.pdk else None, corners, whose)
+    except specsmod.SpecError as e:
+        raise ToolError(str(e)) from e
 
 
 def _check_vary(c: ToolCtx, lib: str, points: list[dict]) -> None:

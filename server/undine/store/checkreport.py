@@ -2,11 +2,14 @@
 version, bound to the commit and tree it ran on. `pkg publish` links it from the index line by URL and SHA-256, and
 the index CI verifies it there.
 
-    build(src, ...)              the report: the checks that need no PDK (static) and, until the runs exist, the
-                                 runs marked not_run
+    build(src, ..., runs=...)    the report: the checks that need no PDK (static), the runs (checks/pkgcheck.py: the
+                                 symbol check, netlist, DRC with [checks], LVS and specs on the tag's tree) or, with
+                                 runs None (--no-run), the runs marked not_run; then judge
     static(src, tag, commit)     licence, file sizes, LFS, dependencies (no git ones; solved from the index), the PDK
                                  commit, the local names the schematics place, internal cells placed, the code blocks
-                                 and RTL listed with what the trust rule would refuse
+                                 and RTL listed with what the trust rule would refuse, testbenches, and specs of the
+                                 library's intents that the tree lacks
+    judge(r, cells, ran)         the passing rule, in one place: each cell's problems and warnings from its entries
     write(path, report)          the bytes written, and their SHA-256
     verify(data, line, sha256)   the problems publish and the index CI share: another SHA-256, another package,
                                  version, commit or tree than the line's, a format this Undine does not know, a report
@@ -19,24 +22,37 @@ user or password; build() replaces them, see _path_subs and public_url):
      "package": {name, version, repository, subdir, tag, commit, tree},
      "pdk": {family, variants, built_with, project},       project: the commit the checks ran on (the project's PDK)
      "tools": {...},                                        as the lock's tools (tools.tools_record)
-     "publisher_project": {name, lib},                      where the runs' job ids live
+     "publisher_project": {name, lib, jobs_dir},            jobs_dir: where the runs' jobs are, below the project
      "files": {count, bytes, limit, largest: {path, bytes}, over: [{path, bytes}]},
      "license": {expression, ok, ids},
-     "dependencies": [{name, package, req, index, resolved, problem}],
-     "cells": {"<cell>": {exported, views: [...],
-               symbol:  {state, passed, problems},
-               netlist: {state, passed, warnings},
-               drc:     {state, applies, deck, options, job, total, counted, waived: [{rule, count, reason}], passed},
-               lvs:     {state, applies, why?, job, match, passed},
-               specs:   {state, applies, passed, results: [{id, status, value, margin, runs}]}}},
-     "runs": {"state": "done" | "not_run" | "incomplete", "why"},
+     "dependencies": [{name, package, req, index, resolved, problem, checked_with?: {version, tree}}],
+     "cells": {"<cell>": {exported, views: [...], testbench, generated (null until the runs say),
+               symbol:  {state, applies, why?, passed, job, reused, problems: [{code, message}], warnings, error?},
+               netlist: {state, applies, why?, passed, warnings, error?},
+               drc:     {state, applies, why?, deck, options, passed, total, counted (not waived), job (KLayout's),
+                         reused, waived: [{rule, reason, count, counts: {checker: n}, matched}],
+                         violations: [{checker, rule, count}] (not waived, at most 20),
+                         checkers: [{checker: klayout | magic, deck, state, job, reused, total, counted, passed,
+                                     error?}], warnings, error?},
+               lvs:     {state, applies, why?, deck, job, reused, match, passed, errors (at most 10), circuits_bad,
+                         erc: {warnings, findings} | null, warnings, error?},
+               specs:   {state, applies, why?, passed, results: [{id, measure, min, max, testbench, status, value,
+                         margin, worst_at, points_met, runs: [job ids], substitute?, error?}], error?}}},
+     "runs": {state: "done" | "not_run" | "incomplete", why?, started, seconds, jobs_dir, new, reused,
+              parallel: {layout, simulations}, timeout_s, pdk: {id, commit, state}},
      "semver": {state, previous, actual, required, changes: [{cell, kind, detail, needs}], specs_changed, passed},
      "code": {"blocks": [...], "rtl": [...]},               trust.listing
      "warnings": [{check, cell?, message}], "problems": [{check, cell?, message}], "passed": bool}
 
-A check's `state` is "done", "not_run" or "error"; `passed` is true only when it ran and passed. The report passes
-exactly when `problems` is empty. An exported cell whose spec is not met or not measured is a problem (decided
-2026-11-22); a waiver applies to the waived cell's own DRC run only.
+A check's `state` is "done", "not_run" or "error"; `passed` is true when it ran and passed, or when it does not apply
+(`applies` false, `why` says why). The report passes exactly when `problems` is empty: judge's rules (problems: a
+check that applies and did not run or failed, a symbol that does not match, DRC violations not waived on any checker,
+an LVS mismatch, a spec not met at some point, not fully measured or not measured, an exported schematic without
+symbol; warnings: a waiver that matched nothing, ERC findings, netlist warnings, pin sides other than the intent's, a
+spec measured with stand-ins, a symbol without schematic, a layout-only export), plus the runs' own (not run,
+incomplete, the PDK modified against the lock, a dependency that cannot be installed). An exported cell whose spec is
+not met or not measured is a problem (decided 2026-11-22); a waiver applies to the waived cell's own DRC run only, by
+rule name on every checker of it (a KLayout category, a Magic rule id).
 """
 from __future__ import annotations
 
@@ -284,7 +300,9 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
     out["dependencies"] = _dependencies(r, src, index_url, offline)
     libs = src.prj.libraries()
     cells = _cells(files)
-    out["cells"] = {c: _cell_entry(c, v, m) for c, v in cells.items()}
+    benches = _testbenches(files, cells)
+    out["cells"] = {c: _cell_entry(c, v, m, c in benches) for c, v in cells.items()}
+    _unpublished_specs(r, src, files, out["cells"])
     out["code"] = {"blocks": [], "rtl": []}
     if tree is not None:
         tmp = Path(tempfile.mkdtemp(prefix="undine-check-"))
@@ -303,23 +321,99 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
     return out
 
 
-def _cell_entry(cell: str, views: list[str], m: mf.Manifest) -> dict:
+def _cell_entry(cell: str, views: list[str], m: mf.Manifest, testbench: bool = False) -> dict:
+    """A cell's entry before any run: what applies to it (the runs' rows replace the check entries, pkgcheck.run) and
+    `not_run` everywhere. `testbench`: a schematic without symbol or ports, or a spec's testbench (_testbenches)."""
     exported = m.exports is None or cell in m.exports
-    layout, sch = "layout" in views, "schematic" in views
-    waived = [{"rule": rule, "count": None, "reason": w.reason}
+    layout, sch, sym = "layout" in views, "schematic" in views, "symbol" in views
+    waived = [{"rule": rule, "reason": w.reason, "count": None, "counts": {}, "matched": None}
               for w in (m.checks.waive if m.checks else ()) if w.cell == cell for rule in w.rules]
     deck = m.checks.deck if m.checks else None
     options = dict(m.checks.options) if m.checks else {}
+
+    def entry(applies: bool, why: str, **more) -> dict:
+        return {"state": "not_run", "applies": applies, **({} if applies else {"why": why}), "passed": not applies,
+                **more}
+    sym_why = ("not exported" if not exported else "a testbench: no symbol needed" if testbench else
+               "no symbol" if not sym else "no schematic: the symbol is checked against the schematic's ports")
     return {
-        "exported": exported, "views": views,
-        "symbol": {"state": "not_run", "applies": exported, "passed": False, "problems": []},
-        "netlist": {"state": "not_run", "applies": exported and sch, "passed": False, "warnings": []},
-        "drc": {"state": "not_run", "applies": layout, "deck": deck, "options": options, "job": None, "total": None,
-                "counted": None, "waived": waived, "passed": False},
-        "lvs": {"state": "not_run", "applies": layout and sch, "job": None, "match": None, "passed": False,
-                **({} if layout and sch else {"why": "no layout" if not layout else "no schematic"})},
-        "specs": {"state": "not_run", "applies": exported, "passed": False, "results": []},
+        "exported": exported, "views": views, "testbench": testbench, "generated": None,
+        "symbol": entry(exported and sym and sch and not testbench, sym_why, job=None, reused=False, problems=[],
+                        warnings=[]),
+        "netlist": entry(exported and sch and not testbench, "not exported" if not exported else "no schematic"
+                         if not sch else "a testbench: its specs run it", warnings=[]),
+        "drc": entry(layout, "no layout", deck=deck, options=options, job=None, reused=False, total=None,
+                     counted=None, waived=waived, violations=[], checkers=[]),
+        "lvs": entry(layout and sch, "no layout" if not layout else "no schematic", job=None, reused=False,
+                     match=None),
+        "specs": entry(exported and (sch or sym), "not exported" if not exported else "no schematic", results=[]),
     }
+
+
+def _sch_ports(text: str) -> bool:
+    """Whether a schematic places a port pin (ipin, opin, iopin): a cell without any is a testbench."""
+    from undine.schematics import xschem
+    try:
+        comps = xschem.parse(text).comps
+    except Exception:
+        return True
+    return any(c.sym.rsplit("/", 1)[-1] in ("ipin.sym", "opin.sym", "iopin.sym") for c in comps)
+
+
+def _intent_specs(text: str) -> tuple[list[str], set[str]]:
+    """(the spec ids, the testbench cells they name) of an intent file's text."""
+    import yaml
+
+    from undine.design import intent as intentmod
+    try:
+        model = intentmod.normalize(yaml.safe_load(text) or {})
+    except Exception:
+        return [], set()
+    ids, tbs = [], set()
+    for it in model.get("items") or []:
+        if it.get("kind") == "spec":
+            ids.append(str(it.get("id")))
+            tb = str((it.get("spec") or {}).get("testbench") or "")
+            if tb:
+                tbs.add(tb.rpartition("/")[2])
+    return ids, tbs
+
+
+def _text(files: dict, path: str) -> str:
+    return cas.object_path(files[path][1]).read_bytes().decode("utf-8", "replace") if path in files else ""
+
+
+def _testbenches(files: dict, cells: dict[str, list[str]]) -> set[str]:
+    """The cells that are testbenches: a schematic with no symbol and no port, or a cell a spec of the tree names as
+    its testbench."""
+    from undine.design import intent as intentmod
+    out = set()
+    for c, views in cells.items():
+        if "schematic" in views and "symbol" not in views and not _sch_ports(_text(files, f"{c}.sch")):
+            out.add(c)
+        out |= _intent_specs(_text(files, f"{c}{intentmod.SUFFIX}"))[1]
+    return out
+
+
+def _unpublished_specs(r: _Report, src, files: dict, cells: dict) -> None:
+    """A problem for each exported cell whose intent in the library has specs that the tree at the tag lacks (its
+    .intent.yaml outside [files].include): the specs are the contract, and a check of the tree would pass without
+    them."""
+    from undine.design import intent as intentmod
+    for c, e in cells.items():
+        if not e["exported"]:
+            continue
+        name = f"{c}{intentmod.SUFFIX}"
+        p = src.lib.path / name
+        try:
+            here = _intent_specs(p.read_text(errors="replace"))[0] if p.is_file() else []
+        except OSError:
+            here = []
+        missing = sorted(set(here) - set(_intent_specs(_text(files, name))[0]))
+        if missing:
+            r.problem("specs", f"its intent has specs ({', '.join(missing[:8])}) the published files lack"
+                      + (f": {name} is not in [files].include; add *.intent.yaml to it (a spec is the contract)"
+                         if name not in files else f": {name} at the tag differs from the library's"), c)
 
 
 # ------------------------------------------------------------------ the report
@@ -341,12 +435,19 @@ def public_url(url, local: str = "<local index>"):
 
 def _path_subs(src) -> list[tuple[re.Pattern, str]]:
     """(pattern, placeholder) for the machine's paths a report must not hold: the repository, the project, Undine's
-    home and the user's home, each as an absolute path (as given and resolved), never a relative one, and matched
+    home, the store, the PDK's root (job errors and Magic logs quote them), the Python environment Undine runs in
+    (where its tools are; not a system directory such as /usr) and the user's home, each as an absolute path (as given and resolved), never a relative one, and matched
     only as a whole path or a path's leading part, so a name that happens to equal a directory is left alone."""
-    from undine.home import home
+    import sys
+
+    from undine.home import home, store_root
     out: dict[str, str] = {}
-    for p, label in ((src.top, "<repository>"), (src.prj.path, "<project>"), (home(), "<undine home>"),
-                     (Path.home(), "~")):
+    pdk = src.prj.pdk
+    prefix = Path(sys.prefix)
+    places = [(src.top, "<repository>"), (src.prj.path, "<project>"), (home(), "<undine home>"),
+              (store_root(), "<store>"), (pdk.root.parent if pdk is not None else None, "<pdk root>"),
+              (prefix if len(prefix.parts) > 2 else None, "<undine env>"), (Path.home(), "~")]
+    for p, label in places:
         if not p:
             continue
         for q in (Path(p).absolute(), Path(p).resolve()):
@@ -377,25 +478,124 @@ def _scrub(obj, subs: list[tuple[re.Pattern, str]]):
     return obj
 
 
-def build(src, tag: str, commit: str, *, index_url: str, offline: bool = False, run: bool = False) -> dict:
-    """The report for the package `src` at its release `tag` / `commit`. run=False (`pkg check --no-run`): DRC, LVS,
-    symbols, netlists and specs are not run, so runs.state is not_run and the report does not pass."""
+RUN_KEYS = ("state", "why", "started", "seconds", "jobs_dir", "new", "reused", "parallel", "timeout_s", "pdk")
+CHECKS = ("symbol", "netlist", "drc", "lvs", "specs")
+
+
+def _merge(cells: dict, got: dict) -> None:
+    """The runs' rows (pkgcheck.run's `cells`) into the static entries: each check entry the runs give replaces the
+    static one, and `generated` / `exported` are the runs' when they say."""
+    for c, rows in (got or {}).items():
+        if c in cells:
+            cells[c].update({k: v for k, v in rows.items() if k in (*CHECKS, "generated", "exported")})
+
+
+def judge(r: _Report, cells: dict, ran: bool) -> None:
+    """The passing rule, in one place: the problems and warnings of each cell from its entries (docs/design/
+    packages.md, Publishing). Whatever ran or not, from the views: an exported cell with a schematic and no symbol
+    (not a testbench) is a problem; one with a symbol and no schematic, or a layout only, a warning. When the runs ran
+    (`ran`), per check that applies: not run, an error, a symbol that does not match its schematic, unwaived DRC
+    violations, an LVS mismatch, a spec not met (at any corner), not fully measured or not measured are problems; a
+    waiver that matched nothing, ERC findings, netlist warnings, pin sides other than the intent's and a spec
+    measured with stand-ins are warnings. A check that does not apply adds nothing."""
+    for c, e in cells.items():
+        views = set(e["views"])
+        if e["exported"] and not e.get("generated"):
+            if "schematic" in views and "symbol" not in views and not e.get("testbench"):
+                r.problem("symbol", "exported with a schematic but no symbol: a consumer cannot place it: draw its "
+                                    "symbol (sync_symbol makes one from the ports), or leave it out of [exports]", c)
+            elif "symbol" in views and "schematic" not in views:
+                r.warn("symbol", "exported with a symbol but no schematic: it cannot be netlisted or LVS-checked "
+                                 "here", c)
+            elif "layout" in views and not views & {"schematic", "symbol"}:
+                r.warn("symbol", "no symbol: consumers can place it in a layout only", c)
+        if not ran:
+            continue
+        for check in CHECKS:
+            x = e[check]
+            if not x.get("applies"):
+                continue
+            for w in x.get("warnings") or []:
+                r.warn(check, w, c)
+            if check == "drc" and x.get("checkers"):
+                for k in x["checkers"]:
+                    if k.get("state") != "done":
+                        r.problem("drc", f"{k['checker']} ({k.get('deck')}): {k.get('error') or 'not run'}", c)
+                if x.get("state") == "done" and x.get("counted"):
+                    shown = ", ".join(f"{v['checker']} {v['rule']} x{v['count']}" for v in x["violations"][:8])
+                    r.problem("drc", f"{x['counted']} violation(s) not waived: {shown}"
+                              + (" ..." if len(x["violations"]) > 8 else ""), c)
+                continue
+            if x.get("state") != "done" and not (check == "specs" and x.get("results")):
+                r.problem(check, x.get("error") or ("not run: " + (x.get("why") or "the runs did not reach it")), c)
+                continue
+            if check == "symbol" and not x.get("passed"):
+                r.problem("symbol", "the symbol does not match the schematic: "
+                          + "; ".join(i["message"] for i in x.get("problems", [])[:5]), c)
+            elif check == "lvs" and not x.get("match"):
+                why = x.get("errors") or ([f"{x['circuits_bad']} circuit(s) do not match"] if x.get("circuits_bad")
+                                          else [])
+                r.problem("lvs", "the layout does not match the schematic" + (": " + "; ".join(why[:3]) if why else "")
+                          + (f" (job {x['job']})" if x.get("job") else ""), c)
+            elif check == "specs":
+                for s in x.get("results") or []:
+                    if s.get("substitute"):
+                        r.warn("specs", f"spec {s['id']} was measured with stand-ins: "
+                               + ", ".join(f"{k} -> {v}" for k, v in sorted(s["substitute"].items())), c)
+                    if s["status"] == "met":
+                        continue
+                    if s["status"] == "error":
+                        r.problem("specs", f"spec {s['id']}: {s.get('error')}", c)
+                        continue
+                    where = ", ".join(f"{k} {v}" for k, v in (s.get("worst_at") or {}).items())
+                    r.problem("specs", f"spec {s['id']} ({s.get('measure')}) is {s['status']}"
+                              + (f": worst {s['value']:g}" if isinstance(s.get("value"), (int, float)) else "")
+                              + (f" at {where}" if where else "")
+                              + (f", {s['points_met']} points met" if s.get("points_met") else "")
+                              + (f" ({s['error']})" if s.get("error") else ""), c)
+
+
+def build(src, tag: str, commit: str, *, index_url: str, offline: bool = False, runs=None) -> dict:
+    """The report for the package `src` at its release `tag` / `commit`. `runs` (pkgcheck.run with its options,
+    called as runs(src, tree, cells, problems)) makes the runs; None (`pkg check --no-run`): the symbol and netlist
+    checks, DRC, LVS and the specs are not run, so runs.state is not_run and the report does not pass. The problems
+    and warnings of the cells come from judge, after the runs' rows are merged."""
     from undine import tools
     r = _Report()
     s = static(r, src, tag, commit, index_url=index_url, offline=offline)
     m = src.manifest
     tree = s.pop("tree")
-    if not run:
+    if runs is None:
         r.problem("runs", "DRC, LVS, the symbol and netlist checks and the specs were not run (--no-run): a "
                           "report passes only with them")
+        got = {"state": "not_run", "why": "--no-run"}
+    else:
+        got = runs(src, tree, s["cells"], list(r.problems))
+        _merge(s["cells"], got.get("cells"))
+        r.problems += got.get("problems") or []
+        r.warnings += got.get("warnings") or []
+        if got.get("state") == "incomplete":
+            r.problem("runs", f"the runs did not all finish ({got.get('why')}): run pkg check again (finished runs "
+                              "are reused)")
+        checked = {d["name"]: d for d in got.get("deps") or []}
+        for row in s["dependencies"]:
+            w = checked.get(row["name"])
+            if w is None:
+                continue
+            row["checked_with"] = {"version": w.get("version"), "tree": w.get("tree")}
+            if row.get("resolved") and w.get("version") and w["version"] != row["resolved"]:
+                r.warn("dependencies", f"{row['name']}: checked with {row['package']} {w['version']}, the index's "
+                                       f"newest accepted is {row['resolved']}: a consumer may get {row['resolved']}")
+    judge(r, s["cells"], got.get("state") in ("done", "incomplete"))
     report = {
         "format": FORMAT, "kind": KIND, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "package": {"name": m.name, "version": str(m.version), "repository": m.repository, "subdir": src.subdir,
                     "tag": tag, "commit": commit, "tree": tree.hash if tree else None},
         "pdk": s["pdk"], "tools": tools.tools_record(),
-        "publisher_project": {"name": src.prj.name, "lib": src.lib.name},
+        "publisher_project": {"name": src.prj.name, "lib": src.lib.name,
+                              "jobs_dir": f".undine/check/{m.name}-{m.version}/work/runs"},
         "files": s["files"], "license": s["license"], "dependencies": s["dependencies"], "cells": s["cells"],
-        "runs": {"state": "done" if run else "not_run", **({} if run else {"why": "--no-run"})},
+        "runs": {k: got[k] for k in RUN_KEYS if k in got},
         "semver": {"state": "not_run", "previous": None, "actual": None, "required": None, "changes": [],
                    "specs_changed": [], "passed": False},
         "code": s["code"], "warnings": r.warnings, "problems": r.problems, "passed": not r.problems,

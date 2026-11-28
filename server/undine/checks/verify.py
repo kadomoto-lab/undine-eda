@@ -253,6 +253,16 @@ def drc_summary(path: Path) -> dict:
     return {"total": total, "categories": [c for c in cats if c["count"]], "rules": len(cats)}
 
 
+def drc_counts(path: Path) -> dict[str, int]:
+    """{category name: its violations} of a KLayout DRC report, every category of the deck, those with none included
+    (drc_summary lists only the hit ones): a rule the deck has and that has no violation is told from one it does not
+    have (`pkg check`'s waivers). Categories of one name are summed."""
+    out: dict[str, int] = {}
+    for c in _load_rdb(path).each_category():
+        out[c.name()] = out.get(c.name(), 0) + c.num_items()
+    return out
+
+
 def _to_top(db: krdb.ReportDatabase, cell_id: int, cache: dict) -> kdb.DCplxTrans:
     """The transformation from a cell of a DRC result to its top cell: a deck in deep mode reports a violation inside
     a sub-cell in that cell's coordinates, with the cell's placement in its parent as a reference (one placement, the

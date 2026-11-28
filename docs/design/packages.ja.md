@@ -500,8 +500,11 @@ index 側の CI(Undine がワークフローのファイルを用意する)は�
 です。index の CI での DRC と LVS は、CI に PDK(sky130 で variant ごとに 1.1 GB)が要るので、後で行います
 ([決定事項](#decisions)の 9)。
 
-*実装済み(段階 5、ここまで):* `pkg init`、`pkg pack`、`pkg check --no-run`(store/pkgsource.py、store/checkreport.py)。
-`pkg check --no-run` は PDK の要らない検証で報告を書きます。実行はまだしないので、報告は通りません。
+*実装済み(段階 5、ここまで):* `pkg init`、`pkg pack`、`pkg check`(store/pkgsource.py、store/checkreport.py、
+checks/pkgcheck.py)。`pkg check` は PDK の要らない検証で報告を書き、次にシンボルの検証、ネットリスト、DRC(`[checks]` の
+KLayout の deck と、プロファイルが `magic_drc` とするところでは Magic の `drc(full)`)、LVS、公開するセルのスペックを、タグの
+木から作った作業用のプロジェクト `<project>/.undine/check/<name>-<version>/work/` で、ジョブのルートを持たないサーバー
+(`Server(job_root=False)`)で実行します。入力が同じ実行は再利用します。`--no-run` は最初の部分だけで、その報告は通りません。
 [段階 5 の状況](#phase-5-status)を参照してください。
 
 <a id="cells-across-versions"></a>
@@ -1435,17 +1438,57 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   自体が問題なので、`--no-run` の報告は決して通りません(終了コード 1)。報告にはマシンのパスも秘密も入れません。
   リポジトリ、プロジェクト、Undine のホーム、ホームディレクトリの絶対パスは `<repository>`、`<project>`、`<undine home>`、
   `~` として書き(パス全体としてだけ置き換えるので、名前には触れない)、URL からはユーザー名とパスワードを除き、手元の
-  index やリポジトリのパスは `<local index>` や `<local repository>` にします。`checkreport.verify` は、publish と index の CI の
+  index やリポジトリのパスは `<local index>` や `<local repository>` にします(実行ができてからは、ストア、PDK のルート、
+  Undine の Python 環境も `<store>`、`<pdk root>`、`<undine env>` にします)。`checkreport.verify` は、publish と index の CI の
   ために、違う SHA-256、知らない形式や種類、行と違う名前、バージョン、commit、木、通らない報告を拒否します。
+- **`pkg check` の実行**(checks/pkgcheck.py。`pkg check LIBRARY [--jobs N] [--timeout SECONDS] [--fresh]`)。`scratch` は
+  `<project>/.undine/check/<name>-<version>/work/` を、`runs/` を残して作り直します: タグの木をストアから(リンクではなく)
+  コピーしたパッケージの名前のライブラリ、プロジェクトの PDK、index の略称、信頼を持つ `project.json`、そしてプロジェクトの
+  `undine.lock` が固定するバージョンの manifest の依存(manifest の要求が同じ index からのその固定したバージョンを受け入れるとき、
+  プロジェクト自身の指定と lock の項目をそのまま使う)で、凍結した `deps.sync` がストアからインストールします。そうでなければ
+  index から解決し、`--offline` では `pkg update` を示す `dependencies` の問題にします。その前に、入っている PDK を lock の木と
+  比べます(`pin.verify`): 変更されている、または別のバージョンなら問題、木を固定しない lock なら警告です。ジョブのルートを
+  持たない `Server(job_root=False)`(`sim.Jobs(root=None)`: プロジェクトのルートのロックも、待ち行列の記録も取らず、ジョブは
+  それとともに終わる)が 3 つの段階で実行します: 公開する各セルのシンボルの検証(`symbol-check` のジョブ)とネットリスト。
+  生成した PCell の変種でない各レイアウトのセルの DRC と LVS。changeset の検証と同じように起動し(準備し、`--fresh` でなければ
+  provenance の鍵で再利用し、信頼の関門などの拒否はその枠のエラー)、同時に `--jobs` 個まで(`UNDINE_PKG_CHECK_JOBS`、既定は
+  コア数の半分で 4 まで)。そしてスペック(`specs.cell_probes`、各スペック自身のコーナー、セルごとに 1 回の `specs.run`。
+  `MAX_JOBS` を超えればテストベンチの組ごとに分ける)。`--timeout`(`UNDINE_PKG_CHECK_TIMEOUT`、既定 6 時間)は実行全体の
+  上限で、過ぎると動いているものを取り消し、`runs.state` は `incomplete`(問題)になります。Ctrl-C はジョブを止め
+  (`Jobs.shutdown(stop_jobs=True)`)、報告を書きません(終了コード 130)。同じバージョンの 2 つ目の検証は、1 つ目が動いている
+  間は拒否します(検証のディレクトリのロック)。実行するものは行だけを返し、`checkreport.judge` が各セルの行を問題と警告に
+  するので、実行するもの(やテストの偽物)が失敗した行を通すことはできません。`verify.drc_counts` は KLayout の報告のすべての
+  分類を 0 も含めて返し、deck にない規則を名指しする免除と、当たりがなかった免除を見分けます。テスト: `test_pkg_publish.py`
+  (偽の実行の行についての通る規則、両方の検証器での免除、1 つのコーナーで満たさないスペック、タグの木から作る作業用の
+  プロジェクト、取得なしでインストールするプロジェクトの固定したバージョンの依存、一度に 1 つの検証、Ctrl-C、行のエラーに
+  なる信頼の関門の拒否、ストアと PDK のパスの置き換え、ジョブのルートを持たないサーバー)と `test_pkg_check_runs.py`(sky130A
+  と KLayout、Magic、ngspice: 免除した規則のあるきれいなパッケージがジョブの id とともに通り、2 回目はそれを再利用し、
+  `--timeout` の後にツールが残らず、LVS の不一致、extra の deck、Magic がないことが問題になる)。
 
-段階 5 でこれから作るもの: `pkg check` でのシンボルとネットリストの検証、免除つきの DRC と LVS の実行(KLayout で、ジョブの
-ルートを持たないサーバーを使う)、スペックの結果と semver の報告、`pkg publish` と `pkg yank`、index の CI(`pkg index check`
-とそのワークフローのファイル)、`[renames]` を使うセル単位の更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の
-後)。
+段階 5 でこれから作るもの: semver の報告(と、前のバージョンに対して変わったスペックの結果)、`pkg publish` と `pkg yank`、
+index の CI(`pkg index check` とそのワークフローのファイル)、`[renames]` を使うセル単位の更新の報告、`dep_update` での
+レイアウトのコピーの更新(段階 4 の後)。
 
 上の本文との違いと、加えたもの:
 
-- `--no-run` のない `pkg check` は、実行ができるまで拒否します。
+- 実行のジョブの id は、公開する側のプロジェクト自身の `runs/` ではなく、作業用のプロジェクトの `runs/`
+  (`publisher_project.jobs_dir`、`.undine/check/<name>-<version>/work/runs`)にあります。実行は作業コピーではなくタグの木の
+  上なので、プロジェクトの UI や `get_checks` はそれを示しません。
+- DRC のサインオフは、KLayout の deck と、PDK のプロファイルが `magic_drc` とするところでは Magic の `drc(full)` です。
+  changeset がレイアウトを DRC できれいとするのと同じで、そこで Magic がなければ問題です。LVS は KLayout のもの(ERC の指摘は
+  警告)で、Netgen の LVS は求めません。
+- 免除はそのセルのすべての DRC の検証器に規則の名前で効くので、それぞれの名前を並べます(KLayout は `m1.1`、Magic は
+  `met1.1`)。何にも当たらなかった免除は警告で、deck にその規則がないかどうかを示します。
+- Undine が生成した PCell の変種は、置かれていても単独では検証しません(単独の DRC は Magic の LU.2 で失敗する)。それを置く
+  セルの中で検証します。使われていないものは警告です。
+- 公開するセルは、回路図があればシンボルが要ります。ただしテストベンチ(シンボルもポートもない回路図、またはスペックの
+  テストベンチ)は別です。回路図のない公開するシンボルと、レイアウトだけの公開は警告です(ガイドは `.sym` か `.oas` だけの
+  セルの公開を認めている)。意図と違うピンの辺は、不一致ではなく警告です。
+- 公開するセルの意図にあって、タグの木にないスペック(その `.intent.yaml` が `[files].include` の外にある)は、`--no-run`
+  でも問題です。テストベンチを公開する側のライブラリ自身の名前で示すスペック(パッケージを別の名前にしたとき)は、
+  パッケージのテストベンチで実行します。パッケージの外のテストベンチは問題です。
+- 実行は、公開する側のプロジェクトが固定する依存のバージョン(レイアウトを描いたときのもの)を使い、それぞれを
+  `dependencies[*].checked_with` に記録します。index にもっと新しい受け入れるバージョンがあれば警告です。
 - タグの上できれいでないパッケージについて、`pkg check` は報告を書きません。報告は 1 つの commit と木を示すものです。
 - 宣言していない置かれたライブラリは、プロジェクトの PDK が入っていないとき(そのときは PDK のライブラリが分からない)も
   問題にし、PDK を入れるよう促します。

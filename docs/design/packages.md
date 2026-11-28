@@ -510,9 +510,12 @@ rules, the code-block and RTL listing, and the report check (the linked file's S
 the line's commit and tree and passes). DRC and LVS in the index CI, which needs the PDK there (1.1 GB per sky130
 variant), come later ([Decisions](#decisions) 9).
 
-*Implemented (phase 5, so far):* `pkg init`, `pkg pack` and `pkg check --no-run` (store/pkgsource.py,
-store/checkreport.py), which writes the report with the checks that need no PDK; the runs are not made yet, so the
-report does not pass. See [Phase 5 status](#phase-5-status).
+*Implemented (phase 5, so far):* `pkg init`, `pkg pack` and `pkg check` (store/pkgsource.py, store/checkreport.py,
+checks/pkgcheck.py). `pkg check` writes the report with the checks that need no PDK, then runs the symbol check, the
+netlist, DRC (the KLayout deck with `[checks]`, plus Magic's `drc(full)` where the profile says `magic_drc`), LVS and
+the exported cells' specs in a scratch project made from the tag's tree, `<project>/.undine/check/<name>-<version>/work/`,
+with a server that owns no job root (`Server(job_root=False)`); runs on the same inputs are reused. `--no-run` keeps
+the first part only, and such a report does not pass. See [Phase 5 status](#phase-5-status).
 
 ## Cells across versions
 
@@ -1514,19 +1517,60 @@ repository and index local, none touching GitHub):
   `--no-run` report never passes (exit code 1). The report holds no machine path or secret: the repository's, the
   project's, Undine's home's and the home directory's absolute paths are written as `<repository>`, `<project>`,
   `<undine home>` and `~` (only as whole paths, so a name is never touched), a URL loses its user and password, and a
-  local index or repository path becomes `<local index>` or `<local repository>`. `checkreport.verify`, for publish
-  and the index CI,
-  refuses another SHA-256, a format or kind it does not know, another name, version, commit or tree than the line's,
-  and a report that does not pass.
+  local index or repository path becomes `<local index>` or `<local repository>` (and, since the runs, the store,
+  the PDK's root and Undine's Python environment `<store>`, `<pdk root>` and `<undine env>`). `checkreport.verify`,
+  for publish and the index CI, refuses another SHA-256, a format or kind it does not know, another name, version,
+  commit or tree than the line's, and a report that does not pass.
+- **The runs of `pkg check`** (checks/pkgcheck.py; `pkg check LIBRARY [--jobs N] [--timeout SECONDS] [--fresh]`).
+  `scratch` makes `<project>/.undine/check/<name>-<version>/work/` anew but for its `runs/`: the tag's tree copied
+  (not linked) from the store into a library named as the package, `project.json` with the project's PDK, index
+  nicknames and trust, and the manifest's dependencies at the versions the project's `undine.lock` pins (its own spec
+  and lock entry, verbatim, when the manifest's requirement accepts the locked version from the same index), installed
+  by a frozen `deps.sync` from the store; otherwise resolved from the index, and with `--offline` a `dependencies`
+  problem naming `pkg update`. Before that the installed PDK is checked against the lock's tree (`pin.verify`):
+  modified or another version is a problem, a lock that pins no tree a warning. A headless `Server(job_root=False)`
+  (`sim.Jobs(root=None)`: no lock of the projects root, no queue journal, its jobs end with it) runs three phases: the
+  symbol check (a `symbol-check` job) and the netlist of each exported cell; DRC and LVS of each layout cell that is
+  not a generated PCell variant, launched as a changeset's checks are (prepare, reuse by provenance key unless
+  `--fresh`, a refusal such as the trust gate the slot's error), at most `--jobs` at once (`UNDINE_PKG_CHECK_JOBS`,
+  default half the cores, at most 4); then the specs (`specs.cell_probes`, each spec's own corners, one `specs.run`
+  per cell, split per testbench group above `MAX_JOBS`). `--timeout` (`UNDINE_PKG_CHECK_TIMEOUT`, default 6 h) is the
+  whole run's: past it what runs is cancelled and `runs.state` is `incomplete`, a problem. Ctrl-C stops the jobs
+  (`Jobs.shutdown(stop_jobs=True)`) and writes no report (exit 130); a second check of one version is refused while
+  one runs (a lock on the check directory). The runner returns rows only; `checkreport.judge` turns every cell's rows
+  into problems and warnings, so a runner (or a test's fake) cannot make a failing row pass. `verify.drc_counts` gives
+  every category of a KLayout report, zeros included, to tell a waiver naming no rule of the deck from one with no
+  hits. Tests: `test_pkg_publish.py` (the passing rule on a fake runner's rows, waivers on both checkers, a spec failing
+  at one corner, the scratch project made of the tag's tree, the dependency versions the project locks installed with
+  no fetch, one check at a time, Ctrl-C, the trust gate's refusal as a row's error, the store and PDK paths scrubbed,
+  the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
+  waived rule passes with its job ids, a second check reuses them, `--timeout` leaves no tool running, an LVS
+  mismatch, an extra deck and a missing Magic are problems).
 
-Still to build in phase 5: running the symbol and netlist checks, DRC with waivers and LVS in `pkg check` (KLayout,
-with a server that owns no job root), spec results and the semver report, `pkg publish` and `pkg yank`, the index CI
-(`pkg index check` and its workflow file), the cell-level update report with `[renames]`, and refreshed layout copies
-in `dep_update` (after phase 4).
+Still to build in phase 5: the semver report (and spec results changed against the previous version), `pkg publish`
+and `pkg yank`, the index CI (`pkg index check` and its workflow file), the cell-level update report with `[renames]`,
+and refreshed layout copies in `dep_update` (after phase 4).
 
 Differences from the text above, and additions:
 
-- `pkg check` without `--no-run` is refused until the runs are built.
+- The job ids of the runs are in the scratch project's `runs/` (`publisher_project.jobs_dir`,
+  `.undine/check/<name>-<version>/work/runs`), not in the publisher project's own `runs/`: the runs are on the tag's
+  tree, not the working copy, and the project's UI and `get_checks` do not list them.
+- The DRC sign-off is KLayout's deck plus Magic's `drc(full)` where the PDK's profile says `magic_drc`, as a
+  changeset calls a layout DRC clean; Magic missing there is a problem. LVS is KLayout's (its ERC findings warnings);
+  Netgen LVS is not required.
+- A waiver applies by rule name to every DRC checker of its cell, so it lists the name of each (`m1.1` for KLayout,
+  `met1.1` for Magic); one that matched nothing is a warning, saying whether the deck has no such rule.
+- PCell variants Undine generated are not checked alone, even when placed (their DRC alone fails Magic's LU.2): they
+  are checked inside the cells that place them. Unused ones are a warning.
+- An exported cell needs a symbol when it has a schematic, unless it is a testbench (a schematic without symbol and
+  port, or a spec's testbench); an exported symbol without schematic, and a layout-only export, are warnings (the guide
+  allows exporting a `.sym`- or `.oas`-only cell). Pin sides other than the intent's are warnings, not mismatches.
+- Specs of an exported cell's intent that the tree at the tag lacks (its `.intent.yaml` outside `[files].include`)
+  are a problem, also with `--no-run`. A spec whose testbench names the publisher's library under its own name (when
+  the package is named otherwise) runs on the package's testbench; one outside the package is a problem.
+- The runs use the dependency versions the publisher project locks (what the layouts were drawn with), each recorded
+  as `dependencies[*].checked_with`; a newer accepted version in the index is a warning.
 - `pkg check` writes no report for a package that is not clean at its tag: a report names one commit and tree.
 - A placed library that is not declared is a problem also when the project's PDK is not installed (then its
   libraries cannot be told), with a hint to install it.

@@ -317,6 +317,9 @@ include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**
   density = false } }` (a deck of the PDK by file name; the options are true, false, numbers or strings), and `waive
   = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean once arrayed" }]`: a waiver applies to
   that cell's own DRC run only, needs at least one rule and a reason, and names a cell among the package's files.
+  Where the PDK signs off with Magic too (sky130, GF180, IHP), a rule is named once per checker: the KLayout deck's
+  category (`m1.1`) and Magic's rule id (`met1.1`, the part in parentheses at the end of Magic's text, or its first
+  40 characters when it has none), so `rules = ["m1.1", "met1.1"]` waives the narrow met1 on both.
 - **`[renames]`**: old cell name to new, per version that renamed it: `"1.2.0" = { comp = "comparator" }`. The version
   is at most the package's own; no two old names take one new name in one version. Updates will use it to report a
   rename as a rename (see [Publishing a library](#publishing-a-library)).
@@ -537,7 +540,7 @@ release tag, and passes `pkg check`. Publishing is being built (phase 5 of the
 ```sh
 pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # writes undine-package.toml
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
-pixi run python -m undine pkg check demo/analog_ip --no-run   # the checks that need no PDK
+pixi run python -m undine pkg check demo/analog_ip            # the checks and the runs (needs the PDK installed)
 pixi run python -m undine pkg pack demo/analog_ip             # prints the index line
 ```
 
@@ -551,17 +554,40 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   `pkg check` want the package's directory without uncommitted or untracked changes (the rest of the repository is
   not looked at) and HEAD at that tag. `pkg check` also asks the `repository` URL whether it serves the tag at that
   commit, so push the tag first (`--offline` skips this, with a warning).
-- **`pkg check --no-run`** writes `<project>/.undine/check/<name>-<version>/undine-check.json`: the commit and tree
-  it ran on, file sizes (none over 50 MB, no Git LFS pointer), the licence (an SPDX expression), the dependencies
-  (only from an index, and resolvable), the PDK (`built_with` is the project's PDK), the libraries the schematics
-  place (the package itself, a declared dependency or a PDK library), and every code block and RTL file, marked where
-  the [trust rule](#trusting-a-dependencys-code) would refuse it in a consumer's project. DRC, LVS, the symbol and
-  netlist checks and the specs are not run yet, so the report does not pass yet.
+- **`pkg check`** writes `<project>/.undine/check/<name>-<version>/undine-check.json`. First what needs no PDK: the
+  commit and tree it ran on, file sizes (none over 50 MB, no Git LFS pointer), the licence (an SPDX expression), the
+  dependencies (only from an index, and resolvable), the PDK (`built_with` is the project's PDK), the libraries the
+  schematics place (the package itself, a declared dependency or a PDK library), specs of an exported cell's intent
+  that the published files lack (its `.intent.yaml` outside `[files].include`), and every code block and RTL file,
+  marked where the [trust rule](#trusting-a-dependencys-code) would refuse it in a consumer's project. Then the runs,
+  on the tree at the tag (never on your working copy), in a project of their own beside the report,
+  `.undine/check/<name>-<version>/work/`, with the project's PDK and the dependency versions its `undine.lock` pins:
+    - the **symbol check** of each exported cell (its pins against its schematic's ports) and its **netlist**;
+    - **DRC** of every layout cell with the `[checks]` deck (default: the PDK's first KLayout deck) and options, and
+      Magic's `drc(full)` where the PDK signs off with Magic too: a cell is clean when both are, after its waivers;
+    - **LVS** of every cell with a layout and a schematic (KLayout), its ERC findings as warnings;
+    - the **specs** of each exported cell's intent, at the corners and temperatures each spec names.
+
+  A PCell variant Undine generated is checked inside the cells that place it, not alone. The jobs are kept in
+  `work/runs/` (the report names them by id): a second `pkg check` reuses each run whose inputs are the same, and
+  `--fresh` runs everything again. At most `--jobs N` DRC / LVS jobs run at once (default `UNDINE_PKG_CHECK_JOBS`, or
+  half the cores, at most 4) and the simulations queue as any (`UNDINE_SIM_JOBS`); `--timeout SECONDS` (default
+  `UNDINE_PKG_CHECK_TIMEOUT`, 6 h) stops what still runs, and the report is then incomplete. Ctrl-C stops the runs and
+  writes no report (exit code 130). It runs whether `undine serve` runs or not, one check of a version at a time.
+- **What fails a report**: any problem, among them a check that did not run or failed, a symbol that does not match
+  its schematic, an exported schematic without a symbol (a testbench, a schematic with no port, needs none), DRC
+  violations not waived on either checker, an LVS mismatch, a spec not met at any of its points or not measured
+  everywhere, a PDK whose files differ from the lock, a dependency that cannot be installed for the runs. **Warnings**
+  do not: a waiver that matched nothing (remove it), ERC findings, netlist warnings, symbol pins on other sides than
+  the intent says, a spec measured with stand-ins, an exported symbol without a schematic or layout-only cell, a
+  dependency checked with an older version than the index's newest accepted one. The command prints one line per cell
+  (`symbol ok  netlist ok  drc ok (klayout 0, magic 0; 1 waived)  lvs match  specs 2/2 met`) and exits 0 when the
+  report passes.
+- **`pkg check --no-run`** makes the first part only, on a machine without the PDK; such a report never passes.
 - **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute.
 
-`pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking), running DRC, LVS and the specs
-in `pkg check`, and the semver report against the previous version come later; nothing is published yet, and there
-is no button for it in the browser.
+`pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking) and the semver report against
+the previous version come later; nothing is published yet, and there is no button for it in the browser.
 
 ## undine.lock
 

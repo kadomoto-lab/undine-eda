@@ -328,6 +328,7 @@ def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None
                 raise deps.DepsBusy(f"{key[0]}/{key[1]}.sch changed while its references were rewritten "
                                     "(another writer): nothing was rewritten; run it again")
             ed.path.write_text(text)
+            appended.wrote[ed.path] = ed.path.read_bytes()
             appended.append((ed.log, ed.log.append(records[key])))
             ed._net_cache = None
     for ed in changed:                                     # the netlists follow (never fails the rewrite)
@@ -340,18 +341,35 @@ def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None
     return rows, ({"gseq": committed[0], "opid": opid} if committed else None)
 
 
+class _Appended(list):
+    """(log, record) pairs a rewrite appended, and `wrote`: {path: the bytes it wrote}."""
+
+    def __init__(self):
+        super().__init__()
+        self.wrote: dict[Path, bytes] = {}
+
+
 @contextmanager
 def _rollback(editors):
-    """On a failure, each schematic as it was and only this rewrite's records taken out of the logs (by seq, under
-    the log's flock): another process's records appended to the same log meanwhile (a server beside the command line)
-    are kept, which restoring a snapshot of the whole log would drop. Yields the list of (log, record) appended."""
+    """On a failure, each schematic this rewrite wrote as it was and only this rewrite's records taken out of the
+    logs (by seq, under the log's flock): another process's records appended to the same log meanwhile (a server
+    beside the command line) are kept, which restoring a snapshot of the whole log would drop. A schematic is put
+    back only while it still holds what the rewrite wrote: one another process (a server's adopt, which shares no lock
+    with the command line) wrote since is left as that process wrote it. Yields the _Appended list."""
     originals = {ed.path: ed.path.read_bytes() if ed.path.is_file() else None for ed in editors}
     had_log = {ed.log.path: ed.log.path.is_file() for ed in editors}
-    appended: list = []
+    appended = _Appended()
     try:
         yield appended
     except BaseException:
         for path, data in originals.items():
+            if path not in appended.wrote:
+                continue                                   # never written: as it was, or as another writer left it
+            try:
+                if path.read_bytes() != appended.wrote[path]:
+                    continue                               # another writer's since: theirs
+            except OSError:
+                continue
             if data is None:
                 path.unlink(missing_ok=True)
             else:
@@ -393,7 +411,8 @@ def apply_direct(prj, p: Plan, actor: str, reason: str) -> list[dict]:
     """The command line's rewrite, in the project itself (not a changeset): each schematic's editor and its library's
     log held in path order, as a multi-file symbol edit holds them, then write(), under the project's dependency lock
     (DepsBusy while another process's dependency operation or rewrite holds it; OpLog.append's flock keeps each
-    log's seq one order with a server's appends). With a server running, its Rewrite button in a changeset is the
+    log's seq one order with a server's appends; a failed rewrite leaves a schematic another process wrote since, such
+    as a server's adopt, which shares no lock with it: _rollback). With a server running, its Rewrite button in a changeset is the
     better way (the change is reviewed before it reaches the project)."""
     from undine.schematics import xschem
     from undine.schematics.schedit import SchEditor

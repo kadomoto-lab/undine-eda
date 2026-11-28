@@ -392,14 +392,21 @@ def _cell_lines(pkg: dict) -> list[str]:
         for sp in c.get("specs") or []:
             out.append(f"{'spec':<8} {c['cell']} {sp['id']}: {_spec_value(sp.get('from'))} -> "
                        f"{_spec_value(sp.get('to'))}")
+    from undine.store.renamerefs import _clean
     if pkg.get("cells_more"):
         out.append(f"{'':<8} and {pkg['cells_more']} more cells")
+    for r in pkg.get("renamed_in_place") or []:
+        placed = f", placed by {r['placed']} schematic(s): check them" if r.get("placed") else ""
+        out.append(_clean(f"~ {r['from']} renamed {r['to']}, but both names remain (a swap): shown as changed cells, "
+                          f"references to {r['from']} not rewritten{placed}"))
+    if pkg.get("cells_error"):
+        out.append(f"~ {_clean(pkg['cells_error'])}")
     st = pkg.get("specs_state") or {}
     for side, ver in (("from", pkg.get("from")), ("to", pkg.get("to"))):
         if st.get(side) == "not_in_store":
-            out.append(f"{'specs':<8} no check report of {ver} in the store")
+            out.append(f"{'specs':<8} no check report of {_clean(ver)} in the store")
         elif str(st.get(side) or "").startswith("invalid"):
-            out.append(f"{'specs':<8} the check report of {ver} is {st[side]}")
+            out.append(f"{'specs':<8} the check report of {_clean(ver)} is {_clean(st[side])}")
     if pkg.get("specs_note"):
         out.append(f"{'specs':<8} {pkg['specs_note']}")
     return out
@@ -493,9 +500,13 @@ def _renames(prj, args) -> int:
     import json
 
     from undine.store import deps, renamerefs
+    from undine.store import resolve
     spec = prj.library_specs().get(args.name) if args.name is not None else None
     if args.name is not None and not (isinstance(spec, dict) and deps.is_dep(spec)):
-        raise deps.DepError(f"{args.name} is not a dependency of {prj.name}")
+        # a package another brought in (no project.json entry) is one too, by its local name in the lock
+        g = resolve.lock_graph(deps.read_lock(prj.path) or {})
+        if args.name not in {n for i in g.entries for n in g.names_of(i)}:
+            raise deps.DepError(f"{args.name} is not a dependency of {prj.name}")
     if args.from_version is not None and args.name is None:
         raise deps.DepError("--from is for one NAME")
     before = _from_lock(prj, args.name, args.from_version) if args.from_version is not None else None

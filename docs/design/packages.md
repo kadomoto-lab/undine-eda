@@ -534,10 +534,15 @@ one lacks, which the `[renames]` between the two versions names and whose new na
 not), is `renamed` (`from` the old name). Its files are compared with the old name's suffix by suffix (`comp.sym` with
 `comparator.sym`), so `views` lists what differs and a pure rename has `views: []`. `renames_between` composes the
 newer manifest's tables for the versions crossed, each version's pairs at once (a swap `{a = "b", b = "a"}` swaps;
-`a`→`b` then `b`→`c` gives `a`→`c`; a name renamed back is dropped). A downgrade takes the older manifest's tables and
+`a`→`b` then `b`→`c` gives `a`→`c`; a name renamed back is dropped). A rename whose old name the new tree still has
+(a swap) is not a `renamed` row: both cells are changed rows, no reference to it is rewritten (the old symbol is still
+there, so nothing is broken, but an instance of `a` now places what `b` was), and the package row lists it in
+`renamed_in_place` (`{from, to, placed}`), which `pkg update` prints as `~ a renamed b, but both names remain (a
+swap)` for the person to check the schematics placing it. A downgrade takes the older manifest's tables and
 inverts them, so going back from 1.1.0 to 1.0.0 reports `comparator` renamed back to `comp`. A changed symbol has
 `symbol: {added, removed, moved, dir}` (its pins by name), a changed intent `intent: {specs_added, specs_removed,
-specs_changed}` (its spec items by id). A layout file holds its top cell's name, so a renamed layout always differs in
+specs_changed}` (its spec items by id; an intent file that does not parse, uses YAML aliases or whose `items` is not
+a list compares as unknown). A layout file holds its top cell's name, so a renamed layout always differs in
 its bytes. Its geometry is compared with the cell renamed (KLayout's `LayoutDiff`): the same geometry is no change, and
 when it cannot be compared the row says `layout: {changed: null, why}` without listing the layout view. Each cell row
 has `exported` (a manifest without `[exports]` exports every cell; a removed cell's from the old manifest) and
@@ -549,7 +554,10 @@ package that moved with the named one too).
 Spec results come from the check reports the two versions' index lines link, as the store holds them (an object named
 by the report's SHA-256): the review never fetches one. `specs_state` says per side `stored`, `no_link`,
 `not_in_store` or `invalid: <why>` (`checkreport.verify` against the lock entry's package, version, commit and tree),
-or `index_busy` while the index copy is being refreshed (the review never waits for it).
+or `index_busy` while the index copy is being refreshed (the review never waits for it). `<why>` quotes the report,
+so it is package text: control characters made spaces and bounded, as the review keeps every package text. A report
+whose `pdk` is not a table gives `specs_note` PDK `unknown`, and a package whose cells cannot be compared at all gets
+`cells_error` on its own row instead of failing the whole review.
 With both stored, a cell row's `specs` lists each spec whose status or value differs, or that only one report has, as
 `{id, from: {status, value, margin}, to}`. A cell whose files did not change but whose results did gets a row of its
 own (`views: []`). `specs_note` says these are the publisher's runs on its PDK (`built_with`), not the consumer's.
@@ -1631,7 +1639,8 @@ Differences from the text above, and additions:
 - The rewrite works from the state, not from the update. `pkg renames` therefore finds references after the fact,
   but only those the locked manifest explains. A downgrade's renames are only in the newer version's manifest: a
   changeset and `pkg update` have the lock from before, and `pkg renames NAME --from VERSION` (the version before,
-  its tree from the store) gives it back afterwards, which is what `pkg update` prints after a downgrade.
+  its tree from the store) gives it back afterwards, which is what `pkg update` prints after a downgrade. NAME is any
+  name the lock places, a package another one brought in (no project.json entry) too.
 - A cell row's `placed_by` and the review's `used_by` are those at the review's time, like every kept review. The live
   references are `deps_renames`, read at each GET when an operation renamed cells.
 - Each schematic's rewrite is its own record, so Undo takes one file back. A symbol group (one Undo for all) needs a
@@ -1641,9 +1650,11 @@ Differences from the text above, and additions:
   holds it). An operation log's append holds an flock on the log file from reading the last seq to the write, so the
   CLI's records and a running server's never share a seq. A schematic that changed after the rewrite read it (a
   server's edit) refuses the rewrite, and a failed rewrite takes only its own records out of the logs, so a server's
-  records appended meanwhile stay. There is no lock a server's schematic edits share with the CLI, so the window
-  between that check and the write remains: with a server running, the review's button is the better way, and the
-  rewrite is reviewed before it reaches the project.
+  records appended meanwhile stay. A failed rewrite puts a schematic back only while it still holds what the rewrite
+  wrote, so one another process wrote since (a server's adopt) is left as that process wrote it. There is no lock a
+  server's schematic edits or adopt share with the CLI (an adopt's compare-and-swap refuses a schematic the rewrite
+  changed before its check), so the window between a check and a write remains: with a server running, the review's
+  button is the better way, and the rewrite is reviewed before it reaches the project.
 
 ### Phase 6 status
 

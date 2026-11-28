@@ -403,10 +403,12 @@ def _update_cells(prj, names: list[str], ea: dict, eb: dict, fa, fb, man_b, expo
         return sorted({s for n in names for s in placed.get((n, cell), [])})
     rep_a, st_a, sha_a = _report(ea)
     rep_b, st_b, sha_b = _report(eb)
-    row["specs_state"] = {"from": st_a, "to": st_b}
-    row["specs_check"] = {"from": sha_a, "to": sha_b}
+    # the states quote the report (verify's first problem) and the line's hash: package text, bounded and cleaned
+    row["specs_state"] = {"from": data(st_a), "to": data(st_b)}
+    row["specs_check"] = {"from": data(sha_a, 80), "to": data(sha_b, 80)}
     if rep_a is not None or rep_b is not None:
-        pdk = ((rep_b or rep_a).get("pdk") or {}).get("built_with")
+        pdk = (rep_b or rep_a).get("pdk")
+        pdk = pdk.get("built_with") if isinstance(pdk, dict) else None
         row["specs_note"] = data(SPECS_NOTE.format(pdk=str(pdk)[:12] if pdk else "unknown"))
     by_new = {r["cell"]: r for r in rows}
     specs: dict[str, list[dict]] = {}
@@ -428,6 +430,13 @@ def _update_cells(prj, names: list[str], ea: dict, eb: dict, fa, fb, man_b, expo
         row["cells_more"] = more
     row["renamed"] = [{"from": data(o), "to": data(n), "placed": len(placed_of(o))}
                       for o, n in sorted(done.items())][:LISTED_RENAMED]
+    # a rename whose old name the new version still has (a swap {a = "b", b = "a"}): its cells are changed rows, and
+    # renamerefs rewrites no reference to it (the old symbol is there): said, so a person looks at what they place
+    new_cells = set(celldiff.by_cell(fb)) if fb is not None else set()
+    in_place = sorted((o, n) for o, n in ren.items() if o not in done and o in new_cells and n in new_cells)
+    if in_place:
+        row["renamed_in_place"] = [{"from": data(o), "to": data(n), "placed": len(placed_of(o))}
+                                   for o, n in in_place][:LISTED_RENAMED]
     return done
 
 
@@ -622,8 +631,12 @@ def record(prj, before: dict, after: dict, allowed: list | None = None, env: dic
                 row["size"], row["size_from"] = _entry_size(eb, fb)
                 renamed = None
                 if ea is not None:
-                    renamed = _update_cells(prj, names, ea, eb, fa, fb, man,
-                                            man.exports if man is not None else None, row)
+                    try:                 # a package's cells or reports that cannot be read: its own rows, not the review
+                        renamed = _update_cells(prj, names, ea, eb, fa, fb, man,
+                                                man.exports if man is not None else None, row)
+                    except Exception as e:
+                        renamed = None
+                        row["cells_error"] = data(f"the cells could not be compared: {e}")
                 use(renamed)
                 if want_code:
                     code.append(_listing(prj, names, eb, d, row["package"], allowed, env,

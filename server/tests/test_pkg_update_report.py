@@ -54,10 +54,11 @@ def _tools_here(monkeypatch):
 
 
 def _release(w: World, version: str, files: dict, renames: str = "", report: dict | None = None,
-             name: str = "ip") -> dict:
+             name: str = "ip", edit=None) -> dict:
     """Version `version` of package `name` in its repository (files written over the previous version's, None
     removes one), tagged and listed in the index; `report`: {cell: [spec results]} of a check report, put into the
-    store and linked from the line (its URL is never fetched)."""
+    store and linked from the line (its URL is never fetched); `edit`: changes the report's object before it is
+    hashed."""
     repo = w.repos / name
     for rel, text in files.items():
         if text is None:
@@ -72,10 +73,13 @@ def _release(w: World, version: str, files: dict, renames: str = "", report: dic
     line = {"name": name, "vers": version, "git": url, "commit": commit, "tree": tree, "deps": [],
             "license": "MIT", "yanked": False}
     if report is not None:
-        body = json.dumps({"format": 1, "kind": "undine-check", "pdk": {"built_with": "8afc8346a57f" + "0" * 28},
-                           "package": {"name": name, "version": version, "commit": commit, "tree": tree},
-                           "cells": {c: {"specs": {"state": "done", "results": rs}} for c, rs in report.items()},
-                           "problems": [], "passed": True}).encode()
+        obj = {"format": 1, "kind": "undine-check", "pdk": {"built_with": "8afc8346a57f" + "0" * 28},
+               "package": {"name": name, "version": version, "commit": commit, "tree": tree},
+               "cells": {c: {"specs": {"state": "done", "results": rs}} for c, rs in report.items()},
+               "problems": [], "passed": True}
+        if edit is not None:
+            edit(obj)
+        body = json.dumps(obj).encode()
         sha = hashlib.sha256(body).hexdigest()
         line["check"] = {"url": f"https://example.invalid/{name}-{version}.json", "sha256": sha}
         line["_report"] = body
@@ -241,6 +245,50 @@ def test_after_a_downgrade_the_printed_command_rewrites_the_references(tmp_path)
     assert code != 0 and "--from is for one NAME" in out
 
 
+def test_after_a_downgrade_of_a_package_another_brought_in_the_printed_command_rewrites_it(tmp_path):
+    """ip has no project.json entry (top brings it in): moving top back takes ip from 1.1.0 (comp renamed
+    comparator) to 1.0.0, and the printed `pkg renames p ip --from 1.1.0 --rewrite` takes ip by its name in the
+    lock."""
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"comp.sym": SYM})
+    _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
+             renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
+    w.publish("top", "1.0.0", [{"name": "ip", "req": "=1.0.0"}])
+    w.publish("top", "1.1.0", [{"name": "ip", "req": "=1.1.0"}])
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "top@^1.1")[0] == 0
+    assert "ip" not in store.get("p").library_specs()
+    sch = _top(store.get("p"), ("ip/comparator.sym", "x1"))
+    code, out = _run_cli(tmp_path, "pkg", "update", "p", "top", "--version", "=1.0.0")
+    assert code == 0, out
+    cmd = "python -m undine pkg renames p ip --from 1.1.0 --rewrite"
+    assert f"`{cmd}`" in out
+    code, out = _run_cli(tmp_path, *cmd.split()[3:])
+    assert code == 0 and "rewrote 1 reference(s) in l/top" in out, out
+    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/comp.sym"]
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p", "nothere")
+    assert code != 0 and "nothere is not a dependency of p" in out
+
+
+def test_a_swap_is_said_in_the_package_row(tmp_path):
+    """{a = "b", b = "a"}: both names remain, so the cells are changed rows and no reference is rewritten; the row
+    says so (renamed_in_place) and the terminal too."""
+    w = _world(tmp_path)
+    one = _sym(("a", "in", -20, 0))
+    two = _sym(("a", "in", -20, 0), ("en", "in", -20, 20))
+    _release(w, "1.0.0", {"a.sym": one, "b.sym": two})
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@=1.0.0")[0] == 0
+    _top(store.get("p"), ("ip/a.sym", "x1"))
+    _release(w, "1.1.0", {"a.sym": two, "b.sym": one}, renames='\n[renames]\n"1.1.0" = { a = "b", b = "a" }\n')
+    code, out = _cli_json(tmp_path, "pkg", "update", "p", "ip", "--version", "^1.0", "--dry-run")
+    [pkg] = out["review"]["packages"]
+    assert pkg["renamed"] == []
+    assert pkg["renamed_in_place"] == [{"from": "a", "to": "b", "placed": 1}, {"from": "b", "to": "a", "placed": 0}]
+    code, text = _run_cli(tmp_path, "pkg", "update", "p", "ip", "--version", "^1.0", "--dry-run")
+    assert "~ a renamed b, but both names remain (a swap)" in text and "placed by 1 schematic(s)" in text
+
+
 def test_package_text_in_the_terminal_has_no_control_characters(tmp_path):
     """A pin name with an escape sequence (the package's symbol): the terminal gets it cleaned, as the review keeps
     it."""
@@ -364,6 +412,28 @@ def test_a_missing_or_foreign_report_is_said_and_never_fetched_by_the_review(tmp
     assert checkreport.stored(None, entry) == (None, "no_link")
 
 
+def test_a_report_s_text_and_a_pdk_of_another_type_do_not_reach_the_terminal_or_fail_the_review(tmp_path):
+    """A stored report whose problem quotes an escape sequence and a long text (the state quotes it), and one whose
+    pdk is a string: the state is cleaned and bounded, and the review is made."""
+    w = _world(tmp_path)
+    one = _release(w, "1.0.0", {"bandgap.sym": SYM}, report={"bandgap": []}, edit=lambda b: b.update(pdk="x"))
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    two = _release(w, "1.1.0", {"bandgap.sym": SYM + "* 2\n"}, report={"bandgap": []},
+                   edit=lambda b: b.update(passed=False, problems=[{"message": "\x1b]0;owned\x07" + "y" * 100000}]))
+    for line in (one, two):
+        checkreport.keep(line["_report"], line["check"])
+    code, out = _cli_json(tmp_path, "pkg", "update", "p", "ip", "--dry-run", "--no-reports")
+    assert code == 0, out
+    [pkg] = out["review"]["packages"]
+    assert pkg["specs_state"]["from"] == "stored"
+    st = pkg["specs_state"]["to"]
+    assert st.startswith("invalid") and "\x1b" not in st and "\x07" not in st and len(st) <= depreview.TEXT
+    assert pkg["specs_note"].startswith("the publisher's runs on PDK unknown")
+    code, text = _run_cli(tmp_path, "pkg", "update", "p", "ip", "--dry-run", "--no-reports")
+    assert "\x1b" not in text and "y" * 1000 not in text and "the check report of 1.1.0 is invalid" in text
+
+
 def test_fetching_a_report_wants_https_and_its_sha256(monkeypatch):
     with pytest.raises(checkreport.FetchError, match="https only"):
         checkreport.fetch({"url": "http://example.invalid/r.json", "sha256": "0" * 64})
@@ -465,6 +535,14 @@ def test_a_renamed_layout_is_compared_with_its_cell_renamed():
 
 def _man(renames: dict) -> SimpleNamespace:
     return SimpleNamespace(renames={Version.parse(v): t for v, t in renames.items()})
+
+
+def test_an_intent_file_that_cannot_be_read_compares_as_unknown():
+    good = b"items:\n- {id: s1, kind: spec, value: 1}\n"
+    assert celldiff.intent_specs(good, b"items:\n- {id: s1, kind: spec, value: 2}\n")["specs_changed"] == ["s1"]
+    for bad in (b"items: 5\n", b"views: {v: {items: 5}}\n", b"views: 3\n", b"{\"items\": 7}",
+                b"a: &x [1, 2]\nb: &y [*x, *x]\nitems: [*y]\n"):
+        assert celldiff.intent_specs(good, bad) is None, bad
 
 
 def test_renames_between_composes_swaps_and_inverts():
@@ -586,6 +664,27 @@ def test_a_schematic_changed_under_the_command_line_rewrite_refuses_it(tmp_path,
     assert "ip/comp.sym" in a.read_text() and b.read_text().endswith("* server\n")
     ops = [json.loads(x)["op"] for x in log.read_text().splitlines()] if log.is_file() else []
     assert "rewrite_refs" not in ops
+
+
+def test_a_failed_command_line_rewrite_keeps_what_another_writer_wrote_since(tmp_path, monkeypatch):
+    """The second schematic's record fails after another process (a server's adopt) wrote the first schematic over
+    the rewrite: that schematic is left as the other writer wrote it, the one only the rewrite wrote goes back."""
+    from undine.store.oplog import OpLog
+    store, a, b, log = _two_placing(tmp_path)          # written in order: l/top (a), then l/top2 (b)
+    was_b = b.read_text()
+    real, calls = OpLog.append, []
+
+    def append(self, rec):
+        calls.append(rec["op"])
+        if len(calls) == 2:
+            a.write_text(a.read_text() + "* adopt\n")
+            raise OSError("disk full")
+        return real(self, rec)
+    monkeypatch.setattr(OpLog, "append", append)
+    p = renamerefs.plan(store.get("p"))
+    with pytest.raises(OSError, match="disk full"):
+        renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")
+    assert a.read_text().endswith("* adopt\n") and b.read_text() == was_b
 
 
 def test_rewrite_leaves_dependencies_embedded_symbols_and_other_references(tmp_path):

@@ -175,24 +175,44 @@ def pins_text(ch: dict | None) -> str:
     return ("pins " + ", ".join(parts)) if parts else ""
 
 
+def _no_alias_loader():
+    import yaml
+
+    class NoAlias(yaml.SafeLoader):
+        """A package's intent file read without YAML aliases: a nest of them ("billion laughs") would make comparing
+        two files' items take exponential time."""
+
+        def compose_node(self, parent, index):
+            if self.check_event(yaml.AliasEvent):
+                raise yaml.YAMLError("an alias in a package's intent file")
+            return super().compose_node(parent, index)
+    return NoAlias
+
+
 def _spec_items(data: bytes) -> dict[str, dict] | None:
+    """{id: item} of an intent file's spec items (its `items` and each view's), None when it cannot be read: a file
+    that does not parse, uses YAML aliases, or whose items are not lists."""
     import json
 
     import yaml
     try:
         text = data.decode("utf-8", errors="replace")
-        doc = json.loads(text) if text.lstrip().startswith("{") else yaml.safe_load(text)
+        doc = json.loads(text) if text.lstrip().startswith("{") else yaml.load(text, Loader=_no_alias_loader())
+        if doc is None:
+            return {}
+        if not isinstance(doc, dict):
+            return None
+        lists = [doc.get("items")]
+        views = doc.get("views")
+        if views is not None and not isinstance(views, dict):
+            return None
+        lists += [sec.get("items") for sec in (views or {}).values() if isinstance(sec, dict)]
+        if any(x is not None and not isinstance(x, list) for x in lists):
+            return None
+        return {str(it["id"]): it for x in lists for it in x or []
+                if isinstance(it, dict) and it.get("kind") == "spec" and it.get("id")}
     except Exception:
         return None
-    if doc is None:
-        return {}
-    if not isinstance(doc, dict):
-        return None
-    items = list(doc.get("items") or [])
-    for sec in (doc.get("views") or {}).values() if isinstance(doc.get("views"), dict) else []:
-        if isinstance(sec, dict):
-            items += list(sec.get("items") or [])
-    return {str(it["id"]): it for it in items if isinstance(it, dict) and it.get("kind") == "spec" and it.get("id")}
 
 
 def intent_specs(old: bytes | None, new: bytes | None) -> dict | None:

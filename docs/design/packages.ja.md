@@ -536,7 +536,8 @@ KLayout の deck と、プロファイルが `magic_drc` とするところで�
 木から作った作業用のプロジェクト `<project>/.undine/check/<name>-<version>/work/` で、ジョブのルートを持たないサーバー
 (`Server(job_root=False)`)で実行します。入力が同じ実行は再利用します。`--no-run` は最初の部分だけで、その報告は通りません。
 `pkg publish` と `pkg yank`(store/publish.py)は行を index のブランチに置いて PR を開き、外への書き込みはそれぞれ先に尋ねます。
-[段階 5 の状況](#phase-5-status)を参照してください。
+`pkg index check`(store/indexcheck.py)が index の CI で、`pkg index workflow` はそれを実行するワークフローのファイルを
+表示します。[段階 5 の状況](#phase-5-status)を参照してください。
 
 <a id="cells-across-versions"></a>
 
@@ -845,7 +846,7 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   | `pkg remove`、`pkg sync [--offline] [--from-vendor DIR]`、`pkg licenses` | `sync` は lock をそのまま install する |
   | `pkg vendor PROJECT DIR` | 固定した木とそのライセンス。テープアウトのバンドル用 |
   | `pkg init`、`pkg check`、`pkg pack`、`pkg publish`、`pkg yank NAME@VER` | 公開 |
-  | `pkg index list / add NAME URL / update [NAME]` | index |
+  | `pkg index list / add NAME URL / update [NAME] / check [DIR] / workflow` | index と index の CI |
   | `pdk list`、`pdk fetch PROJECT`、`pdk verify PROJECT [--pin]` | ciel を通した PDK |
   | `store verify`、`store gc` | ストア |
 
@@ -1061,6 +1062,12 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   SHA-256 なので、git の SHA-1 には頼らない)で、取得、`sync`、`sync --from-vendor` のたびに確かめます。ファイルの変更、タグの
   付け替え、force-push は検出できます。公開できるのは index の PR をマージできる人で、index に push できる人は、別の内容を指す行を
   公開できてしまいます。index の commit やパッケージのタグへの署名は後で行います。
+- **index の CI。** `pull_request` で実行し(`pull_request_target` ではない)、`contents: read` でシークレットはなく、どの
+  ファイルも git のオブジェクトから読みます(PR のシンボリックリンクがほかを指させることはできない)。表示するどの行も
+  パッケージから来た文字では始まらず、要約はそうした文字をコードにします。ワークフローを書き換える PR は書き換えた自分の写しで
+  実行されるので、確認は `.github/` の下の変更をすべて拒否し、持ち主は `.github/` を自分だけのものにします(CODEOWNERS、
+  ブランチの保護、必須のステータスチェック)。確かめるのはバイトで、頼む人ではありません。だれでもどのパッケージの yank の PR
+  も開け、決めるのはレビューする人です(署名はない)。
 - **ロック。** 取得の間はサーバー全体のロックを持ちません。取得はストアにだけ書くジョブとして動きます(オブジェクトは一時的な
   名前で書いて名前を変えるので、2 つのプロセスが同じファイルを取得しても害はない)。プロジェクトのロックは
   `<project>/.undine/` の中の flock で、CLI もサーバーも短い間だけ持ちます。`project.lock` は `project.json` と `undine.lock` を
@@ -1564,8 +1571,48 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   index と `--check-url`、CRLF の行があり最後に改行のないファイルでの yank と yank の取り消し、マージしたブランチを両方残した
   ままの取り消しの後のもう一度の yank、`fetch_url`(https だけ、404 と 410 は何もないとする、大きさの上限)、要約のエスケープ。
 
-段階 5 でこれから作るもの: index の CI(`pkg index check` とそのワークフローのファイル)、`[renames]` を使うセル単位の
-更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の後)。
+- **index の CI**(store/indexcheck.py、`undine/data/index/undine-index.yml`。`pkg index check DIR (--base REV |
+  --all) [--url URL] [--json] [--summary FILE]` と `pkg index workflow [--undine-ref REF]`。`checkreport.pdk_env`)。
+  index のチェックアウトを git のオブジェクトからだけ読み(作業ツリーは読まない)、HEAD の `config.json` が format 1 で
+  あること。`--base REV` は HEAD が REV とのマージベースから変えたもの(すべて 0、つまり GitHub の最初の push の `before` なら
+  すべてのファイルを新しいものとする)、`--all` はすべての行。PR が変えてよいのはパッケージのファイルだけです。
+  `config.json`、`.github/` の下のもの、名前の `rel_path` にない(または名前でない)`.jsonl` ファイル、消したパッケージの
+  ファイル、シンボリックリンク、サブモジュール、実行可能ファイル、消したバージョンは問題で、ほかのパスはそれを示す警告です。
+  パッケージのファイルでは、ベースの各行がバイトのまま残ること。例外はバージョンの `yanked` の値で、`yank_rewrite` の書く
+  とおり(変わった yanked の値をそれぞれ書き換えたベースが HEAD の先頭と一致すること)。残りは新しい行で、それぞれ
+  `line_text` のとおり(CR なし、空行なし、同じキーを二度書かない: `json.loads` は 2 つのうち後のものを取る)、`\n` で終わる
+  こと。読めないベースのファイルはベースの問題です。yank と yank の取り消し(警告つきで許す)は何も取得しません。
+  新しい行(`check_line`。`pkg publish` からも呼べる)はそれぞれ: yank されていない。ベースに対して `name_problem` に通る。
+  そのパッケージの載っている最新のバージョンの `git` から来る(別のものは問題: index の持ち主が手でマージするまで乗っ取り
+  とみなす。別の subdir は警告)。`git` と各依存の index が、ユーザーやパスワードのない https である(ローカルのパスは
+  ローカルの index でだけ。`http`、`git://`、scp 形式の ssh は問題)。拒否した URL からは何も取得しない。取得できて
+  (`publish.fetch_url`: https だけ、リダイレクトも、16 MiB まで)`checkreport.verify` に通り、行の subdir、リポジトリ
+  (ローカルでなければ)、`pdk.built_with` の報告をリンクしている。報告のタグ(`v<version>` か `<name>-v<version>`)がその
+  commit で渡される(`served`)。そのタグを git の `want` に、commit を確かめるものにする。commit での `pkgsource.tree` が
+  `tree` と `size` になる。そこにマニフェストがあり(strict で、ファイルも確かめる)、`pkgsource.line_for` がそこから同じ
+  名前、バージョン、git、pdk、deps、exports、ライセンス、description を書く(GitDep、`repository` がないこと、マニフェストが
+  ないことは問題。`undine` でない index の略称は公開する人のもので、警告とし、行の書くとおりとみなす)。この index への依存が
+  HEAD の行から解決できる(別の index のものは警告。その依存の別の index への依存は解決に入れない)。木のコードブロックと
+  RTL ファイル(`/undine-index-check/pdk/<variant>` とプロファイルの変数での `trust.listing`)が報告に載っている。(file、cell、
+  where、kind、line、path)と RTL のパスの多重集合で比べ(報告が消したパスで一致するものは警告、`refused` の判断の違いも
+  警告)、拒否されるものは警告(最初の 20 と、残りの数)。読めないものはその行の問題なので、実行はいつも結果を返します。
+  `--all` では yank した行の問題を警告にします。出力: どの行も確認自身の語か印で始まるテキスト(GitHub は `::` で始まる
+  ログの行をコマンドとして実行する)、JSON の format 1([データ](../reference/data.ja.md#index-check-result))、パッケージの
+  文字をインラインのコードにした(`checkreport._code`)200 行と 900 000 文字までの Markdown の要約。終了コードは通れば 0、
+  問題かエラーで 1、使い方の誤りで 2。ワークフローのファイル(`pkg index workflow` が表示し、`UNDINE_REF` は確かめて引用符で
+  囲む)は `pull_request`(`pull_request_target` ではない)で `contents: read`、`fetch-depth: 0` で資格情報を残さない
+  actions/checkout、`--base HEAD^1`(マージの ref の最初の親、つまりベースの先端)、`--url ${{ github.server_url }}/${{
+  github.repository }}.git` で、また `workflow_dispatch` で `--all` で実行します。Undine は pip で
+  `git+https://github.com/kadomoto-lab/undine-eda@$UNDINE_REF#subdirectory=server` からインストールします(`store/trust.py`
+  が読み込むので `pyyaml` を依存として宣言した)。テスト: `test_pkg_index_check.py`。リリースは `pkg check`(実行は代わりのもの)
+  で作り、`pkg pack` の書くとおりの行にし、報告の URL は代わりのダウンロードが渡します: 段階 5 の行「SHA-256、commit、木が行と
+  違う報告を index の CI が拒否する」、通らないかない報告、違う木、サイズ、タグ、読めない行、yank のバイトの規則(取得する
+  リポジトリのない yank、取り消し、ほかの変更もある yank、空白の違う yank、消した行、入れ替えた 2 行、消したファイル、空行、CR、
+  最後の改行なし)、パスと名前の規則、別のリポジトリからの新しいバージョン、ローカルや資格情報を含む URL、コードの一覧、
+  マニフェストとの比較、git の依存とマニフェストのない木、依存の解決、`--all`、index のチェックアウトでないもの、
+  ダウンロードの https の規則、出力のエスケープ、ワークフローのファイル。
+
+段階 5 でこれから作るもの: `[renames]` を使うセル単位の更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の後)。
 
 上の本文との違いと、加えたもの:
 
@@ -1617,6 +1664,16 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   後に作り直します(閉じ、ブランチを消し、もう一度 publish する)。
 - まだ空の既定の index には、持ち主が `config.json` をコミットするまで公開できません(決定事項 26: そこへのコミットは
   ユーザーのもの)。publish はそう示します。
+- index の CI: 加える行は `line_text` のとおりのバイトで、その commit のマニフェストから `pkg pack` の書く行と一致する
+  こと。載っている最新のものと別のリポジトリからの新しいバージョンは、CI では問題です(publish は警告する)。`git` と依存の
+  index は、index がローカル(パス)でないかぎり、ユーザーやパスワードのない https であること。それは index の URL
+  (`--url`、ワークフローが渡す)で決まります。タグは確かめた報告から取り、渡されることを確かめます。コードの一覧は存在しない
+  PDK のルートに対して作り、文字でなく同一性で比べます(報告の文字はパスを消してある)。報告は https だけで(リダイレクトも)、
+  16 MiB まで取得します。`--all` は yank した行の問題を警告にします。yank の取り消しは許します。push は確かめません(マージした
+  行はその PR で確かめてあり、`config.json` など持ち主自身のコミットは PR の規則に通らない)。ワークフローは PR と、頼まれた
+  ときに実行します。ワークフローを書き換える PR は書き換えた自分の写しで実行されるので、`.github/` の下の変更は問題で、
+  持ち主が `.github/` を守ります(CODEOWNERS、ブランチの保護)。undine-eda が公開されるまでは、fork からの PR(シークレットを
+  受け取らない)はそれをインストールできません。
 
 <a id="decisions"></a>
 <a id="open-questions"></a>

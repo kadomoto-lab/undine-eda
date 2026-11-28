@@ -30,7 +30,8 @@ commit 全体と木のハッシュで固定し、確認した後に ciel で取�
   免除)と `[renames]`、`pkg init`(ライブラリから manifest の下書きを作る)、`pkg pack`(タグを付けたリリースの index の行)、
   `pkg check`(検証の報告: PDK の要らない検証と、タグの木の上で実行するシンボルの検証、ネットリスト、免除つきの DRC、LVS、
   スペック。入力が同じなら再利用する)、`pkg publish`(index のブランチに行を置き、報告をリンクするプルリクエストを開く。
-  書き込みはそれぞれ先に尋ねる)と `pkg yank`([ライブラリを公開する](guide/libraries.ja.md#publishing-a-library))。
+  書き込みはそれぞれ先に尋ねる)、`pkg yank`、index 自身の CI である `pkg index check` と index が加えるワークフローの
+  ファイル([ライブラリを公開する](guide/libraries.ja.md#publishing-a-library))。
 - [ ] **段階 6: PDK プロファイル。** 各 PDK family のプロセスの知識を、対応する PDK のバージョンを名前で示すデータのパッケージにする。
   ここまでにできたもの: 各 family のプロファイルはデータになりました。Undine に組み込んだ ciel の family ごとのプロファイルの
   パッケージにある `profile.toml` で(置き換えた Python と欄ごとに照らしてあります)、`./setup.sh`、`pixi run pdk`、Undine による

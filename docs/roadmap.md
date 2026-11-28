@@ -35,7 +35,8 @@ and RTL used only once a person trusts it; see [Libraries and dependencies](guid
   `pkg pack` (the index line of a tagged release) and `pkg check` (the check report: the checks that need no PDK,
   then the symbol check, netlist, DRC with waivers, LVS and the specs run on the tag's tree, reused when the inputs are
   the same), `pkg publish` (the line on a branch of the index and a pull request linking the report, each write asked
-  first) and `pkg yank` ([Publishing a library](guide/libraries.md#publishing-a-library)).
+  first), `pkg yank`, and the index's own CI, `pkg index check` with the workflow file an index adds
+  ([Publishing a library](guide/libraries.md#publishing-a-library)).
 - [ ] **Phase 6: PDK profiles.** Each PDK family's process knowledge as a data package that names the PDK versions it
   supports. Done so far: each family's profile is data, a `profile.toml` in a profile package per ciel family built
   into Undine (checked field by field against the Python it replaced), and `./setup.sh`, `pixi run pdk` and Undine's

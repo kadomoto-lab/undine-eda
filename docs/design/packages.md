@@ -549,7 +549,8 @@ netlist, DRC (the KLayout deck with `[checks]`, plus Magic's `drc(full)` where t
 the exported cells' specs in a scratch project made from the tag's tree, `<project>/.undine/check/<name>-<version>/work/`,
 with a server that owns no job root (`Server(job_root=False)`); runs on the same inputs are reused. `--no-run` keeps
 the first part only, and such a report does not pass. `pkg publish` and `pkg yank` (store/publish.py) put the line on
-a branch of the index and open the pull request, each external write asked first. See [Phase 5
+a branch of the index and open the pull request, each external write asked first. `pkg index check` (store/indexcheck.py)
+is the index's CI, and `pkg index workflow` prints the workflow file that runs it. See [Phase 5
 status](#phase-5-status).
 
 ## Cells across versions
@@ -884,7 +885,7 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   | `pkg remove`, `pkg sync [--offline] [--from-vendor DIR]`, `pkg licenses` | `sync` installs the lock as it is |
   | `pkg vendor PROJECT DIR` | the locked trees and their licences, for a tapeout bundle |
   | `pkg init`, `pkg check`, `pkg pack`, `pkg publish`, `pkg yank NAME@VER` | publishing |
-  | `pkg index list / add NAME URL / update [NAME]` | indexes |
+  | `pkg index list / add NAME URL / update [NAME] / check [DIR] / workflow` | indexes, and the index's CI |
   | `pdk list`, `pdk fetch PROJECT`, `pdk verify PROJECT [--pin]` | PDKs through ciel |
   | `store verify`, `store gc` | the store |
 
@@ -1119,6 +1120,12 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   changed file, a moved tag or a force-push is detected; who may publish is whoever may merge the index's PRs, and
   someone who can push to the index can still publish a line that points to other content. Signed index commits or
   signed package tags come later.
+- **The index CI.** It runs on `pull_request`, never `pull_request_target`, with `contents: read` and no secret, and
+  reads every file from git's objects (a symbolic link in a pull request cannot point it elsewhere); no line it prints
+  starts with text a package supplies, and its summary puts such text in code spans. A pull request that edits the
+  workflow runs its own edited copy, so the check refuses any change under `.github/` and the owner keeps `.github/`
+  to themselves (CODEOWNERS, branch protection, the check a required status). It checks bytes, not who asks: anyone
+  can open a yank pull request for any package, and the reviewer decides (there are no signatures).
 - **Locks.** No server-wide lock during a fetch: fetches run as jobs that write only to the store (objects are written
   to a temporary name and renamed, so two processes fetching the same file is harmless). The project's locks are
   flocks in `<project>/.undine/`, taken by the CLI and by the server, briefly: `project.lock` around every write of
@@ -1658,8 +1665,54 @@ repository and index local, none touching GitHub):
   with both merged branches left, `fetch_url` (https only, 404 and 410 as nothing there, the size limit), and the
   summary's escaping.
 
-Still to build in phase 5: the index CI (`pkg index check` and its workflow file), the cell-level update report with
-`[renames]`, and refreshed layout copies in `dep_update` (after phase 4).
+- **The index CI** (store/indexcheck.py, `undine/data/index/undine-index.yml`; `pkg index check DIR (--base REV |
+  --all) [--url URL] [--json] [--summary FILE]` and `pkg index workflow [--undine-ref REF]`; `checkreport.pdk_env`).
+  It reads a checkout of the index from git's objects only (never the working tree), HEAD's `config.json` format 1.
+  `--base REV` takes what HEAD changes since its merge base with REV (all zeros, GitHub's `before` of a first push:
+  every file new), `--all` every line. A pull request may change package files only: `config.json`, anything under
+  `.github/`, a `.jsonl` file that is not at `rel_path` of its name (or whose name is none), a deleted package file, a
+  symbolic link, submodule or executable, a removed version are problems; another path a warning naming it. In a
+  package file every line of the base stays byte for byte, except a version's `yanked` value as `yank_rewrite` writes
+  it (the base with each yanked value that changed rewritten so must be a prefix of HEAD); the rest is new lines, each
+  exactly `line_text`'s (no CR, no blank line, no key twice: `json.loads` keeps the last of two), ending in `\n`. A
+  base file that does not parse is a problem of the base. A yank or un-yank (allowed, with a warning) fetches nothing.
+  Each new line (`check_line`, which `pkg publish` may call too) must: not be yanked; pass `name_problem` against the
+  base; come from the `git` of the package's newest listed version (another is a problem: a takeover until the
+  index's owner merges it by hand; another subdir a warning); name `git` and each dependency index as https with no
+  user or password (a local path only in a local index; `http`, `git://` and scp-style ssh are problems), and then
+  nothing is fetched from a refused URL; link a report that downloads (`publish.fetch_url`: https only, redirects
+  too, at most 16 MiB) and passes `checkreport.verify`, with the line's subdir, repository (unless local) and
+  `pdk.built_with`; have the report's tag (`v<version>` or `<name>-v<version>`) served at its commit (`served`), the
+  tag then being git's `want` and the commit the check; have `pkgsource.tree` at the commit hash to `tree` with
+  `size`; have a manifest there (strict, with its files checked) from which `pkgsource.line_for` writes the same name,
+  version, git, pdk, deps, exports, licence and description (a GitDep, no `repository`, no manifest are problems; an
+  index nickname other than `undine` is the publisher's: a warning, taken as the line names it); have its
+  dependencies on this index solve from HEAD's lines (another index's: a warning; their own dependencies on other
+  indexes are left out of the solve); have its tree's code blocks and RTL files (`trust.listing` against
+  `/undine-index-check/pdk/<variant>` with the profile's variables) listed in the report, compared by (file, cell,
+  where, kind, line, path) and RTL path as multisets (a path the report scrubbed matches as a warning; another
+  `refused` judgement a warning), the refused ones warnings (the first 20, then a count). Whatever cannot be read is a
+  problem of that line, so the run always gives a result. `--all` turns a yanked line's problems into warnings.
+  Output: text lines that each start with a word or mark of the check's own (GitHub runs a log line starting with
+  `::` as a command), JSON format 1 ([data](../reference/data.md#index-check-result)), and a Markdown summary whose
+  package texts are inline code spans (`checkreport._code`), at most 200 rows and 900 000 characters. Exit code 0
+  passes, 1 a problem or error, 2 usage. The workflow file (printed by `pkg index workflow`, `UNDINE_REF` validated
+  and quoted) runs on `pull_request` (never `pull_request_target`) with `contents: read`, actions/checkout at
+  `fetch-depth: 0` without persisted credentials, `--base HEAD^1` (the merge ref's first parent, the base tip) and
+  `--url ${{ github.server_url }}/${{ github.repository }}.git`, and on `workflow_dispatch` with `--all`; it installs
+  Undine with pip from `git+https://github.com/kadomoto-lab/undine-eda@$UNDINE_REF#subdirectory=server`
+  (`pyyaml` is now a declared dependency, since `store/trust.py` imports it). Tests: `test_pkg_index_check.py`, the
+  releases made by `pkg check` (the runs a stand-in) and lined as `pkg pack` writes them, the report's URL served by a
+  stand-in for the download: the phase 5 row "the index CI refuses a report whose SHA-256, commit or tree differs
+  from the line", a failing or missing report, a tree, size or tag that differs, a line that cannot be read, the yank
+  byte rule (a yank with no repository to fetch, an un-yank, a yank plus another change, a yank spaced otherwise, a
+  removed line, two lines swapped, a deleted file, a blank line, a CR, no final newline), the path and name rules, a
+  new version from another repository, local and credentialed URLs, the code listing, the manifest comparison, a git
+  dependency and a tree without manifest, the dependency solve, `--all`, what is not an index checkout, the download's
+  https rule, the output's escaping and the workflow file.
+
+Still to build in phase 5: the cell-level update report with `[renames]`, and refreshed layout copies in `dep_update`
+(after phase 4).
 
 Differences from the text above, and additions:
 
@@ -1711,6 +1764,17 @@ Differences from the text above, and additions:
   conflict; the second is made again (close it, delete its branch, publish again) once the first is merged.
 - The default index, empty so far, cannot be published to until its owner commits `config.json` (decision 26: a commit
   there is the user's); publish says so.
+- The index CI: an added line must be `line_text`'s byte for byte, and must agree with the manifest at its commit as
+  `pkg pack` writes the line; a new version from another repository than the newest listed one is a problem there
+  (publish warns of it); `git` and a dependency's index must be https without user or password unless the index is
+  local (a path), which the index's URL says (`--url`, from the workflow); the tag comes from the verified report and
+  is checked as served; the code listing is made against a PDK root that does not exist and compared by identity, not
+  text (the report's texts are scrubbed); the report is downloaded over https only (redirects too), at most 16 MiB;
+  `--all` makes a yanked line's problems warnings; un-yanking is allowed. A push is not checked (merged lines were
+  checked in their pull request, and the owner's own commits, `config.json` among them, would fail the pull-request
+  rules): the workflow runs on pull requests and on request. A pull request that edits the workflow runs its edited
+  copy, so a change under `.github/` is a problem and the owner guards `.github/` (CODEOWNERS, branch protection).
+  Until undine-eda is public a fork's pull request (which gets no secret) cannot install it.
 
 ### Phase 6 status
 

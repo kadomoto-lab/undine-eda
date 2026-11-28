@@ -647,6 +647,46 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   why. Resolution then skips the version; a project that locks it keeps it and `pkg status` warns. `--undo` un-yanks
   (`undine/unyank/...`). Anyone can ask for a yank; the index's reviewer decides.
 
+#### The index's CI
+
+An index checks the pull requests it gets itself, with `pkg index check` in GitHub Actions. It repeats what needs no
+PDK (DRC and LVS stay your `pkg check`'s):
+
+- the pull request changes package files only: a change to `config.json` or anything under `.github/`, a `.jsonl`
+  file that is not where its package lives (`an/al/analog_ip.jsonl`), a deleted file or a version removed are
+  refused; another file (a README) is a warning for the reviewer;
+- an existing line changes in nothing but its `yanked` value, byte for byte as `pkg yank` writes it; anything else
+  after the existing lines is new lines, each exactly as `pkg publish` writes it (no CR, no blank line, no key twice);
+- each new line: not yanked; its name not reserved nor too close to another repository's; from the repository of the
+  package's earlier versions (a move to another repository is refused, and the index's owner merges it by hand); URLs
+  a consumer can fetch (https, no user or password); its report downloaded from `check.url` with the line's SHA-256,
+  for its name, version, commit, tree and subdir, and passing; its tag (from the report) served at its commit; the
+  tree read at that commit with the line's hash and size; the manifest there giving the same line `pkg pack` would
+  (licence, exports, `[pdk]`, dependencies, `repository`); its dependencies on this index resolvable from its lines;
+  the code blocks and RTL files of the tree listed in the report, the ones the trust rule refuses shown as warnings.
+
+So a line passes only with a report that passes: `pkg check` with the runs. Run the check on your own clone first:
+
+```sh
+git -C ~/undine-index fetch origin
+pixi run python -m undine pkg index check ~/undine-index --base origin/main --url https://github.com/acme/undine-index.git
+pixi run python -m undine pkg index check ~/undine-index --all     # every line (a yanked one's problems are warnings)
+```
+
+`--base REV` checks what HEAD changes since its merge base with REV, `--all` every line; `--url` is the index's
+public URL (default: the clone's `origin`); `--json` prints the result as data, `--summary FILE` appends a Markdown
+summary. It exits 0 when it passes and 1 otherwise. To give an index this CI, its owner adds the workflow file and
+makes its `check` job a required status check of the default branch:
+
+```sh
+pixi run python -m undine pkg index workflow --undine-ref <undine-eda commit> > .github/workflows/undine-index.yml
+```
+
+It runs on every pull request (never `pull_request_target`, with read-only permissions and no secret) and, on
+request, over every line. A pull request that edits the workflow runs its own edited copy, so the check refuses any
+change under `.github/` and the owner keeps `.github/` to themselves (a `CODEOWNERS` entry and branch protection).
+The job installs Undine from GitHub at `UNDINE_REF`, building its Rust core, which takes a few minutes.
+
 There is no button for publishing in the browser, and no assistant tool: publishing is your own run of the command.
 
 ## undine.lock

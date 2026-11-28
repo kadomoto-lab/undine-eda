@@ -284,6 +284,31 @@ A package's manifest, at the top of its directory: `[package]` (`name`, `version
 each, with an example, is in [The manifest](../guide/libraries.md#the-manifest). Undine reads it as UTF-8 TOML of at
 most 256 KiB, a regular file (a symbolic link is refused), and refuses any table or key it does not know.
 
+### Index check result
+
+What `pkg index check --json` prints (store/indexcheck.py, format 1). `files` has one entry per path the pull request
+changes (`--all`: per package file with a finding), `lines` one per line checked; every `message` a package or report
+supplied has its control characters made spaces.
+
+```json
+{"format": 1, "kind": "undine-index-check",
+ "index": {"url": "https://github.com/acme/undine-index.git", "head": "<commit>", "base": "<merge base> | null",
+           "mode": "changes | all"},
+ "files": [{"path": "an/al/analog_ip.jsonl", "status": "added | modified | deleted | type | unchanged",
+            "warnings": [{"check": "path", "message": "..."}], "problems": []}],
+ "lines": [{"path": "an/al/analog_ip.jsonl", "line": 3, "name": "analog_ip", "vers": "1.2.0",
+            "change": "added | yanked | unyanked | listed", "git": "https://...", "commit": "<commit>",
+            "yanked": false, "tag": "v1.2.0 | null", "tree": {"line": "sha256:...", "got": "sha256:... | null"},
+            "size": {"line": 1843200, "got": 1843200},
+            "report": {"url": "https://...", "sha256": "<the line's>", "got": "<the bytes' | null>", "passed": true},
+            "code": {"blocks": 4, "rtl": 1, "refused": 1, "refused_items": [{"cell": "tb", "kind": "control", "...": ""}]},
+            "warnings": [], "problems": [], "passed": true}],
+ "warnings": [], "problems": [], "passed": true}
+```
+
+A yanked or un-yanked line has no `report` or `code` (nothing is fetched for it). `passed` at the top is true when no
+problem appears anywhere.
+
 ## The store
 
 Dependency files are kept once per user, in a content-addressed store, and installed into each project by hard link.

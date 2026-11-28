@@ -641,6 +641,47 @@ pixi run python -m undine pkg publish demo/analog_ip            # 書き込み�
   そのバージョンを飛ばし、それを固定しているプロジェクトはそのまま使え、`pkg status` が警告します。`--undo` は yank を
   取り消します(`undine/unyank/...`)。yank は誰でも頼めます。決めるのはインデックスのレビューをする人です。
 
+<a id="the-indexs-ci"></a>
+#### インデックスの CI
+
+インデックスは、受け取るプルリクエストを GitHub Actions の `pkg index check` で自分で確かめます。PDK の要らないことを
+繰り返します(DRC と LVS はあなたの `pkg check` のものです):
+
+- プルリクエストが変えるのはパッケージのファイルだけ。`config.json` や `.github/` の下の変更、パッケージの置き場所でない
+  `.jsonl` ファイル(`an/al/analog_ip.jsonl` のはず)、消したファイルや消したバージョンは拒否します。ほかのファイル
+  (README)はレビューする人への警告です。
+- 既存の行が変わるのは `yanked` の値だけで、`pkg yank` の書くとおりのバイトであること。既存の行のあとは新しい行で、
+  それぞれ `pkg publish` の書くとおり(CR なし、空行なし、同じキーを二度書かない)であること。
+- 新しい行はそれぞれ: yank されていない。名前が予約されておらず、別のリポジトリの名前に近すぎない。そのパッケージの前の
+  バージョンと同じリポジトリから(別のリポジトリへの移動は拒否し、インデックスの持ち主が手でマージする)。利用者が取得できる
+  URL(https、ユーザーやパスワードなし)。`check.url` から取った報告が行の SHA-256 で、その名前、バージョン、commit、木、
+  subdir のもので、通っていること。(報告の)タグがその commit を渡すこと。その commit で読んだ木が行のハッシュとサイズで
+  あること。そこのマニフェストが `pkg pack` の書くのと同じ行になること(ライセンス、exports、`[pdk]`、依存、
+  `repository`)。このインデックスへの依存がその行から解決できること。木のコードブロックと RTL ファイルが報告に載っている
+  こと(信頼の規則が拒否するものは警告として示す)。
+
+ですから行が通るのは、通った報告、つまり実行込みの `pkg check` があるときだけです。まず自分のクローンで確かめてください:
+
+```sh
+git -C ~/undine-index fetch origin
+pixi run python -m undine pkg index check ~/undine-index --base origin/main --url https://github.com/acme/undine-index.git
+pixi run python -m undine pkg index check ~/undine-index --all     # すべての行(yank した行の問題は警告)
+```
+
+`--base REV` は HEAD が REV とのマージベースから変えたものを、`--all` はすべての行を確かめます。`--url` はインデックスの
+公開の URL(省略時はクローンの `origin`)。`--json` は結果をデータで表示し、`--summary FILE` は Markdown の要約を追記します。
+通れば終了コード 0、そうでなければ 1 です。インデックスにこの CI を付けるには、持ち主がワークフローのファイルを加え、
+その `check` ジョブを既定のブランチの必須のステータスチェックにします:
+
+```sh
+pixi run python -m undine pkg index workflow --undine-ref <undine-eda の commit> > .github/workflows/undine-index.yml
+```
+
+これはプルリクエストごとに(`pull_request_target` ではなく、読み取りだけの権限で、シークレットなしで)、また頼めば
+すべての行について実行します。ワークフローを書き換えるプルリクエストは、書き換えた自分の写しで実行されます。そのため
+確認は `.github/` の下の変更をすべて拒否し、持ち主は `.github/` を自分だけのものにしておきます(`CODEOWNERS` の記載と
+ブランチの保護)。ジョブは Undine を GitHub から `UNDINE_REF` でインストールし、Rust のコアをビルドするので数分かかります。
+
 ブラウザに公開のボタンはなく、アシスタントのツールもありません。公開は、あなた自身がコマンドを実行することです。
 
 ## undine.lock

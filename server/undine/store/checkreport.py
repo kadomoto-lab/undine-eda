@@ -118,10 +118,17 @@ def _model_env(pdk) -> tuple[list[Path], dict]:
     Server.model_env gives them), for the code listing; nothing without an installed PDK."""
     if pdk is None:
         return [], {}
-    env = {"PDK_ROOT": str(pdk.root.parent), "PDK": pdk.name}
-    for name, rel in getattr(pdk.profile, "model_vars", ()) or ():
-        env[name] = str(pdk.root / rel)
-    return [Path(pdk.root)], env
+    return pdk_env(Path(pdk.root), pdk.name, pdk.profile)
+
+
+def pdk_env(root: Path, name: str, profile) -> tuple[list[Path], dict]:
+    """The roots and variables of a PDK at `root` named `name` with `profile` (pdkprofile.Profile) for
+    trust.listing: PDK_ROOT, PDK and the profile's model_vars. The index CI passes a root that does not exist: the
+    trust rule only resolves paths, it reads none."""
+    env = {"PDK_ROOT": str(root.parent), "PDK": name}
+    for var, rel in getattr(profile, "model_vars", ()) or ():
+        env[var] = str(root / rel)
+    return [root], env
 
 
 def _cells(files: dict) -> dict[str, list[str]]:

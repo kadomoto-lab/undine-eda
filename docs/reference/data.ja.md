@@ -282,6 +282,32 @@ Undine が入れたものではなく、`lib sync` が削除するか入れ直�
 にあります。Undine はこれを 256 KiB 以下の UTF-8 の TOML の通常のファイルとして読み(シンボリックリンクは拒否)、知らないテーブルや
 キーを拒否します。
 
+<a id="index-check-result"></a>
+### インデックスの確認の結果
+
+`pkg index check --json` の表示するもの(store/indexcheck.py、format 1)。`files` はプルリクエストの変えるパスごとに
+一つ(`--all` では指摘のあるパッケージのファイルごと)、`lines` は確かめた行ごとに一つです。パッケージや報告から来た
+`message` は制御文字を空白にします。
+
+```json
+{"format": 1, "kind": "undine-index-check",
+ "index": {"url": "https://github.com/acme/undine-index.git", "head": "<commit>", "base": "<merge base> | null",
+           "mode": "changes | all"},
+ "files": [{"path": "an/al/analog_ip.jsonl", "status": "added | modified | deleted | type | unchanged",
+            "warnings": [{"check": "path", "message": "..."}], "problems": []}],
+ "lines": [{"path": "an/al/analog_ip.jsonl", "line": 3, "name": "analog_ip", "vers": "1.2.0",
+            "change": "added | yanked | unyanked | listed", "git": "https://...", "commit": "<commit>",
+            "yanked": false, "tag": "v1.2.0 | null", "tree": {"line": "sha256:...", "got": "sha256:... | null"},
+            "size": {"line": 1843200, "got": 1843200},
+            "report": {"url": "https://...", "sha256": "<the line's>", "got": "<the bytes' | null>", "passed": true},
+            "code": {"blocks": 4, "rtl": 1, "refused": 1, "refused_items": [{"cell": "tb", "kind": "control", "...": ""}]},
+            "warnings": [], "problems": [], "passed": true}],
+ "warnings": [], "problems": [], "passed": true}
+```
+
+yank した、または取り消した行には `report` も `code` もありません(何も取得しない)。最上位の `passed` は、どこにも問題が
+ないとき true です。
+
 <a id="the-store"></a>
 ## ストア
 

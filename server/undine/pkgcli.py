@@ -15,6 +15,9 @@
     pkg vendor PROJECT DIR      DIR/vendor/: the locked trees and their licences, for a tapeout bundle
     pkg index list | update     the indexes known here, and fetching them again
     pkg index add NAME URL      a nickname for an index, in ~/.undine/config.toml (--project: project.json)
+    pkg index check [DIR]       the index's CI over a checkout of an index (store/indexcheck.py): the lines a pull
+                                request adds or yanks (--base REV), or every line (--all)
+    pkg index workflow          the GitHub Actions workflow an index repository adds to run it
 
 Publishing (phase 5; LIBRARY is a project library's directory, or PROJECT/LIBRARY):
 
@@ -38,6 +41,7 @@ update` and a resolution that finds no version it needs fetch it again."""
 from __future__ import annotations
 
 import argparse
+import re
 
 
 def add_parser(sub) -> None:
@@ -153,6 +157,23 @@ def add_parser(sub) -> None:
             x.add_argument("url", help="the index's git URL")
         x.add_argument("--project", help="a project, for the indexes its project.json names" if name != "add"
                        else "write it into this project's project.json (a clone finds it) instead of config.toml")
+    ic = ixp.add_parser("check", help="the index CI: check the lines a pull request adds or yanks (or every line) "
+                        "in a checkout of an index")
+    ic.add_argument("dir", nargs="?", default=".", help="the top of the index checkout (default: .)")
+    g = ic.add_mutually_exclusive_group()
+    g.add_argument("--base", metavar="REV", help="the branch or commit the pull request goes into: check what HEAD "
+                   "adds or changes since their merge base (all zeros: every file is new)")
+    g.add_argument("--all", dest="every", action="store_true", help="check every line of every package file at HEAD "
+                   "(a yanked version's problems are warnings)")
+    ic.add_argument("--url", help="the index's public git URL (default: the checkout's remote origin): a dependency "
+                    "without index is on it, and a line may name a local path only when it is local")
+    ic.add_argument("--json", action="store_true", help="print the result as JSON instead of text")
+    ic.add_argument("--summary", metavar="FILE", help="append a Markdown summary to FILE (in GitHub Actions: "
+                    "$GITHUB_STEP_SUMMARY)")
+    wf = ixp.add_parser("workflow", help="print the GitHub Actions workflow an index repository adds as "
+                        ".github/workflows/undine-index.yml")
+    wf.add_argument("--undine-ref", metavar="REF", help="the undine-eda commit or tag the CI installs (default: main; "
+                    "pin a commit)")
 
 
 def _positive_int(v: str) -> int:
@@ -177,7 +198,7 @@ def _positive_float(v: str) -> float:
 
 def run(args: argparse.Namespace, store) -> int:
     from undine.pdks.pin import PinError
-    from undine.store import cas, deps, gitsrc, pkgsource, publish
+    from undine.store import cas, deps, gitsrc, indexcheck, pkgsource, publish
     from undine.store import index as ix
     from undine.store import manifest as mf
 
@@ -228,7 +249,7 @@ def run(args: argparse.Namespace, store) -> int:
             print(f"~ {w}")
         return 0
     except (deps.DepError, ix.IndexReadError, PinError, OSError, pkgsource.PackageSourceError, mf.ManifestError,
-            gitsrc.GitSourceError, cas.StoreError, publish.PublishError) as e:
+            gitsrc.GitSourceError, cas.StoreError, publish.PublishError, indexcheck.IndexCheckError) as e:
         print(f"error: {e}")
         return 1
 
@@ -279,6 +300,10 @@ def _info(idx, package: str, meta: dict) -> int:
 
 def _index(args, store) -> int:
     from undine.store import index as ix
+    if args.index_cmd == "check":                       # a checkout of an index: no project, no config.toml
+        return _index_check(args)
+    if args.index_cmd == "workflow":
+        return _index_workflow(args)
     meta = store.get(args.project).meta if args.project else {}
     known = ix.known(meta)
     if args.index_cmd == "list":
@@ -299,6 +324,56 @@ def _index(args, store) -> int:
             print(f"error: {e}")
             bad = 1
     return bad
+
+
+WORKFLOW = "data/index/undine-index.yml"
+_REF = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64}|[A-Za-z0-9][A-Za-z0-9._/-]{0,199})$")
+
+
+def _index_check(args) -> int:
+    import json
+    from pathlib import Path
+
+    from undine.store import indexcheck
+    r = indexcheck.run(Path(args.dir), base=args.base, every=args.every, url=args.url)
+    if args.summary:
+        with open(args.summary, "a", encoding="utf-8") as f:
+            f.write(indexcheck.summary_markdown(r))
+    if args.json:
+        print(json.dumps(r.as_json(), indent=2, ensure_ascii=False))
+    else:
+        for x in indexcheck.text_lines(r, args.dir):
+            print(x)
+    return 0 if r.passed else 1
+
+
+def workflow_text(ref: str | None = None) -> str:
+    """The workflow file an index repository adds (undine/data/index/undine-index.yml), with UNDINE_REF `ref`
+    (a full commit, or a tag or branch name: letters, digits and . _ / -, no ..)."""
+    from pathlib import Path
+
+    import undine
+    text = (Path(undine.__file__).parent / WORKFLOW).read_text(encoding="utf-8")
+    if ref is None:
+        return text
+    if not _REF.match(ref) or ".." in ref or ref.endswith((".", "/", ".lock")):
+        raise ValueError(f"--undine-ref {ref!r}: give a full commit, or a tag or branch name (letters, digits and "
+                         ". _ / -)")
+    out = text.replace('  UNDINE_REF: "main"', f'  UNDINE_REF: "{ref}"', 1)
+    if out == text and ref != "main":
+        raise ValueError(f"{WORKFLOW}: no UNDINE_REF line to set")
+    return out
+
+
+def _index_workflow(args) -> int:
+    import sys
+    try:
+        text = workflow_text(args.undine_ref)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    sys.stdout.write(text)
+    return 0
 
 
 # ------------------------------------------------------------------ changing a project

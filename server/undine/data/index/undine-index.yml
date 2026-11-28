@@ -1,0 +1,51 @@
+# The CI of an Undine package index (Undine's guide, libraries.md: "The index's CI"). Copy it to
+# .github/workflows/undine-index.yml of the index repository:
+#
+#     python -m undine pkg index workflow --undine-ref <undine-eda commit> > .github/workflows/undine-index.yml
+#
+# On a pull request it runs `undine pkg index check` over the lines the pull request adds or yanks: each new line's
+# repository at its commit and tag, its tree hash and size, the manifest at that commit, the name and path rules, its
+# dependencies on this index, the code blocks and RTL listed, and the linked check report (its SHA-256, the commit and
+# tree it names, and that it passes). A yank may change only the `yanked` value of a line. DRC and LVS are the
+# publisher's (no PDK here). It needs no secret and reads the repository only.
+#
+# Make the `check` job a required status check of the default branch. A pull request that changes this file runs its
+# own copy, so the check refuses any change under .github/ and the index's owner reviews those (CODEOWNERS).
+# A push is not checked: merged lines were checked in their pull request; run the workflow by hand to check every line.
+name: undine-index
+
+"on":
+  pull_request:            # never pull_request_target: the job reads what a pull request brings
+  workflow_dispatch:       # every line, on request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: undine-index-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UNDINE_REF: "main"       # the undine-eda commit or tag that checks: pin it, raise it to take a newer Undine
+  INDEX_URL: ${{ github.server_url }}/${{ github.repository }}.git
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install Undine (builds its Rust core with maturin)
+        run: pip install "undine-eda @ git+https://github.com/kadomoto-lab/undine-eda@${UNDINE_REF}#subdirectory=server"
+      - name: the lines this pull request adds or yanks
+        if: github.event_name == 'pull_request'
+        run: undine pkg index check . --base HEAD^1 --url "$INDEX_URL" --summary "$GITHUB_STEP_SUMMARY"
+      - name: every line
+        if: github.event_name == 'workflow_dispatch'
+        run: undine pkg index check . --all --url "$INDEX_URL" --summary "$GITHUB_STEP_SUMMARY"

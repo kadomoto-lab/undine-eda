@@ -3,7 +3,7 @@ label LVS takes as a pin (checks/verify._top_labels' rule) and the shapes it sit
 
     pin_layers(profile)            the profile's pin label layers with their metal and its .pin layer
     cell_pins(layout, cell, ...)   {name: [LayoutPin]} of a cell's own pin labels
-    outline(layout, cell, ...)     the cell's bounding box for placement: its prBoundary, else its drawn shapes
+    outline(layout, cell, ...)     the cell's bounding box for placement: its own prBoundary, else its drawn shapes
 """
 from __future__ import annotations
 
@@ -88,12 +88,13 @@ def cell_pins(layout: kdb.Layout, cell: kdb.Cell, layers: list[PinLayer]) -> dic
 
 def outline(layout: kdb.Layout, cell: kdb.Cell, boundary: tuple[int, int] | None) -> tuple[float, ...] | None:
     """The cell's bounding box in um, as placing and abutting it sees it: the bounding box of its prBoundary layer
-    (`boundary`, of the cell or below) when it draws one, else of every drawn shape of the hierarchy (polygons, boxes
-    and paths; texts left out, so moving a comment label changes nothing). None for a cell that draws nothing."""
+    (`boundary`) when the cell itself draws one (a subcell's prBoundary is no outline of the cell placing it), else of
+    every drawn shape of the hierarchy, subcells' prBoundaries included (polygons, boxes and paths; texts left out, so
+    moving a comment label changes nothing). None for a cell that draws nothing."""
     if boundary is not None:
         bi = layout.find_layer(*boundary)
         if bi is not None:
-            r = kdb.Region(cell.begin_shapes_rec(bi))
+            r = kdb.Region(cell.shapes(bi))
             if not r.is_empty():
                 return _um_box(r.bbox(), layout.dbu)
     box = kdb.Box()

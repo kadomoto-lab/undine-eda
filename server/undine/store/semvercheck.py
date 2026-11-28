@@ -106,8 +106,8 @@ def _same_repository(a: str | None, b: str | None) -> bool:
 
 def _tag_previous(r, src, below: Version, tags, want: Version | None = None, yanked=()) -> Previous | None:
     """The newest release tag below `below` (or exactly `want`) that is not a pre-release (unless wanted), nor of a
-    version the index lists as yanked (`yanked`, unless wanted), and whose tree holds a manifest of this package;
-    tags without one, and yanked ones, are skipped with a warning."""
+    version the index lists as yanked (`yanked`, unless wanted), and whose tree holds a manifest of this package at
+    the tag's version; tags without one, of another version, and yanked ones, are skipped with a warning."""
     from undine.store import pkgsource
     name = src.manifest.name
     for v, tag, commit in tags:
@@ -124,6 +124,9 @@ def _tag_previous(r, src, below: Version, tags, want: Version | None = None, yan
             continue
         if m is None or m.name != name:
             r.warn("semver", f"tag {tag} holds no manifest of {name} at {src.subdir or 'the repository top'}: skipped")
+            continue
+        if m.version != v:
+            r.warn("semver", f"tag {tag} holds {name} {m.version}, not {v}: skipped")
             continue
         return Previous(v, "tag", commit, t.hash, t.files, m, tag=tag)
     return None
@@ -162,6 +165,16 @@ def _index_previous(r, src, line, offline: bool, source: str) -> Previous | str:
     return Previous(line.vers, source, line.commit, line.tree, files, m, index=public_url(line.index or ""))
 
 
+def _msg(e, url: str) -> str:
+    """An index error's text for the published report: the index's URL in it (a local path, a credentialed URL)
+    replaced by its public_url."""
+    from undine.store.checkreport import public_url
+    text, pub = str(e), public_url(url)
+    for u in dict.fromkeys((url, url.removeprefix("file://"))) if url else ():
+        text = text.replace(u, pub)
+    return text
+
+
 def _own_lines(r, src, idx) -> list | None:
     """The index's lines of this package from its own repository, newest first (lines from another repository warned
     of and left out); None when the index cannot be read."""
@@ -171,8 +184,8 @@ def _own_lines(r, src, idx) -> list | None:
     try:
         lines = idx.versions(m.name)
     except ix.IndexReadError as e:
-        r.warn("semver", f"the index {public_url(idx.url)} cannot be read ({e}): the previous version is taken from "
-                         "the repository's tags")
+        r.warn("semver", f"the index {public_url(idx.url)} cannot be read ({_msg(e, idx.url)}): the previous version is "
+                         "taken from the repository's tags")
         return None
     own = []
     for line in lines:
@@ -203,7 +216,7 @@ def _index(r, url: str, indexes: dict, unread: set, offline: bool):
     try:
         i = ix.Index(url)
     except ix.IndexReadError as e:
-        r.warn("semver", f"{e}{fallback}")
+        r.warn("semver", f"{_msg(e, url)}{fallback}")
         return None
     local = url.startswith(("/", "~", ".", "file:"))     # an scp-style git@host:path is remote
     if offline:
@@ -219,9 +232,9 @@ def _index(r, url: str, indexes: dict, unread: set, offline: bool):
         i.update()
     except ix.IndexReadError as e:
         if not i.fetched():
-            r.warn("semver", f"the index {pub} cannot be read ({e}){fallback}")
+            r.warn("semver", f"the index {pub} cannot be read ({_msg(e, url)}){fallback}")
             return None
-        r.warn("semver", f"the index {pub} could not be updated ({e}): its local copy is read")
+        r.warn("semver", f"the index {pub} could not be updated ({_msg(e, url)}): its local copy is read")
     return i
 
 

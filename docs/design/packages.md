@@ -504,7 +504,8 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
   exists here (a package with no dependency reaches no index on the network; `pkg index update` fetches one). An index
   line of the name from another repository is never fetched (a warning: the index's name rule decides). When the index
   lists no such lower version, or has no copy (`--offline`, a warning), the newest lower release tag (`v<version>` or
-  `<name>-v<version>`, whichever holds this package's manifest) is taken, never the tag of a version the index lists as
+  `<name>-v<version>`, whichever holds this package's manifest at that version; a tag holding another version is skipped
+  with a warning) is taken, never the tag of a version the index lists as
   yanked (a warning). The store stays locked shared from reading the previous tree through the comparison, so `store
   gc` cannot remove its objects meanwhile. `--previous VERSION` names it (the index's
   line, yanked too, else the tag; neither is refused before anything runs), `--previous none` makes a first release.
@@ -512,8 +513,8 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
   variant, as the report's cells say: a variant regenerated under another name is no cell removed and added; `[renames]`
   of the versions after the previous up to this one pairing an old cell with its new name), each change with its impact: an exported cell removed or no longer
   exported, a symbol pin removed, renamed (another name at its place), moved or added, a symbol template parameter
-  removed, the symbol, the schematic or the layout removed, the layout's outline (the prBoundary's bounding box, else the drawn
-  shapes', texts left out), a layout pin removed, moved (its shapes) or on other metals, a PDK variant dropped:
+  removed, the symbol, the schematic or the layout removed, the layout's outline (the bounding box of the prBoundary the cell itself
+  draws, else of the drawn shapes, a subcell's prBoundary among them, texts left out), a layout pin removed, moved (its shapes) or on other metals, a PDK variant dropped:
   breaking; a cell renamed through `[renames]`, a new exported cell, a cell exported now, a new symbol, layout or layout
   pin: an addition; a pin's direction, other symbol or layout edits (the hierarchy's content, so an internal cell
   redrawn shows on the exported cells placing it), the schematic, intent or netlist file changed or added, the intent
@@ -1618,7 +1619,8 @@ repository and index local, none touching GitHub):
   results changed (a margin alone too), a previous report of another version or commit or a missing one warned of
   with no path, a linked previous report not read; and, with KLayout, a generated variant regenerated under another
   name without `[exports]` no cell removed, a placed cell the package lacks and no pin label layers warned of, a moved layout pin needs a major version, the
-  outline (the prBoundary's when drawn), a new layout pin, an internal cell redrawn, a layout that cannot be read (no
+  outline (the prBoundary's when the cell draws one, not a subcell's), a tag of another version skipped, no local index
+  path in the report, a new layout pin, an internal cell redrawn, a layout that cannot be read (no
   temporary path in the report), and `layoutpins.cell_pins`
   naming the labels LVS takes).
 - **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** and
@@ -1775,7 +1777,8 @@ Differences from the text above, and additions:
   the minor part for 0.y and the patch part for 0.0.z, an addition a patch. A PDK variant dropped is breaking.
 - A layout pin is a label LVS takes (on a pin label layer, in the cell itself, on its metal), its position the
   `.pin`-layer shapes under the label, else the drawn metal shapes under it (not the merged net); a label moved within
-  its pin's shapes is a fix. The outline is the prBoundary's when drawn, else the drawn shapes' without texts. A cell
+  its pin's shapes is a fix. The outline is the prBoundary's when the cell itself draws one, else the drawn shapes' (a subcell's prBoundary among
+  them) without texts. A cell
   placed by name that the package does not hold (a dependency's, a PDK's) is left out of the outline, with one warning.
 - The previous version's spec results come from a local or given report; the index line's linked report is read once
   `pkg publish` fetches reports. A previous version found by tag has none unless its report is here.

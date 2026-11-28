@@ -223,6 +223,43 @@ def test_semver_previous_falls_back_to_the_release_tags_before_the_package_is_in
     assert (sv["previous"]["version"], sv["previous"]["tag"]) == ("0.8.0", "v0.8.0")
 
 
+def test_a_tag_holding_another_version_of_the_package_is_no_baseline(tmp_path, capsys):
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "0.9.0")
+    c100 = _version(prj, d, "1.0.0")
+    _git(prj.path, "tag", "v1.5.0", c100)                             # a stray tag on the 1.0.0 commit
+    _version(prj, d, "1.6.0")
+    rep = _check(store, prj, d, "1.6.0")
+    sv = rep["semver"]
+    assert (sv["previous"]["version"], sv["previous"]["source"], sv["previous"]["tag"]) == ("1.0.0", "tag", "v1.0.0")
+    assert (sv["actual"], sv["next"]) == ("minor", "1.0.1")
+    assert "tag v1.5.0 holds analog_ip 1.0.0, not 1.5.0: skipped" in \
+        [w["message"] for w in rep["warnings"] if w["check"] == "semver"]
+    (prj.path / ".undine" / "check" / "analog_ip-1.6.0" / checkreport.FILE).unlink()
+    capsys.readouterr()
+    assert _cli(store, "check", str(d), "--no-run", "--offline", "--previous", "1.5.0") == 1
+    assert "error: --previous 1.5.0: neither the index" in capsys.readouterr().out
+
+
+def test_an_index_that_cannot_be_read_is_named_by_no_local_path_in_the_report(tmp_path):
+    store, prj, d = _lib(tmp_path)
+    c100 = _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1")
+    plain = tmp_path / "srv-plain-index"                              # no git repository: its fetch fails
+    plain.mkdir()
+    twice = World(tmp_path, "srv-twice-index")                        # a package file that does not parse
+    twice.append(_line(prj, "1.0.0", c100))
+    twice.append(_line(prj, "1.0.0", c100))
+    for index in (plain, twice.index):
+        _cli(store, "check", str(d), "--no-run", "--index", str(index))
+        rep = _report_of(prj, version="1.0.1")
+        assert rep["semver"]["previous"]["source"] == "tag" and rep["semver"]["passed"] is True
+        got = [w["message"] for w in rep["warnings"] if w["check"] == "semver"]
+        assert any(m.startswith("the index <local index> cannot be read (") for m in got), got
+        data = (prj.path / ".undine" / "check" / "analog_ip-1.0.1" / checkreport.FILE).read_bytes()
+        assert b"srv-" not in data and str(tmp_path).encode() not in data, got
+
+
 def test_a_version_the_index_lists_only_as_yanked_is_not_the_baseline_through_its_tag(tmp_path):
     w = World(tmp_path)
     w.default()
@@ -849,6 +886,25 @@ def test_the_outline_is_the_prboundary_when_the_cell_draws_one(tmp_path):
     sv = _check(store, prj, d, "1.0.2", "--previous", "1.0.0")["semver"]
     assert _kinds(sv) == [("inv", "layout_bbox", "major")]
     assert sv["changes"][0]["detail"] == "the layout's outline is (0, 0; 2, 1.5) (was (0, 0; 1.5, 1.5))"
+
+
+def test_a_subcells_prboundary_is_no_outline_of_the_cell_placing_it(tmp_path):
+    kdb = pytest.importorskip("klayout.db")
+    from undine.layouts import layoutpins
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    top, sub = ly.create_cell("top"), ly.create_cell("sub")
+    for ld, box in BASE:
+        top.shapes(ly.layer(*ld)).insert(kdb.DBox(*box))
+    sub.shapes(ly.layer(*PRB)).insert(kdb.DBox(0, 0, 0.5, 0.5))
+    sub.shapes(ly.layer(*MET1)).insert(kdb.DBox(0.1, 0.1, 0.4, 0.4))
+    top.insert(kdb.DCellInstArray(sub.cell_index(), kdb.DTrans()))
+    assert layoutpins.outline(ly, sub, PRB) == (0.0, 0.0, 0.5, 0.5)
+    assert layoutpins.outline(ly, top, PRB) == (0.0, 0.0, 1.0, 1.0)  # the drawn shapes', the subcell's boundary too
+    top.shapes(ly.layer(*MET1)).insert(kdb.DBox(2, 2, 3, 3))
+    assert layoutpins.outline(ly, top, PRB) == (0.0, 0.0, 3.0, 3.0)  # growth past it is seen
+    top.shapes(ly.layer(*PRB)).insert(kdb.DBox(0, 0, 1.5, 1.5))
+    assert layoutpins.outline(ly, top, PRB) == (0.0, 0.0, 1.5, 1.5)  # its own boundary rules
 
 
 def test_a_layout_that_cannot_be_read_is_a_problem_naming_no_temporary_path(tmp_path):

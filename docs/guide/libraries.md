@@ -636,8 +636,11 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   variable and no assistant, can say yes. `--dry-run` does every check and prints the commands and the pull request
   body, running none. Answering no stops there, saying what ran before; run publish again: what is done (an asset
   that serves these bytes, a branch with this line, your open pull request) is not done twice. A branch of that name
-  with another line (an earlier report, say) is refused: merge or close its pull request and delete the branch
-  first. A new index must have its first commit, `config.json` with `{"name": ..., "format": 1}`, before anything
+  with another line, or with changes to other files, is refused: merge or close its pull request and delete the
+  branch first; one whose pull request was merged already is replaced (asked, as every push). A release asset
+  `undine-check.json` with other bytes (an earlier report, say) is never replaced, since an index line may link it:
+  publish with the report it serves (`--check FILE`), or delete the asset when nothing links it. The checks that need
+  no report come before `pkg check` runs, so such a refusal costs no DRC or LVS run. A new index must have its first commit, `config.json` with `{"name": ..., "format": 1}`, before anything
   can be published to it.
 - **`pkg yank NAME@VERSION [--reason TEXT]`** marks a listed version yanked, the same way: a branch
   `undine/yank/<name>-<version>` whose package file differs only in that line's `yanked`, and a pull request saying

@@ -3,11 +3,13 @@
 Nothing is pushed to the package's own repository.
 
     prepare_publish(src, ...)    every read and check, in order, before anything is written: the tag the repository
-                                 serves, the tree fetched from it, the index (fetched again), the version not listed
-                                 and the name rule, a passing check report for this tree (pkg check run again when the
-                                 default report is missing or for another commit or tree), where the report is served,
-                                 the branch commit (made in a temporary repository), where it is pushed, what is there
-                                 already (the branch, an open pull request); returns a Plan of the writes
+                                 serves, the tree fetched from it, the index (fetched again, its commit pinned: every
+                                 later read is of that commit), the version not listed and the name rule, where the
+                                 report is served (the release, not a draft), where the branch is pushed and what is
+                                 there already; only then a passing check report for this tree (pkg check run again
+                                 when the default report is missing or for another commit or tree), the asset's bytes,
+                                 the branch commit (made in a temporary repository), an open pull request; returns a
+                                 Plan of the writes
     prepare_yank(name, vers, ...)  the same for the yanked line (index.yank_rewrite)
     carry_out(plan, confirm, ...)  the writes in order, each asked first (confirm); dry_run runs none
 
@@ -15,8 +17,10 @@ The writes, each a Write with the exact command shown: the check report as an as
 (`gh release create` when the tag has no release yet, else `gh release upload`), a fork of the index
 (`gh repo fork`) when the person may not push to it, `git push` of the branch, `gh pr create`. A read that refuses
 comes before the first write, so a refusal changes nothing anywhere; a write declined stops there, saying what ran
-before it. Re-running is safe: a report the URL serves already is not uploaded again, a branch whose package file is
-the same is not pushed again, and an open pull request of the same owner for the branch is reported, not duplicated.
+before it. Re-running is safe: a report the URL serves already is not uploaded again (an asset with other bytes is
+never replaced: some index's line may link it), a branch that changes only the package file, to the same bytes, is
+not pushed again, a branch already merged (every commit of it in the index) is replaced with a lease, and an open
+pull request of the same owner for the branch is reported, not duplicated.
 """
 from __future__ import annotations
 
@@ -291,43 +295,78 @@ def remote_branch(url: str, branch: str) -> str | None:
     return None
 
 
-def index_branch(work: Path, idx: ix.Index, rel: str, data: bytes, branch: str, message: str) -> tuple[str, str]:
-    """(base commit, branch commit): the index copy's commit with `rel` set to `data`, committed in `work` as the
-    person (user.useConfigOnly: git makes no identity up), by plumbing only: no checkout, no hook, no attribute or
-    autocrlf, so the file is these bytes exactly."""
+BASE = "refs/undine/base"               # in the temporary repository: the index commit publish read
+THERE = "refs/undine/there"             # the branch as the push target has it
+
+
+def pin_base(work: Path, idx: ix.Index, commit: str) -> None:
+    """refs/undine/base in `work` set to the index commit `commit` (the one update() returned), fetched from the index
+    copy by its id: every later read (the package file, the branch's parent) is of that commit, whatever another
+    process (a server resolving, `pkg index update`, pkg check) fetches into the copy meanwhile."""
     with ix._lock(idx.repo, shared=True):
-        _git(work, "fetch", "-q", "--no-tags", "--end-of-options", str(idx.repo), f"+{ix.REF}:refs/undine/base")
-    base = _git(work, "rev-parse", "--verify", "refs/undine/base^{commit}")
-    _git(work, "read-tree", "refs/undine/base")
-    oid = _git(work, "hash-object", "-w", "--no-filters", "--stdin", input=data)
-    _git(work, "update-index", "--add", "--cacheinfo", f"100644,{oid},{rel}")
-    tree = _git(work, "write-tree")
-    commit = _git(work, "-c", "user.useConfigOnly=true", "commit-tree", tree, "-p", base, "-m", message)
-    _git(work, "update-ref", f"refs/heads/{branch}", commit)
-    return base, commit
+        try:
+            _git(work, "fetch", "-q", "--no-tags", "--end-of-options", str(idx.repo), f"+{commit}:{BASE}")
+        except gitsrc.GitSourceError as e:
+            raise PublishError(f"index {idx.url}: its commit {commit[:12]} cannot be read from the local copy ({e}): "
+                               "run again") from None
+    if _git(work, "rev-parse", "--verify", f"{BASE}^{{commit}}") != commit:
+        raise PublishError(f"index {idx.url}: the local copy gave another commit than {commit[:12]}: run again")
 
 
-def _remote_file(work: Path, url: str, branch: str, rel: str) -> bytes | None:
-    """`rel` on branch `branch` of `url`, fetched into `work`; None when the branch has no such file."""
+def _blob(work: Path, ref: str, rel: str) -> bytes | None:
     try:
-        _git(work, "fetch", "-q", "--no-tags", "--end-of-options", gitsrc._plain(url),
-             f"+refs/heads/{branch}:refs/undine/there")
-    except gitsrc.GitSourceError as e:
-        raise PublishError(f"{url}: its branch {branch} cannot be fetched ({e})") from None
-    try:
-        return gitsrc._run(work, "cat-file", "blob", f"refs/undine/there:{rel}")
+        return gitsrc._run(work, "cat-file", "blob", f"{ref}:{rel}")
     except gitsrc.GitSourceError:
         return None
 
 
+def index_branch(work: Path, rel: str, data: bytes, branch: str, message: str) -> str:
+    """The branch commit: the pinned index commit (pin_base) with `rel` set to `data`, committed in `work` as the
+    person (user.useConfigOnly: git makes no identity up), by plumbing only: no checkout, no hook, no attribute or
+    autocrlf, so the file is these bytes exactly."""
+    _git(work, "read-tree", BASE)
+    oid = _git(work, "hash-object", "-w", "--no-filters", "--stdin", input=data)
+    _git(work, "update-index", "--add", "--cacheinfo", f"100644,{oid},{rel}")
+    tree = _git(work, "write-tree")
+    commit = _git(work, "-c", "user.useConfigOnly=true", "commit-tree", tree, "-p", BASE, "-m", message)
+    _git(work, "update-ref", f"refs/heads/{branch}", commit)
+    return commit
+
+
+def _remote_file(work: Path, url: str, branch: str, rel: str) -> bytes | None:
+    """`rel` on branch `branch` of `url`, fetched into `work` (at refs/undine/there); None when the branch has no
+    such file."""
+    try:
+        _git(work, "fetch", "-q", "--no-tags", "--end-of-options", gitsrc._plain(url), f"+refs/heads/{branch}:{THERE}")
+    except gitsrc.GitSourceError as e:
+        raise PublishError(f"{url}: its branch {branch} cannot be fetched ({e})") from None
+    return _blob(work, THERE, rel)
+
+
+def _unstarted(url: str, why: str) -> bool:
+    """Whether an index that update() refused is one nobody has started: its config.json missing or without a format,
+    or a repository with no commit at all (ls-remote lists nothing). A network, login or size failure, or an index of
+    a newer format, is not."""
+    if " says format None," in why:
+        return True
+    try:
+        return gitsrc._run(None, "ls-remote", "--end-of-options", gitsrc._plain(url)).strip() == b""
+    except gitsrc.GitSourceError:
+        return False
+
+
 def _update(url: str, nick: str) -> tuple[ix.Index, str]:
-    """The index's copy, fetched again, and its commit; refused with what an index needs first."""
+    """The index's copy, fetched again, and its commit; refused with what an index needs first when nobody has
+    started it, else as update() refuses."""
     idx = ix.Index(url)
     try:
         return idx, idx.update()
     except ix.IndexReadError as e:
+        if not _unstarted(url, str(e)):
+            raise
         raise PublishError(f"{e}: an index starts with a commit of config.json {{\"name\": \"{nick}\", \"format\": 1}}"
-                           "; a new, empty index repository cannot be published to until its owner commits it")
+                           "; a new, empty index repository cannot be published to until its owner commits it") \
+            from None
 
 
 # ------------------------------------------------------------------ the check report
@@ -392,62 +431,94 @@ def _report(src, line: ix.Line, check_file: Path | None, run_check: Callable[[],
 
 
 @dataclass
+class _Where:
+    """Where the line will link the report, read before pkg check runs (none of it needs the report's bytes)."""
+    url: str
+    check_url: bool                     # --check-url: served elsewhere, never uploaded
+    got: bytes | None = None            # what the release asset's URL serves now (GitHub)
+    g: GitHub | None = None
+    create: bool = False                # the tag has no release yet
+
+
+@dataclass
 class _Served:
     check: dict
     write: Write | None = None          # the upload, or None: served already, or --check-url
-    replaces: bool = False              # the release has an undine-check.json already, with other bytes
     row: str = ""
 
 
-def _served(m: mf.Manifest, tag: str, path: Path, data: bytes, check_url: str | None, gh: Gh | None,
-            tmp: Path) -> _Served:
-    """Where the line links the report: --check-url, which must serve these bytes already; else the asset of the
-    tag's release when the repository is on GitHub, uploaded (a Write) unless it serves them already."""
-    sha = _sha(data)
+def _where(m: mf.Manifest, tag: str, report_path: Path, check_url: str | None, gh: Gh | None) -> _Where:
+    """Every refusal of where the report is served that needs no report: --check-url's form; else a repository on
+    GitHub, what the asset's URL serves now, and, when it serves nothing, gh and a release that is not a draft and
+    has no asset of that name it keeps from anonymous readers."""
     if check_url is not None:
-        check = {"url": check_url, "sha256": sha}
-        if (why := ix.check_problem(check)) is not None:
+        if (why := ix.check_problem({"url": check_url, "sha256": "0" * 64})) is not None:
             raise PublishError(f"--check-url: check {why}")
-        got = fetch_url(check_url)
-        if got is None:
-            raise PublishError(f"--check-url {check_url}: nothing there (HTTP 404): upload {path} (sha256 {sha}) there "
-                               "first")
-        if _sha(got) != sha:
-            raise PublishError(f"--check-url {check_url} serves sha256 {_sha(got)}, the report {path} is {sha}: "
-                               "upload this file there")
-        return _Served(check, row=f"{check_url} (serves it)")
+        return _Where(check_url, True)
     g = github(m.repository)
     if g is None:
         raise PublishError(f"the line links the report by an https URL, and {m.repository} is not on GitHub: upload "
-                           f"{path} (sha256 {sha}) where it is served over https without a login, and give "
-                           "--check-url URL")
+                           f"the check report ({report_path}, which pkg check writes) where it is served over https "
+                           "without a login, and give --check-url URL")
     url = asset_url(g, tag)
-    check = {"url": url, "sha256": sha}
     got = fetch_url(url)
-    if got is not None and _sha(got) == sha:
-        return _Served(check, row=f"{url} (served already)")
+    if got is not None:
+        return _Where(url, False, got, g)
     if gh is None:
-        raise PublishError(f"{m.repository} is on GitHub, but gh is not installed: upload {path} as the asset "
-                           f"{checkreport.FILE} of release {tag} yourself and give --check-url {url}, or install gh")
+        raise PublishError(f"{m.repository} is on GitHub, but gh is not installed: upload the check report "
+                           f"({report_path}) as the asset {checkreport.FILE} of release {tag} yourself and give "
+                           f"--check-url {url}, or install gh")
     rel = gh.json("release", "view", tag, "-R", g.slug, "--json", "isDraft,assets", missing=("not found",))
+    if rel is None:
+        return _Where(url, False, None, g, create=True)
+    if not isinstance(rel, dict) or rel.get("isDraft"):
+        raise PublishError(f"release {tag} of {g.slug} is a draft: publish it (consumers and the index CI read its "
+                           "asset without a login), then run publish again")
+    if any(isinstance(a, dict) and a.get("name") == checkreport.FILE for a in rel.get("assets") or []):
+        raise PublishError(f"release {tag} of {g.slug} has an asset {checkreport.FILE}, but {url} does not serve it "
+                           "(a private repository?): consumers and the index CI read it without a login")
+    return _Where(url, False, None, g)
+
+
+def _served(w: _Where, m: mf.Manifest, tag: str, path: Path, data: bytes, gh: Gh | None, tmp: Path) -> _Served:
+    """The line's link to these bytes: --check-url, which must serve them already; else the release asset, served
+    already or uploaded (a Write). An asset with other bytes is never replaced: a line in some index may link it by
+    its SHA-256, and a published version is never fixed."""
+    sha = _sha(data)
+    check = {"url": w.url, "sha256": sha}
+    if w.check_url:
+        got = fetch_url(w.url)
+        if got is None:
+            raise PublishError(f"--check-url {w.url}: nothing there (HTTP 404): upload {path} (sha256 {sha}) there "
+                               "first")
+        if _sha(got) != sha:
+            raise PublishError(f"--check-url {w.url} serves sha256 {_sha(got)}, the report {path} is {sha}: upload "
+                               "this file there")
+        return _Served(check, row=f"{w.url} (serves it)")
+    g = w.g
+    assert g is not None
+    if w.got is not None:
+        if _sha(w.got) == sha:
+            return _Served(check, row=f"{w.url} (served already)")
+        raise PublishError(f"release {tag} of {g.slug} has an asset {checkreport.FILE} already, of sha256 "
+                           f"{_sha(w.got)}, not this report's ({sha}): an index line may link it, so it is never "
+                           f"replaced: publish with the report it serves (download it and give --check FILE), give "
+                           f"--check-url URL for this report hosted elsewhere, or, when no line links it, delete it "
+                           f"(`gh release delete-asset {tag} {checkreport.FILE} -R {g.slug}`) and run publish again")
+    assert gh is not None
     staged = Path(tmp) / "asset" / checkreport.FILE         # named as the asset, whatever --check named the file
     staged.parent.mkdir(parents=True, exist_ok=True)
     staged.write_bytes(data)
-    replaces = False
-    if rel is None:
+    if w.create:
         argv = ["gh", "release", "create", tag, str(staged), "-R", g.slug, "--verify-tag", "--title", tag,
                 "--notes", f"Check report of {m.name} {m.version} (undine pkg check)"]
         what = f"create release {tag} of {g.slug} (the tag exists; no commit or tag is pushed) with the check report"
         done = f"created release {tag} of {g.slug} with the check report"
-    elif not isinstance(rel, dict) or rel.get("isDraft"):
-        raise PublishError(f"release {tag} of {g.slug} is a draft: publish it (consumers and the index CI read its "
-                           "asset without a login), then run publish again")
     else:
-        replaces = any(isinstance(a, dict) and a.get("name") == checkreport.FILE for a in rel.get("assets") or [])
-        argv = ["gh", "release", "upload", tag, str(staged), "-R", g.slug, *(["--clobber"] if replaces else [])]
-        what = (f"replace the asset {checkreport.FILE} of release {tag} of {g.slug} with this check report"
-                if replaces else f"upload the check report to release {tag} of {g.slug}")
-        done = f"{'replaced' if replaces else 'uploaded'} the check report in release {tag} of {g.slug}"
+        argv = ["gh", "release", "upload", tag, str(staged), "-R", g.slug]      # never --clobber
+        what = f"upload the check report to release {tag} of {g.slug}"
+        done = f"uploaded the check report in release {tag} of {g.slug}"
+    url = w.url
 
     def upload() -> None:
         gh.run(*argv[1:])
@@ -458,8 +529,7 @@ def _served(m: mf.Manifest, tag: str, path: Path, data: bytes, check_url: str | 
                 return None
         raise PublishError(f"uploaded, but {url} does not serve it (a private repository?): consumers and the index "
                            "CI read it without a login")
-    return _Served(check, Write(what, argv, done, upload), replaces,
-                   f"{url} (to {'replace' if replaces else 'upload'})")
+    return _Served(check, Write(what, argv, done, upload), f"{url} (to upload)")
 
 
 # ------------------------------------------------------------------ where the branch goes
@@ -522,17 +592,56 @@ def _target(index_url: str, push_url: str | None, gh: Gh | None) -> _Target:
     return _Target(url, login, w, True)
 
 
-def _pushed(work: Path, target: _Target, branch: str, rel: str, data: bytes) -> bool:
+@dataclass
+class _There:
+    """The branch as the push target has it, before anything is pushed."""
+    commit: str | None = None           # None: no such branch
+    merged: bool = False                # every commit of it is in the index commit read: replaced, with a lease
+    file: bytes | None = None           # the package file on it (when not merged)
+
+
+def _branch_there(work: Path, target: _Target, branch: str, rel: str) -> _There:
+    """What the push target has at `branch`, read against the pinned index commit: nothing; a branch already merged
+    (its commit an ancestor of the index's: a merged pull request's head branch left in place, which a new push
+    replaces, losing nothing); or a branch whose changes from the index are to `rel` only. Refused for a branch that
+    changes anything else, or has no history in common with the index."""
+    if target.new_fork:
+        return _There()
+    if remote_branch(target.push_url, branch) is None:
+        return _There()
+    _remote_file(work, target.push_url, branch, rel)
+    there = _git(work, "rev-parse", "--verify", f"{THERE}^{{commit}}")
+    try:
+        _git(work, "merge-base", "--is-ancestor", THERE, BASE)
+        return _There(there, merged=True)
+    except gitsrc.GitSourceError:
+        pass
+    try:
+        mb = _git(work, "merge-base", BASE, THERE)
+    except gitsrc.GitSourceError:
+        mb = ""
+    if not mb:
+        raise PublishError(f"{target.push_url} has a branch {branch} already, with no history in common with the "
+                           "index: delete it, then run again")
+    changed = [x for x in _git(work, "diff", "--no-renames", "--name-only", mb, THERE).splitlines() if x]
+    if changed != [rel]:
+        what = ", ".join(changed[:5]) + (f" and {len(changed) - 5} more" if len(changed) > 5 else "")
+        raise PublishError(f"{target.push_url} has a branch {branch} already, which changes {what or 'nothing'}, "
+                           f"not only {rel}: it is not this command's; merge or close its pull request and delete the "
+                           "branch, then run again")
+    return _There(there, file=_blob(work, THERE, rel))
+
+
+def _pushed(there: _There, target: _Target, branch: str, rel: str, data: bytes) -> bool:
     """Whether the push target has the branch with this package file already (a re-run); refused when it has the
-    branch with another one."""
-    if target.new_fork or remote_branch(target.push_url, branch) is None:
+    branch, not merged, with another one."""
+    if there.commit is None or there.merged:
         return False
-    there = _remote_file(work, target.push_url, branch, rel)
-    if there == data:
+    if there.file == data:
         return True
     linked = ""
-    if there is not None:
-        with_check = [x for x in ix._lines(there.decode("utf-8", "replace")) if '"check"' in x]
+    if there.file is not None:
+        with_check = [x for x in ix._lines(there.file.decode("utf-8", "replace")) if '"check"' in x]
         if with_check:
             try:
                 c = json.loads(with_check[-1]).get("check") or {}
@@ -540,7 +649,7 @@ def _pushed(work: Path, target: _Target, branch: str, rel: str, data: bytes) -> 
             except ValueError:
                 linked = ""
     raise PublishError(f"{target.push_url} has a branch {branch} already, with another {rel}{linked}: merge or close "
-                       "its pull request and delete the branch, then run publish again")
+                       "its pull request and delete the branch, then run again")
 
 
 def _prs(gh: Gh, gi: GitHub, branch: str, owner: str | None) -> tuple[str | None, list[str]]:
@@ -560,24 +669,18 @@ def _prs(gh: Gh, gi: GitHub, branch: str, owner: str | None) -> tuple[str | None
     return mine, others
 
 
-def _deliver(plan: Plan, work: Path, tmp: Path, gh: Gh | None, push_url: str | None,
-             first: list[Write], replaces: bool = False) -> Plan:
-    """Everything about the branch that can be read (where it goes, what is there already, an open pull request),
-    then the writes after `first`: the fork, the push, the pull request."""
+def _deliver(plan: Plan, work: Path, tmp: Path, gh: Gh | None, target: _Target, there: _There,
+             first: list[Write]) -> Plan:
+    """The rest that can be read (the branch there already, an open pull request), then the writes after `first`:
+    the fork, the push, the pull request."""
     gi = github(plan.index_url)
-    target = _target(plan.index_url, push_url, gh)
     plan.push_url = target.push_url
-    plan.pushed = _pushed(work, target, plan.branch, plan.rel, plan.data)
-    others: list[str] = []
+    plan.pushed = _pushed(there, target, plan.branch, plan.rel, plan.data)
     can_pr = gi is not None and gh is not None and target.owner is not None and github(target.push_url) is not None
     if can_pr:
         plan.pr_url, others = _prs(gh, gi, plan.branch, target.owner)
-    for o in others:
-        plan.warnings.append(f"another open pull request for a branch named {plan.branch}: {o}")
-    if replaces and others:
-        raise PublishError(f"the release has an {checkreport.FILE} with other bytes, and another open pull request "
-                           f"may link it ({'; '.join(others)}): replacing it would break that one; close it first, or "
-                           "publish with the report it links")
+        for o in others:
+            plan.warnings.append(f"another open pull request for a branch named {plan.branch}: {o}")
     plan.writes = list(first)
     if target.write is not None:
         plan.writes.append(target.write)
@@ -585,7 +688,10 @@ def _deliver(plan: Plan, work: Path, tmp: Path, gh: Gh | None, push_url: str | N
     if plan.pushed:
         plan.rows.append(("branch", f"{plan.branch} onto {plan.base}, at {target.push_url} already"))
     else:
-        plan.rows.append(("branch", f"{plan.branch} onto {plan.base} ({plan.base_commit[:12]}), {where}"))
+        lease = [f"--force-with-lease=refs/heads/{plan.branch}:{there.commit}"] if there.merged else []
+        plan.rows.append(("branch", f"{plan.branch} onto {plan.base} ({plan.base_commit[:12]}), {where}"
+                          + (f", over the merged branch of that name there ({there.commit[:12]}, every commit of it "
+                             f"in {plan.base} already)" if there.merged else "")))
         refspec = f"{plan.commit}:refs/heads/{plan.branch}"
         url = target.push_url
         retry = target.new_fork
@@ -593,7 +699,7 @@ def _deliver(plan: Plan, work: Path, tmp: Path, gh: Gh | None, push_url: str | N
         def push() -> None:
             for attempt in range(3 if retry else 1):
                 try:
-                    gitsrc._run(work, "push", "--porcelain", "--end-of-options", gitsrc._plain(url), refspec)
+                    gitsrc._run(work, "push", "--porcelain", *lease, "--end-of-options", gitsrc._plain(url), refspec)
                     return None
                 except gitsrc.GitSourceError as e:
                     if attempt == (2 if retry else 0):
@@ -601,8 +707,9 @@ def _deliver(plan: Plan, work: Path, tmp: Path, gh: Gh | None, push_url: str | N
                                            "https URL `gh auth setup-git` lets git use gh's login, or give --push-url "
                                            "with an ssh URL") from None
                     _sleep(5)
-        plan.writes.append(Write(f"push the branch {plan.branch} to {url}", ["git", "push", url, refspec],
-                                 f"pushed {plan.branch} to {url}", push))
+        what = (f"replace the merged branch {plan.branch} at {url} with this one" if there.merged
+                else f"push the branch {plan.branch} to {url}")
+        plan.writes.append(Write(what, ["git", "push", *lease, url, refspec], f"pushed {plan.branch} to {url}", push))
     if gi is not None and target.owner is not None:
         plan.compare_url = f"https://github.com/{gi.slug}/compare/{plan.base}...{target.owner}:{plan.branch}?expand=1"
     if plan.pr_url is not None:
@@ -657,8 +764,8 @@ def prepare_publish(src, *, index: str | None, check_file: Path | None, check_ur
                     push_url: str | None, run_check: Callable[[], int], gh: Gh | None, tmp: Path,
                     out: Callable[[str], None]) -> Plan:
     """The plan of `pkg publish LIBRARY`: every check and read, nothing written but the temporary repository in `tmp`
-    (and the report pkg check writes into the project when it runs). Refused (PublishError, or the store's errors)
-    when anything is not as publishing needs it."""
+    (and the report pkg check writes into the project when it runs, which is after every refusal that needs no
+    report). Refused (PublishError, or the store's errors) when anything is not as publishing needs it."""
     m = pkgsource.need_manifest(src)
     tag, commit = pkgsource.at_tag(src)
     if not m.repository:
@@ -684,8 +791,11 @@ def prepare_publish(src, *, index: str | None, check_file: Path | None, check_ur
     work = new_work(tmp)
     need_identity(work)
     idx, base_commit = _update(index_url, nick)
+    pin_base(work, idx, base_commit)
     rel = ix.rel_path(m.name)
-    listed = next((x for x in idx.versions(m.name) if x.vers == m.version), None)
+    old = _blob(work, BASE, rel)
+    listed = next((x for x in (ix.parse_file(old, m.name, f"{index_url}:{rel}", index_url) if old is not None else [])
+                   if x.vers == m.version), None)
     if listed is not None:
         raise PublishError(f"{m.name} {m.version} is listed in {nick} already ({rel}"
                            + (", yanked" if listed.yanked else "") + "): a version is never replaced: raise [package] "
@@ -693,16 +803,20 @@ def prepare_publish(src, *, index: str | None, check_file: Path | None, check_ur
     why, warnings = ix.name_problem(m.name, m.repository, idx)
     if why is not None:
         raise PublishError(f"{nick}: {why}")
-    bare = pkgsource.line_for(src, commit, t, index_url, None)
-    path, data = _report(src, bare, check_file, run_check, out)
-    report = json.loads(data.decode("utf-8"))
-    served = _served(m, tag, path, data, check_url, gh, tmp)
-    line = pkgsource.line_for(src, commit, t, index_url, served.check)
-    new = ix.append_line(idx.raw(rel), line, rel)
     branch = f"undine/publish/{m.name}-{m.version}"
     title = f"{m.name} {m.version}"
+    where = _where(m, tag, Path(check_file) if check_file is not None else checkreport.default_path(src), check_url,
+                   gh)
     base = default_branch(index_url)
-    base_commit, c = index_branch(work, idx, rel, new, branch, title)
+    target = _target(index_url, push_url, gh)
+    there = _branch_there(work, target, branch, rel)
+    bare = pkgsource.line_for(src, commit, t, index_url, None)         # the reads that refuse without a report: done
+    path, data = _report(src, bare, check_file, run_check, out)
+    report = json.loads(data.decode("utf-8"))
+    served = _served(where, m, tag, path, data, gh, tmp)
+    line = pkgsource.line_for(src, commit, t, index_url, served.check)
+    new = ix.append_line(old, line, rel)
+    c = index_branch(work, rel, new, branch, title)
     body = checkreport.summary(report, served.check, line, warnings=warnings)
     plan = Plan(title, index_url, nick, rel, branch, base, base_commit, c, index_url, body, new, line=line,
                 check=served.check, warnings=list(warnings))
@@ -710,7 +824,7 @@ def prepare_publish(src, *, index: str | None, check_file: Path | None, check_ur
                   ("report", f"{path} (sha256 {served.check['sha256']}): passes"),
                   ("check", served.row),
                   ("index", f"{nick} ({index_url}) at {base_commit[:12]}, {rel}")]
-    _deliver(plan, work, tmp, gh, push_url, [served.write] if served.write else [], served.replaces)
+    _deliver(plan, work, tmp, gh, target, there, [served.write] if served.write else [])
     plan.rows.append(("line", ix.line_text(line)))
     return plan
 
@@ -739,7 +853,8 @@ def prepare_yank(name: str, vers: Version, *, index: str | None, meta: dict, und
     work = new_work(tmp)
     need_identity(work)
     idx, base_commit = _update(index_url, nick)
-    old = idx.raw(rel)
+    pin_base(work, idx, base_commit)
+    old = _blob(work, BASE, rel)
     if old is None:
         raise PublishError(f"{nick} lists no package {name}")
     new = ix.yank_rewrite(old, name, vers, yanked=not undo, where=rel)
@@ -747,7 +862,9 @@ def prepare_yank(name: str, vers: Version, *, index: str | None, meta: dict, und
     title = f"{verb} {name} {vers}"
     branch = f"undine/{verb}/{name}-{vers}"
     base = default_branch(index_url)
-    base_commit, c = index_branch(work, idx, rel, new, branch, title)
+    target = _target(index_url, push_url, gh)
+    there = _branch_there(work, target, branch, rel)
+    c = index_branch(work, rel, new, branch, title)
     now = next(x for x in ix._lines(new.decode("utf-8")) if x.strip() and ix.parse_line(x, rel).vers == vers)
     who = None
     if gh is not None:
@@ -766,6 +883,6 @@ def prepare_yank(name: str, vers: Version, *, index: str | None, meta: dict, und
     lines += ["The line as it now reads:", "", "```json", now.replace("```", "'''"), "```", ""]
     plan = Plan(title, index_url, nick, rel, branch, base, base_commit, c, index_url, "\n".join(lines), new)
     plan.rows.append(("index", f"{nick} ({index_url}) at {base_commit[:12]}, {rel}"))
-    _deliver(plan, work, tmp, gh, push_url, [])
+    _deliver(plan, work, tmp, gh, target, there, [])
     plan.rows.append(("line", now))
     return plan

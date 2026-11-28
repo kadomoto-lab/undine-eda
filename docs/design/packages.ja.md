@@ -1511,31 +1511,40 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   (store/publish.py。`index.append_line`、`index.name_problem`、`Index.raw`。`checkreport.summary`)。読むことと確かめる
   ことはすべて最初の書き込みの前に行うので、拒否してもどこも変わりません: リポジトリの URL が HEAD でタグを渡すこと
   (`git ls-remote`。これが証拠です。木はその後、その URL についてストアが持つリポジトリから読み、そこにすでに commit が
-  あれば何も取得しない)、その URL から読んだ木と manifest のファイルの確認。index の取得し直し(空のリポジトリや、形式 1 の
-  `config.json` のないものは、index にまず要るものを示して拒否する)。バージョンが(yank されていてもいなくても)載って
-  いないこと。名前の規則。git 自身の名前とメールアドレス(`user.useConfigOnly` で、git は作り上げない)。この木について
-  通った報告。報告を置く場所。ブランチの commit。push する先と、そこにすでにあるもの。報告は `--check FILE` ならそのまま、
+  あれば何も取得しない)、その URL から読んだ木と manifest のファイルの確認。index の取得し直し(空のリポジトリや、形式のない
+  `config.json` のものは、index にまず要るものを示して拒否する。それ以外の失敗、新しい形式やネットワークは、index の読み込みが
+  言うとおりに拒否する)。その commit は一時的なリポジトリに固定するので、パッケージのファイルとブランチの親は、その間に別の
+  プロセスがコピーに何を取得しても、その commit のものです。バージョンが(yank されていてもいなくても)載って
+  いないこと。名前の規則。git 自身の名前とメールアドレス(`user.useConfigOnly` で、git は作り上げない)。報告を置く場所
+  (`--check-url` の形、または asset の URL が今渡すもの、gh、下書きでなく匿名で読む人から asset を隠さない release)。既定の
+  ブランチ。push する先と、そこにすでにあるもの。そのあとではじめて、この木について通った報告(なので、上の拒否はどれも
+  `pkg check` を実行しない)、asset のバイト、ブランチの commit。報告は `--check FILE` ならそのまま、
   そうでなければ既定のもので、ないか、別の名前、バージョン、commit、木を示すとき(その `package` から読む)は `pkg check`
   が作り直します。この木について通らない報告は作り直さず拒否します。`--check-url URL` はすでにその報告のバイトを渡して
   いなければなりません(匿名の https の GET。リダイレクトは https へだけ、16 MB まで)。それがなければリポジトリは GitHub に
-  なければならず、報告はタグの release の asset `undine-check.json` になります: `gh release upload`(release に別の
-  バイトのものがあれば `--clobber` で、問いにもそう書く)、タグにまだ release がなければ `gh release create TAG
-  --verify-tag`。下書きの release は拒否します。asset の URL がすでにそのバイトを渡していれば飛ばし、アップロードの後は
+  なければならず、報告はタグの release の asset `undine-check.json` になります: `gh release upload`(`--clobber` は
+  決して付けない)、タグにまだ release がなければ `gh release create TAG --verify-tag`。下書きの release は拒否します。
+  別のバイトの asset は置き換えません。どこかの index の行(か開いた PR)がその SHA-256 でリンクしているかもしれず、公開した
+  バージョンは直せないからです: publish は拒否し、その asset が渡す報告で publish するか、`--check-url` を与えるか、どの行も
+  リンクしていなければそれを消す(`gh release delete-asset`)ように言います。asset の URL がすでにそのバイトを渡していれば飛ばし、アップロードの後は
   URL を匿名で読み直します。行(`check: {url, sha256}`)は一時的な bare リポジトリの中で index のコピーのパッケージの
   ファイルに、配管のコマンドで加えます(チェックアウトもフックも属性も autocrlf もない)。その人として index の既定の
   ブランチ(`git ls-remote --symref URL HEAD`)の上にコミットし、ブランチは `undine/publish/<name>-<version>`
   (`undine/yank/...` か `undine/unyank/...`)です。push する先は `--push-url`、なければ GitHub の index で gh があるとき、
   `gh repo view --json viewerPermission` が ADMIN、MAINTAIN、WRITE なら index そのもの(決定事項 25)、そうでなければその人の
   fork `<login>/<repo>`(なければ `gh repo fork --clone=false` で作る。尋ねる書き込み。その名前のリポジトリが index の
-  fork でなければ、`--push-url` を示して拒否する)、それ以外は index の URL です。そこに同じパッケージのファイルのブランチが
-  あれば push し直さず、別のファイルなら拒否します(その PR をマージするか閉じ、ブランチを消す)。PR は `gh pr create` で、
+  fork でなければ、`--push-url` を示して拒否する)、それ以外は index の URL です。そこにブランチがあり、index からの変更
+  (マージベースからの `git diff --name-only`)がパッケージのファイルだけで、そのバイトが同じなら push し直さず、別のファイル
+  か、ほかにも変えるものがあれば拒否します(その PR をマージするか閉じ、ブランチを消す)。すでにマージしたもの(その commit が
+  index の commit の祖先。GitHub は自動削除を入れないかぎりマージした head のブランチを残すので、yank、その取り消し、もう一度の
+  yank で出会う)は、尋ねる `git push --force-with-lease=refs/heads/BRANCH:<その commit>` で置き換えます。何も失いません。PR は `gh pr create` で、
   push 先の持ち主が index の持ち主でなければ `owner:branch` から開きます。その持ち主のものがすでに開いていれば、作り直さず
-  それを示します(gh の `--head` はどの fork のブランチ名にも当たるので、別の持ち主のものは警告。別の開いた PR がリンク
-  しているかもしれない release の asset の置き換えは拒否する)。gh がないか、index が GitHub にないときは、ブランチ、push
+  それを示します(gh の `--head` はどの fork のブランチ名にも当たるので、別の持ち主のものは警告)。gh がないか、index が GitHub にないときは、ブランチ、push
   した先、GitHub なら比較の URL を表示します。本文は `checkreport.summary` です: パッケージ、リンクと SHA-256(切らない)、
   証拠が公開する人の実行であること、セルごとのシンボル、ネットリスト、DRC、LVS、スペック、理由つきの免除、スペックの結果、
-  semver、信頼の規則が拒否するコードブロックと RTL、警告。公開する人が書いた値はすべてインラインのコードにするので、
-  どれもリンクにも画像の読み込みにもメンションにもならず、60 000 文字を超えると一覧を切ります。yank の本文は、yank が何を
+  semver、信頼の規則が拒否するコードブロックと RTL、警告。公開する人が書いた値はすべてインラインのコードに、数は
+  ただの整数(でなければ `-`)に、検証の状態は決まった一覧のどれかにし、リンクの URL は Markdown がそこで終わると読む文字を
+  パーセントエンコードするので、どれもリンクにも画像の読み込みにもメンションにもならず、60 000 文字を超えると一覧を切ります。yank の本文は、yank が何を
   するか、`--reason`、頼んだ人としての gh のログイン名、今の行を書きます。書き込みはそれぞれ表示し(`will run: ...`)、y/N で
   尋ねます。端末がなければ `--yes` のないかぎり拒否し、EOF は no で、断った書き込みで止まり(終了コード 1)、その前に何を
   実行したかを示します。`--dry-run` は `would run:` の各コマンドと本文を表示し、どれも実行しません(`pkg check` を実行する
@@ -1544,9 +1553,12 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   JSON の形で答える)。パッケージ、index、fork の GitHub の URL は git の `url.<base>.insteadOf` で手元のリポジトリに書き
   換え、匿名の GET は置き換えます: 段階 5 の行「この木について通った報告がなければ publish は拒否し、PR の本文は報告を
   その SHA-256 とともにリンクする」「リポジトリが渡さない木の publish を拒否する」「2 つのパッケージを持つリポジトリでの
-  タグ `<name>-v<version>`」と、持ち主の直接の push、fork、dry run、書き込みごとの問い、やり直し、新しい報告が壊すブランチや
-  ほかの人の PR、名前の規則、空の index、git の名前がないこと、gh のないファイルの index と `--check-url`、CRLF の行があり
-  最後に改行のないファイルでの yank と yank の取り消し、要約のエスケープ。
+  タグ `<name>-v<version>`」と、持ち主の直接の push、fork、dry run、書き込みごとの問い、やり直し、別のバイトを渡す asset への
+  新しい報告、タグにすでにある release(アップロード、`--clobber` なし)、下書き、だれも読めない asset、gh がないこと、すでに
+  ある fork、fork でないリポジトリ、GitHub が後から作る fork、`--push-url`、パッケージのファイルのほかも変えるブランチ、
+  `pkg check` の間に動く index のコピー、名前の規則、空の index と新しい形式の index、git の名前がないこと、gh のないファイルの
+  index と `--check-url`、CRLF の行があり最後に改行のないファイルでの yank と yank の取り消し、マージしたブランチを両方残した
+  ままの取り消しの後のもう一度の yank、`fetch_url`(https だけ、404 と 410 は何もないとする、大きさの上限)、要約のエスケープ。
 
 段階 5 でこれから作るもの: index の CI(`pkg index check` とそのワークフローのファイル)、`[renames]` を使うセル単位の
 更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の後)。

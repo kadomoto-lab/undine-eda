@@ -233,27 +233,26 @@ def test_each_write_is_asked_and_needs_yes_without_a_terminal_and_a_rerun_skips_
     assert "the pull request https://github.com/kadomoto-lab/undine-index/pull/1 is open already" in \
         capsys.readouterr().out
     assert [a[:2] for a in g.gh.writes()] == [["release", "create"], ["pr", "create"]]
-    # a new report (another run, other bytes): the branch has the line of the old one, so it is refused, nothing
-    # uploaded over the asset that line links
+    # a new report (another run, other bytes): the asset an index line may link is never replaced, with the
+    # branch there or not, and pkg check did not run for that refusal's reads
     old = g.gh.asset("me/analog_ip", "v1.0.0").read_bytes()
     rep = json.loads(g.report().read_text())
     rep["created"] = "2030-01-01T00:00:00Z"
     g.report().write_bytes(checkreport.dumps(rep))
+    new = hashlib.sha256(g.report().read_bytes()).hexdigest()
+    refused = (f"error: release v1.0.0 of me/analog_ip has an asset undine-check.json already, of sha256 "
+               f"{hashlib.sha256(old).hexdigest()}, not this report's ({new}): an index line may link it, so it is "
+               "never replaced: publish with the report it serves (download it and give --check FILE), give "
+               "--check-url URL for this report hosted elsewhere, or, when no line links it, delete it (`gh release "
+               "delete-asset v1.0.0 undine-check.json -R me/analog_ip`) and run publish again")
     assert g.cli("publish", str(g.d), "--yes") == 1
-    out = capsys.readouterr().out
-    assert f"error: {INDEX_GH} has a branch {BRANCH} already, with another an/al/analog_ip.jsonl (its line links a " \
-           f"check report of sha256 {hashlib.sha256(old).hexdigest()}): merge or close its pull request" in out
-    assert g.gh.asset("me/analog_ip", "v1.0.0").read_bytes() == old and len(g.gh.writes()) == 2
-    # the branch gone, but another person's open PR for that name: the asset is not replaced under it
+    assert refused in capsys.readouterr().out
     _git(g.w.index, "branch", "-D", BRANCH)
-    st = g.gh.load()
-    st["prs"] = [{**st["prs"][0], "owner": "alice", "url": "https://github.com/x/pull/5"}]
-    g.gh.save()
+    g.gh.set(prs=[])
     assert g.cli("publish", str(g.d), "--yes") == 1
-    out = capsys.readouterr().out
-    assert "error: the release has an undine-check.json with other bytes, and another open pull request may link it " \
-           "(https://github.com/x/pull/5 (from alice))" in out
+    assert refused in capsys.readouterr().out
     assert g.gh.asset("me/analog_ip", "v1.0.0").read_bytes() == old and _branches(g.w.index) == ""
+    assert len(g.gh.writes()) == 2 and g.runs == 1 and "--clobber" not in json.dumps(g.gh.log())
 
 
 def test_publish_refuses_without_a_passing_report_for_this_tree(tmp_path, monkeypatch, capsys):
@@ -394,6 +393,135 @@ def test_publish_refuses_without_a_git_identity(tmp_path, monkeypatch, capsys):
     assert g.runs == 0 and g.gh.log() == []
 
 
+def test_publish_uploads_to_the_tags_release_without_clobber(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    g.gh.set(releases={"me/analog_ip": {"v1.0.0": {"isDraft": False, "assets": {}}}})
+    assert g.cli("publish", str(g.d), "--yes") == 0
+    out = capsys.readouterr().out
+    assert "will run: gh release upload v1.0.0 " in out and "uploaded the check report in release v1.0.0" in out
+    upload = [a for a in g.gh.writes() if a[:2] == ["release", "upload"]]
+    assert len(upload) == 1 and "--clobber" not in upload[0] and "release create" not in g.gh.calls()
+    assert g.gh.asset("me/analog_ip", "v1.0.0").read_bytes() == g.report().read_bytes()
+
+
+def test_publish_refuses_a_draft_release_or_an_asset_nobody_can_read_before_pkg_check(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    g.gh.set(releases={"me/analog_ip": {"v1.0.0": {"isDraft": True, "assets": {}}}})
+    assert g.cli("publish", str(g.d), "--dry-run") == 1
+    assert "error: release v1.0.0 of me/analog_ip is a draft: publish it (consumers and the index CI read its asset " \
+           "without a login), then run publish again" in capsys.readouterr().out
+    assert g.runs == 0 and not g.report().exists() and g.gh.writes() == [] and _branches(g.w.index) == ""
+    g.gh.set(releases={})
+    monkeypatch.setattr(publish, "fetch_url", lambda url, *a, **k: None)    # a private repository: nothing served
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    out = capsys.readouterr().out
+    assert f"error: uploaded, but {ASSET} does not serve it (a private repository?): consumers and the index CI " \
+           "read it without a login" in out
+    assert g.runs == 1 and [a[:2] for a in g.gh.writes()] == [["release", "create"]] and _branches(g.w.index) == ""
+    assert g.cli("publish", str(g.d), "--yes") == 1          # the asset is there, but not served: refused at once
+    assert f"error: release v1.0.0 of me/analog_ip has an asset undine-check.json, but {ASSET} does not serve it " \
+           "(a private repository?)" in capsys.readouterr().out
+    assert g.runs == 1 and len(g.gh.writes()) == 1
+
+
+def test_publish_without_gh_for_a_github_repository_is_refused_before_pkg_check(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch)
+    g.release()
+    monkeypatch.setattr(publish, "find_gh", lambda: None)
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    assert f"error: {PKG_GH} is on GitHub, but gh is not installed: upload the check report ({g.report()}) as the " \
+           f"asset undine-check.json of release v1.0.0 yourself and give --check-url {ASSET}, or install gh" in \
+        capsys.readouterr().out
+    assert g.runs == 0 and g.gh.log() == []
+
+
+def test_publish_reuses_an_existing_fork_and_refuses_a_repository_that_is_not_one(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch)
+    g.release()
+    g.gh.set(forks={"me/undine-index": {"parent": "other/undine-index", "path": str(g.fork)}})
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    assert "error: me/undine-index exists but is not a fork of kadomoto-lab/undine-index: give --push-url with your " \
+           "fork of the index" in capsys.readouterr().out
+    assert g.runs == 0 and g.gh.writes() == []
+    subprocess.run(["git", "clone", "-q", "--bare", str(g.w.index), str(g.fork)], check=True)
+    g.gh.set(forks={"me/undine-index": {"parent": INDEX_SLUG, "path": str(g.fork)}})
+    assert g.cli("publish", str(g.d), "--yes") == 0
+    out = capsys.readouterr().out
+    assert "repo fork" not in g.gh.calls() and "(a new fork)" not in out
+    assert _branches(g.fork) == f"refs/heads/{BRANCH}" and _branches(g.w.index) == ""
+
+
+def test_publish_waits_for_a_new_fork_github_makes_later(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch)
+    g.release()
+    g.gh.set(fork_delay=2)
+    waits = []
+    monkeypatch.setattr(publish, "_sleep", waits.append)
+    assert g.cli("publish", str(g.d), "--yes") == 0
+    capsys.readouterr()
+    calls = g.gh.calls()
+    after = calls[calls.index("repo fork") + 1:]
+    assert after[:4] == ["repo view"] * 3 + ["pr create"] and waits == [0, 0, 2, 5]
+    assert _branches(g.fork) == f"refs/heads/{BRANCH}"
+
+
+def test_publish_push_url_pushes_there_and_asks_github_nothing_about_the_index(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch)
+    g.release()
+    mirror = tmp_path / "mirror.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(g.w.index), str(mirror)], check=True)
+    assert g.cli("publish", str(g.d), "--push-url", str(mirror), "--yes") == 0
+    out = capsys.readouterr().out
+    assert _branches(mirror) == f"refs/heads/{BRANCH}" and _branches(g.w.index) == "" and not g.fork.exists()
+    assert [c for c in g.gh.calls() if c.startswith(("repo", "api", "pr"))] == []
+    assert f"pushed {BRANCH} to {mirror}: open a pull request from it into {_default_branch(g.w.index)} of " \
+           f"{INDEX_GH}" in out
+
+
+def test_publish_refuses_a_branch_that_changes_more_than_the_package_file(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    main = _default_branch(g.w.index)
+    _git(g.w.index, "checkout", "-q", "-b", BRANCH)
+    _commit(g.w.index, {"config.json": json.dumps({"name": "index", "format": 1, "x": 1})}, "someone else's")
+    _git(g.w.index, "checkout", "-q", main)
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    assert f"error: {INDEX_GH} has a branch {BRANCH} already, which changes config.json, not only " \
+           "an/al/analog_ip.jsonl: it is not this command's" in capsys.readouterr().out
+    assert g.runs == 0 and g.gh.writes() == []
+
+
+def test_publish_builds_on_the_index_commit_it_read_while_the_copy_moves(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    before = _git(g.w.index, "rev-parse", "HEAD")
+
+    def moving(c, e):                                        # another process fetches a newer index meanwhile
+        if not (g.w.index / "bi" / "as").exists():
+            _commit(g.w.index, {"an/al/analog_ip.jsonl": json.dumps(_line()) + "\n",
+                                "bi/as/bias.jsonl": json.dumps(_line(name="bias")) + "\n"}, "newer")
+            ix.Index(INDEX_GH).update()
+        return _clean(c, e)
+    g.rows = moving
+    assert g.cli("publish", str(g.d), "--yes") == 0
+    capsys.readouterr()
+    assert _git(g.w.index, "rev-parse", f"{BRANCH}^") == before != _git(g.w.index, "rev-parse", "HEAD")
+    assert [x.vers for x in ix.parse_file(_file(g.w.index, BRANCH), "analog_ip", "x")] == [publish.Version.parse(
+        "1.0.0")]
+
+
+def test_an_index_that_is_not_empty_is_refused_without_the_new_index_hint(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    _commit(g.w.index, {"config.json": json.dumps({"name": "undine", "format": 2})}, "format 2")
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    out = capsys.readouterr().out
+    assert "says format 2, this Undine reads format 1 (made by a newer Undine?)" in out
+    assert "an index starts with" not in out and g.runs == 0
+
+
 # ------------------------------------------------------------------ without GitHub
 
 
@@ -415,11 +543,16 @@ def _file_world(tmp_path, monkeypatch):
 def test_publish_to_a_file_index_without_gh_pushes_the_branch_and_prints_where(tmp_path, monkeypatch, capsys):
     w, store, prj, d, served = _file_world(tmp_path, monkeypatch)
     url = "https://example.org/reports/analog_ip-1.0.0.json"
+    report = prj.path / ".undine" / "check" / "analog_ip-1.0.0" / checkreport.FILE
     assert _cli(store, "publish", str(d), "--yes") == 1                     # not on GitHub, no --check-url
     out = capsys.readouterr().out
-    assert f"error: the line links the report by an https URL, and {prj.path} is not on GitHub: upload " in out
-    assert "give --check-url URL" in out
-    data = (prj.path / ".undine" / "check" / "analog_ip-1.0.0" / checkreport.FILE).read_bytes()
+    assert f"error: the line links the report by an https URL, and {prj.path} is not on GitHub: upload the check " \
+           f"report ({report}, which pkg check writes) where it is served over https without a login, and give " \
+           "--check-url URL" in out
+    assert not report.exists()                               # refused before pkg check ran
+    assert _cli(store, "check", str(d)) == 0
+    capsys.readouterr()
+    data = report.read_bytes()
     sha = hashlib.sha256(data).hexdigest()
     assert _cli(store, "publish", str(d), "--check-url", url, "--yes") == 1
     assert f"error: --check-url {url}: nothing there (HTTP 404): upload " in capsys.readouterr().out
@@ -491,6 +624,31 @@ def test_yank_dry_run_prints_the_body_and_writes_nothing(tmp_path, monkeypatch, 
     assert "--- pull request body ---" in out and gh.writes() == [] and _branches(w.index) == ""
 
 
+def test_yank_again_after_an_unyank_replaces_the_merged_branch_with_a_lease(tmp_path, monkeypatch, capsys):
+    w, gh, store, old = _yank_world(tmp_path, monkeypatch)
+    yank, unyank = "undine/yank/analog_ip-1.0.0", "undine/unyank/analog_ip-1.0.0"
+
+    def merge(branch):
+        _git(w.index, "merge", "-q", "--ff-only", branch)
+        st = gh.load()
+        for p in st["prs"]:
+            p["state"] = "merged"
+        gh.save()
+    assert _cli(store, "yank", "analog_ip@1.0.0", "--yes") == 0
+    merge(yank)
+    assert _cli(store, "yank", "analog_ip@1.0.0", "--undo", "--yes") == 0
+    merge(unyank)
+    first = _git(w.index, "rev-parse", yank)
+    capsys.readouterr()
+    assert _cli(store, "yank", "analog_ip@1.0.0", "--yes") == 0              # both branches left in place
+    out = capsys.readouterr().out
+    assert f"will run: git push --force-with-lease=refs/heads/{yank}:{first} {INDEX_GH} " in out
+    assert "over the merged branch of that name there" in out and "opened https://github.com/" in out
+    assert _git(w.index, "rev-parse", f"{yank}^") == _git(w.index, "rev-parse", "HEAD") != first
+    assert _file(w.index, yank) == ix.yank_rewrite(_file(w.index, _default_branch(w.index)), "analog_ip", "1.0.0")
+    assert [a[:2] for a in gh.writes()] == [["pr", "create"]] * 3
+
+
 # ------------------------------------------------------------------ the parts
 
 
@@ -553,6 +711,72 @@ def test_pr_summary_sets_the_publishers_text_as_code_and_keeps_the_link_when_cut
     cut = checkreport.summary(report, check, limit=4000)
     assert len(cut) < 4500 and f"SHA-256 `{'f' * 64}`" in cut and "more lines: see the report" in cut
     assert "/home/" not in body
+
+
+def test_pr_summary_sets_every_report_value_as_code_or_a_number_and_encodes_the_link():
+    evil = "![x](https://evil.example/t.png) @someone"
+    report = {"package": {"name": "analog_ip", "version": "1.0.0"}, "files": {"count": evil, "bytes": True},
+              "cells": {"top": {"exported": True,
+                                "symbol": {"applies": True, "state": "<img src=https://evil.example/p>"},
+                                "netlist": {"applies": True, "state": "error"},
+                                "drc": {"applies": True, "state": "done", "passed": True, "counted": "@a",
+                                        "total": 3, "waived": [{"rule": "r", "count": "@team", "reason": "x"}]}}},
+              "code": {"blocks": [{"cell": "top", "file": "t.sch", "line": "@b", "kind": "k", "text": "t",
+                                   "refused": True, "why": "w"}], "rtl": []}}
+    check = {"url": "https://h.example/a)![t](https://evil.example/i.png) [x]<y>", "sha256": "f" * 64}
+    body = checkreport.summary(report, check)
+    assert "| files | - files, - bytes |" in body
+    assert "| `top` | yes | other | error | passed (- of 3 counted) |" in body
+    assert "- `top`: `r` (-): `x`" in body and "line - (`k`)" in body
+    assert "Check report: [undine-check.json](https://h.example/a%29!%5Bt%5D%28https://evil.example/i.png%29%20%5Bx" \
+           "%5D%3Cy%3E), SHA-256 `" in body
+    outside = re.sub(r"`[^`]*`", "", body)
+    assert "@" not in outside and "<img" not in outside and "![" not in outside.replace("![t]", "")
+    assert "](https://evil" not in outside
+
+
+def test_fetch_url_reads_https_only_and_says_nothing_there_for_404_and_410(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+    calls = []
+
+    class Opener:
+        def __init__(self, result):
+            self.result = result
+
+        def open(self, req, timeout):
+            calls.append(req.full_url)
+            if isinstance(self.result, Exception):
+                raise self.result
+            return io.BytesIO(self.result)
+
+    def opener(result):
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *h: Opener(result))
+    url = "https://example.org/r.json"
+    for code in (404, 410):
+        opener(urllib.error.HTTPError(url, code, "Not Found", {}, None))
+        assert publish.fetch_url(url) is None
+    opener(urllib.error.HTTPError(url, 500, "Server Error", {}, None))
+    with pytest.raises(publish.PublishError, match=r"^https://example.org/r.json: HTTP 500 Server Error$"):
+        publish.fetch_url(url)
+    opener(urllib.error.URLError("no route"))
+    with pytest.raises(publish.PublishError, match=r"r.json: cannot be read \(no route\)$"):
+        publish.fetch_url(url)
+    opener(b"x" * 11)
+    with pytest.raises(publish.PublishError, match=r"r.json: more than 10 bytes: not a check report$"):
+        publish.fetch_url(url, limit=10)
+    opener(b"x" * 10)
+    assert publish.fetch_url(url, limit=10) == b"x" * 10
+    n = len(calls)
+    with pytest.raises(publish.PublishError, match=r"^http://example.org/r.json: not an https URL$"):
+        publish.fetch_url("http://example.org/r.json")
+    assert len(calls) == n                                   # refused before any request
+    req = urllib.request.Request(url)
+    with pytest.raises(publish.PublishError, match=r"r.json redirects to http://example.org/x, which is not https"):
+        publish._HttpsOnly().redirect_request(req, None, 302, "Found", {}, "http://example.org/x")
+    assert publish._HttpsOnly().redirect_request(req, None, 302, "Found", {}, "https://example.org/x").full_url == \
+        "https://example.org/x"
 
 
 def test_no_agent_tool_call_or_http_route_reaches_publish_or_yank():

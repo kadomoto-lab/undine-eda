@@ -1599,16 +1599,22 @@ repository and index local, none touching GitHub):
   check comes before the first write, so a refusal changes nothing anywhere: the repository URL serves the tag at HEAD
   (`git ls-remote`, which is what proves it: the tree is then read through the store's kept repository of that URL,
   which fetches nothing when it has the commit already) and the tree read from that URL with the manifest's files
-  checked; the index fetched again (an empty repository, or one without a format 1 `config.json`, is refused, saying
-  what an index needs first); the version not listed, yanked or not; the name rule; git's own identity (with
-  `user.useConfigOnly`, so git makes none up); a passing report for this tree; where the report is served; the branch
-  commit; where it is pushed and what is there already. The report is `--check FILE` as it is, else the default one,
+  checked; the index fetched again (an empty repository, or a `config.json` without a format, is refused, saying what
+  an index needs first; any other failure, a newer format or the network, as the index read says it), its commit
+  pinned in the temporary repository, so the package file and the branch's parent are that commit's whatever another
+  process fetches into the copy meanwhile; the version not listed, yanked or not; the name rule; git's own identity
+  (with `user.useConfigOnly`, so git makes none up); where the report is served (`--check-url`'s form, or what the
+  asset's URL serves, gh, and a release that is not a draft and keeps no asset from anonymous readers); the default
+  branch; where the branch is pushed and what is there already. Only then a passing report for this tree (so none of
+  those refusals runs `pkg check`), the asset's bytes, the branch commit. The report is `--check FILE` as it is, else the default one,
   which `pkg check` makes again when it is missing or names another name, version, commit or tree (read from its
   `package` field); a report for this tree that fails is refused, not made again. `--check-url URL` must serve the
   report's bytes already (an anonymous https GET, redirects only to https, at most 16 MB). Without it the repository
-  must be on GitHub, and the report becomes the asset `undine-check.json` of the tag's release: `gh release upload`
-  (`--clobber`, said in the question, when the release has one with other bytes), `gh release create TAG --verify-tag`
-  when the tag has no release yet; a draft release is refused. That is skipped when the asset's URL serves these bytes
+  must be on GitHub, and the report becomes the asset `undine-check.json` of the tag's release: `gh release upload`,
+  never with `--clobber`, or `gh release create TAG --verify-tag` when the tag has no release yet; a draft release is
+  refused. An asset with other bytes is never replaced, since a line in some index (or an open pull request) may link
+  it by its SHA-256 and a published version is never fixed: publish refuses, saying to publish with the report it
+  serves, to give `--check-url`, or, when no line links it, to delete it (`gh release delete-asset`). That is skipped when the asset's URL serves these bytes
   already, and after an upload the URL is read back anonymously. The line (`check: {url, sha256}`) is appended to the
   package's file of the index copy in a temporary bare repository by plumbing (no checkout, hook, attribute or
   autocrlf), committed as the person onto the index's default branch (`git ls-remote --symref URL HEAD`), on the
@@ -1616,16 +1622,21 @@ repository and index local, none touching GitHub):
   else, on a GitHub index with gh, to the index itself when `gh repo view --json viewerPermission` says ADMIN,
   MAINTAIN or WRITE (decision 25), otherwise to the person's fork `<login>/<repo>` (made with `gh repo fork
   --clone=false`, an asked write, when it does not exist; a repository of that name that is not a fork of the index
-  is refused with a hint to give `--push-url`); else to the index URL. A branch there with the same package file is
-  not pushed again; one with another file is refused (merge or close its pull request and delete it). The pull request
+  is refused with a hint to give `--push-url`); else to the index URL. A branch there whose only change from the
+  index (`git diff --name-only` from its merge base) is the package file, with these bytes, is not pushed again; one
+  with another file, or that changes anything else, is refused (merge or close its pull request and delete it). One
+  already merged (its commit an ancestor of the index's: GitHub keeps a merged head branch unless auto-delete is on,
+  so a yank, its un-yank and a yank again meet it) is replaced by an asked `git push
+  --force-with-lease=refs/heads/BRANCH:<its commit>`, which loses nothing. The pull request
   is `gh pr create` from `owner:branch` when the push repository's owner is not the index's; one open already from
   that owner is reported, not made again (gh's `--head` matches the branch name in every fork, so another owner's is a
-  warning, and replacing a release asset another open pull request may link is refused). Without gh, or for an index
+  warning). Without gh, or for an index
   not on GitHub, publish prints the branch, where it was pushed and, on GitHub, the compare URL. The body is
   `checkreport.summary`: the package, the link and SHA-256 (never cut), the evidence said as the publisher's run, per
   cell the symbol, netlist, DRC, LVS and specs, waivers with their reasons, spec results, semver, the code blocks and
-  RTL the trust rule refuses, warnings; every value the publisher wrote is an inline code span, so none links, loads
-  an image or mentions anyone, and past 60 000 characters lists are cut. A yank's body says what yanking does, the
+  RTL the trust rule refuses, warnings; every value the publisher wrote is an inline code span, a count a plain
+  integer (else `-`), a check's state one of a fixed list, and the link's URL percent-encoded where Markdown would end
+  it, so none links, loads an image or mentions anyone, and past 60 000 characters lists are cut. A yank's body says what yanking does, the
   `--reason`, the gh login as the requester, and the line as it now reads. Each write is printed (`will run: ...`) and
   asked y/N; without a terminal it is refused unless `--yes`, EOF is no, and a write declined stops (exit 1), saying
   what ran before it; `--dry-run` prints each `would run:` command and the body and runs none (`pkg check`, when it
@@ -1635,9 +1646,13 @@ repository and index local, none touching GitHub):
   repositories, the anonymous GET replaced: the phase 5 rows "publish refuses without a passing report for this tree,
   and the PR body links the report with its SHA-256", "publish refuses a tree the repository does not serve" and "tag
   `<name>-v<version>` in a repository of two packages", and the owner's direct push, the fork, a dry run, each write
-  asked, re-runs, a branch or another's pull request a new report would break, the name rule, an empty index, no git
-  identity, a file index without gh and `--check-url`, yank and un-yank on a file with a CRLF line and no final
-  newline, and the summary's escaping.
+  asked, re-runs, a new report for an asset that serves other bytes, a release the tag has already (upload, no
+  `--clobber`), a draft, an asset nobody can read, no gh, an existing fork, a repository that is not one, a fork
+  GitHub makes later, `--push-url`, a branch that changes more than the package file, the index copy moving while
+  `pkg check` runs, the name rule, an empty index and one of a newer format, no git identity, a file index without gh
+  and `--check-url`, yank and un-yank on a file with a CRLF line and no final newline, a yank again after an un-yank
+  with both merged branches left, `fetch_url` (https only, 404 and 410 as nothing there, the size limit), and the
+  summary's escaping.
 
 Still to build in phase 5: the index CI (`pkg index check` and its workflow file), the cell-level update report with
 `[renames]`, and refreshed layout copies in `dep_update` (after phase 4).

@@ -701,6 +701,7 @@ def _message(p) -> str:
 
 SUMMARY_MAX = 60_000                     # GitHub takes a pull request body of at most 65 536 characters
 _CELL_MAX = 200
+_STATES = ("not_run", "error", "incomplete", "queued", "running")     # a check's states besides done
 
 
 def _code(value, table: bool = False, limit: int = _CELL_MAX) -> str:
@@ -718,18 +719,31 @@ def _code(value, table: bool = False, limit: int = _CELL_MAX) -> str:
 
 
 def _state(x: dict | None) -> str:
-    """One check's entry in a word: passed / failed once it ran, - when it does not apply, else its state."""
+    """One check's entry in a word: passed / failed once it ran, - when it does not apply, else its state, one of
+    _STATES ('other' for any other: the word is the publisher's, so only a known one is shown)."""
     if not isinstance(x, dict) or not x.get("applies"):
         return "-"
     if x.get("state") == "done":
         return "passed" if x.get("passed") else "failed"
-    return str(x.get("state") or "not_run")
+    state = x.get("state") or "not_run"
+    return state if state in _STATES else "other"
+
+
+def _num(value) -> str:
+    """A count of the report: a plain integer, else '-' (nothing the publisher wrote reaches Markdown as text)."""
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else "-"
+
+
+def _link(url) -> str:
+    """`url` as a Markdown link destination that cannot end the link early or start another: <, >, (, ), [, ], \\,
+    backticks and white space percent-encoded."""
+    return "".join(f"%{ord(c):02X}" if c in "<>()[]\\` " or c.isspace() else c for c in str(url))
 
 
 def _drc_cell(x: dict) -> str:
     s = _state(x)
     if s in ("passed", "failed"):
-        s += f" ({x.get('counted')} of {x.get('total')} counted)"
+        s += f" ({_num(x.get('counted'))} of {_num(x.get('total'))} counted)"
     return s + (f", deck {_code(x.get('deck'), True, 60)}" if x.get("deck") else "")
 
 
@@ -778,11 +792,11 @@ def summary(report: dict, check: dict, line=None, *, warnings: list[str] = (), l
             f"| licence | {_code(lic.get('expression'), True)} |",
             f"| PDK | {_code(pdk.get('family'), True)} {_code(', '.join(pdk.get('variants') or []), True)}, built "
             f"with {_code(pdk.get('built_with'), True)} |",
-            f"| files | {files.get('count')} files, {files.get('bytes')} bytes |"]
+            f"| files | {_num(files.get('count'))} files, {_num(files.get('bytes'))} bytes |"]
     for d in report.get("dependencies") or []:
         head.append(f"| needs | {_code(d.get('package'), True)} {_code(d.get('req'), True)} -> "
                     f"{_code(d.get('resolved'), True)} |")
-    head += ["", f"Check report: [{FILE}]({check['url']}), SHA-256 `{check['sha256']}`.", "",
+    head += ["", f"Check report: [{FILE}]({_link(check['url'])}), SHA-256 {_code(check['sha256'])}.", "",
              "The evidence is the publisher's own run of `undine pkg check` in their project "
              f"({_code((report.get('publisher_project') or {}).get('name'))}/"
              f"{_code((report.get('publisher_project') or {}).get('lib'))}; the job ids are in the report). The index "
@@ -799,7 +813,7 @@ def summary(report: dict, check: dict, line=None, *, warnings: list[str] = (), l
                     f"{_state(e.get('netlist'))} | {_drc_cell(e.get('drc') or {})} | {_lvs_cell(e.get('lvs') or {})} | "
                     f"{_specs_cell(e.get('specs') or {})} |")
     sections.append(("### Cells", rows))
-    waivers = [f"- {_code(c)}: {_code(w.get('rule'))} ({w.get('count') if w.get('count') is not None else '-'}): "
+    waivers = [f"- {_code(c)}: {_code(w.get('rule'))} ({_num(w.get('count'))}): "
                f"{_code(w.get('reason'))}" for c, e in cells.items() for w in (e.get("drc") or {}).get("waived") or []]
     sections.append(("### Waivers", waivers or ["none"]))
     specs = []
@@ -819,12 +833,12 @@ def summary(report: dict, check: dict, line=None, *, warnings: list[str] = (), l
     sections.append(("### Semver", sem))
     code = report.get("code") or {}
     blocks, rtl = code.get("blocks") or [], code.get("rtl") or []
-    flagged = [f"- {_code(b.get('cell'))} {_code(b.get('where') or b.get('file'))} line {b.get('line')} "
+    flagged = [f"- {_code(b.get('cell'))} {_code(b.get('where') or b.get('file'))} line {_num(b.get('line'))} "
                f"({_code(b.get('kind'))}): {_code(b.get('path') or b.get('text'), limit=120)}: {_code(b.get('why'))}"
                for b in blocks if b.get("refused")]
     for x in rtl:
         if x.get("refused"):
-            flagged += [f"- {_code(x.get('path'))} line {f.get('line')} ({_code(f.get('kind'))}): "
+            flagged += [f"- {_code(x.get('path'))} line {_num(f.get('line'))} ({_code(f.get('kind'))}): "
                         f"{_code(f.get('path') or f.get('text'), limit=120)}" for f in x.get("findings") or []]
     n = sum(1 for b in blocks if b.get("refused")) + sum(1 for x in rtl if x.get("refused"))
     sections.append(("### Code blocks and RTL", [

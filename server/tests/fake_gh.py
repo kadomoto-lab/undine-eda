@@ -39,6 +39,10 @@ elif cmd == ["repo", "view"]:
         print(json.dumps({{"viewerPermission": st["permission"]}}))
     else:
         fork = st["forks"].get(slug)
+        if fork is not None and fork.get("pending"):                 # GitHub still making it
+            fork["pending"] -= 1
+            save()
+            fork = None
         if fork is None:
             fail(f"GraphQL: Could not resolve to a Repository with the name '{{slug}}'.")
         owner, name = fork["parent"].split("/")
@@ -49,7 +53,7 @@ elif cmd == ["repo", "fork"]:
     slug = st["login"] + "/" + parent.split("/")[1]
     path = st["fork_paths"][slug]
     subprocess.run(["git", "clone", "-q", "--bare", st["repos"][parent], path], check=True)
-    st["forks"][slug] = {{"parent": parent, "path": path}}
+    st["forks"][slug] = {{"parent": parent, "path": path, "pending": st.get("fork_delay", 0)}}
     save()
     print("https://github.com/" + slug)
 elif cmd == ["release", "view"]:
@@ -101,7 +105,8 @@ WRITES = (("release", "create"), ("release", "upload"), ("repo", "fork"), ("pr",
 
 class FakeGh:
     """The fake's state: `repos` {slug: local path} of the repositories gh knows, `permission` the person's on each,
-    `fork_paths` {slug: path} where a fork is cloned, `forks`, `releases`, `prs`."""
+    `fork_paths` {slug: path} where a fork is cloned, `forks`, `releases`, `prs`; `fork_delay` the number of
+    `repo view`s of a new fork that do not find it yet (GitHub makes a fork asynchronously)."""
 
     def __init__(self, root: Path, monkeypatch, *, login: str = "me", permission: str = "READ"):
         self.dir = Path(root) / "gh-state"

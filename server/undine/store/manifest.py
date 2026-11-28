@@ -653,16 +653,28 @@ def _read(p: Path) -> bytes:
 
 def renames_between(m: Manifest | None, after: Version | None, upto: Version | None) -> dict[str, str]:
     """{old cell: newest name} of m's [renames] for the versions v with after < v <= upto (None: no bound), applied in
-    version order: a -> b at 1.1.0 then b -> c at 1.2.0 gives {a: c, b: c}. The one rule the update report and pkg
-    check's semver report share."""
+    version order, each version's table at once (a swap {a = "b", b = "a"} swaps): a -> b at 1.1.0 then b -> c at
+    1.2.0 gives {a: c}. A name that ends as it began is dropped, and so is a pair whose new name two old names take
+    (it says nothing that can be told). The one rule the update report (store/celldiff.py) and pkg check's semver
+    report share."""
     out: dict[str, str] = {}
     for ver, table in sorted((m.renames if m is not None else {}).items(), key=lambda kv: kv[0]):
-        if (after is not None and not after < ver) or (upto is not None and upto < ver):
+        try:
+            if (after is not None and not after < ver) or (upto is not None and upto < ver):
+                continue
+        except TypeError:
             continue
-        for a, b in (table or {}).items():
-            out = {k: (str(b) if v == a else v) for k, v in out.items()}
-            out.setdefault(str(a), str(b))
-    return out
+        table = table or {}
+        now = set(out.values())
+        nxt = {k: str(table.get(v, v)) for k, v in out.items()}
+        for a, b in table.items():
+            if str(a) not in now and str(a) not in nxt:
+                nxt[str(a)] = str(b)
+        out = {k: v for k, v in nxt.items() if k != v}
+    seen: dict[str, int] = {}
+    for v in out.values():
+        seen[v] = seen.get(v, 0) + 1
+    return {k: v for k, v in out.items() if seen[v] == 1}
 
 
 def from_files(files: dict, where: str) -> Manifest | None:

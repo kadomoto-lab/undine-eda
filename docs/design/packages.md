@@ -494,7 +494,7 @@ Against the previous version it reports **semver changes**: an exported cell rem
 positions or pin layers (it breaks a consumer's placement and routing) needs a major version (minor before 1.0); a new
 cell needs a minor version; another layout change needs at least a patch. A spec result that changed is listed too.
 
-*Implemented (phase 5):* `pkg check` makes the semver report (store/semvercheck.py, store/celldiff.py,
+*Implemented (phase 5):* `pkg check` makes the semver report (store/semvercheck.py, store/semverdiff.py,
 layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only the built-in profile and KLayout.
 - **The previous version** is the index's newest lower version that is neither yanked nor a pre-release, its tree read
   from the store when every object is there, else from the publisher's repository when it has the commit (no
@@ -549,7 +549,7 @@ rules, the code-block and RTL listing, and the report check (the linked file's S
 the line's commit and tree and passes). DRC and LVS in the index CI, which needs the PDK there (1.1 GB per sky130
 variant), come later ([Decisions](#decisions) 9).
 
-*Implemented (phase 5, so far):* `pkg init`, `pkg pack` and `pkg check` (store/pkgsource.py, store/checkreport.py,
+*Implemented (phase 5):* `pkg init`, `pkg pack` and `pkg check` (store/pkgsource.py, store/checkreport.py,
 checks/pkgcheck.py). `pkg check` writes the report with the checks that need no PDK, then runs the symbol check, the
 netlist, DRC (the KLayout deck with `[checks]`, plus Magic's `drc(full)` where the profile says `magic_drc`), LVS and
 the exported cells' specs in a scratch project made from the tag's tree, `<project>/.undine/check/<name>-<version>/work/`,
@@ -573,6 +573,55 @@ it (today's `used_by`); layout copies that still have the old geometry, found by
 records `src: {"lib": "analog_ip", "package": "analog_ip@1.2.0", "tree": "sha256:..."}` (copies made before that are
 matched by their content `sha` against the old version's cell); and the results that become outdated.
 
+*Implemented (phase 5; store/celldiff.py, store/renamerefs.py, store/depreview.py, store/checkreport.py, pkgcli.py,
+Changesets.rewrite_refs):* `celldiff.cells` compares a package's two trees from the store's objects, per cell: renamed
+rows first (so no cut drops one), then removed, changed and added, each by name. A cell the old tree has and the new
+one lacks, which the `[renames]` between the two versions names and whose new name the new tree has (and the old did
+not), is `renamed` (`from` the old name). Its files are compared with the old name's suffix by suffix (`comp.sym` with
+`comparator.sym`), so `views` lists what differs and a pure rename has `views: []`. `renames_between` composes the
+newer manifest's tables for the versions crossed, each version's pairs at once (a swap `{a = "b", b = "a"}` swaps;
+`a`→`b` then `b`→`c` gives `a`→`c`; a name renamed back is dropped). A rename whose old name the new tree still has
+(a swap) is not a `renamed` row: both cells are changed rows, no reference to it is rewritten (the old symbol is still
+there, so nothing is broken, but an instance of `a` now places what `b` was), and the package row lists it in
+`renamed_in_place` (`{from, to, placed}`), which `pkg update` prints as `~ a renamed b, but both names remain (a
+swap)` for the person to check the schematics placing it. A downgrade takes the older manifest's tables and
+inverts them, so going back from 1.1.0 to 1.0.0 reports `comparator` renamed back to `comp`. A changed symbol has
+`symbol: {added, removed, moved, dir}` (its pins by name), a changed intent `intent: {specs_added, specs_removed,
+specs_changed}` (its spec items by id; an intent file that does not parse, uses YAML aliases or whose `items` is not
+a list compares as unknown). A layout file holds its top cell's name, so a renamed layout always differs in
+its bytes. Its geometry is compared with the cell renamed (KLayout's `LayoutDiff`): the same geometry is no change, and
+when it cannot be compared the row says `layout: {changed: null, why}` without listing the layout view. Each cell row
+has `exported` (a manifest without `[exports]` exports every cell; a removed cell's from the old manifest) and
+`placed_by`, the project's schematics that place
+it (its old name for a renamed cell; read as text, parsed only when they name the package, never an embedded symbol).
+The package row has `renamed`: every rename with `placed`, the number of schematics placing the old name, never cut.
+`used_by` names a renamed cell `comp (renamed comparator)`, in the review and in `deps.update`'s report alike (a
+package that moved with the named one too).
+Spec results come from the check reports the two versions' index lines link, as the store holds them (an object named
+by the report's SHA-256): the review never fetches one. `specs_state` says per side `stored`, `no_link`,
+`not_in_store` or `invalid: <why>` (`checkreport.verify` against the lock entry's package, version, commit and tree),
+or `index_busy` while the index copy is being refreshed (the review never waits for it). `<why>` quotes the report,
+so it is package text: control characters made spaces and bounded, as the review keeps every package text. A report
+whose `pdk` is not a table gives `specs_note` PDK `unknown`, and a package whose cells cannot be compared at all gets
+`cells_error` on its own row instead of failing the whole review.
+With both stored, a cell row's `specs` lists each spec whose status or value differs, or that only one report has, as
+`{id, from: {status, value, margin}, to}`. A cell whose files did not change but whose results did gets a row of its
+own (`views: []`). `specs_note` says these are the publisher's runs on its PDK (`built_with`), not the consumer's.
+`pkg update` fetches the reports best effort first (`checkreport.fetch` and `keep`; `--no-reports` does not). A kept
+review that found a report missing is made again once that report is in the store.
+The rewrite is `renamerefs`, from the state: references of the project's own schematics to `<dep>/<old>.sym` that the
+locked manifest's `[renames]` explains (every version up to the locked one, composed) and whose symbol the locked tree
+no longer has. A changeset and `pkg update` also pass the lock before the update (a changeset: the lock before each of
+its dependency operations, so an update taken back in the same changeset finds the downgrade's renames). That adds a
+downgrade's renames and compares the old and new symbols' pins (`pins_differ`). Each instance's `sym` is set to `<dep>/<new>.sym`, nothing
+else, the file written as Undine writes a schematic. Each schematic gets one `rewrite_refs` record in its library's log
+(`args: {dep, renames, version}`), all one operation; Undo takes one schematic's rewrite back. Not rewritten: dependency
+libraries' schematics, embedded symbols, symbols, intents and layouts. A rename to a cell the package lacks is listed
+(`unknown`), and, beside a reference found, an intent naming the old cell or a layout copy of it (a layout cell of
+that name in a library placing it) is listed (`other`) for the person. A layout copy of
+a renamed cell is the refresh's (below), which lists it (`renamed`) rather than renaming it. "The results that become outdated" are the checks' freshness,
+as for any change (phase 4 evidence).
+
 **Refreshing layout copies.** Placing a package cell copies its layout into the consumer, and placing or syncing it
 again does not replace a cell the layout already has under that name. So `dep_update` also refreshes the copies: each
 copied cell whose origin is the old version is replaced in the changeset by the new version's cell under the same
@@ -581,6 +630,30 @@ has edited since (its content no longer equals the old version's cell) is not re
 The review shows each refresh as a layout diff; the DRC and LVS of the consumer cells that place it are outdated
 (their layout hash changed) and are re-run in the changeset. Without this, the schematic and the LVS reference would
 come from the new version while the layout kept the old geometry.
+
+*Implemented (phase 5; layouts/refresh.py, LayoutDB.refresh_copies, Changesets._refresh_copies, deps.copy_origin,
+the review's Layout copies list in web/src/panels/DepReview.tsx):* placing a dependency's cell (the place-from route,
+the agents' placement) records the copy's origin, `src: {"lib", "package"?, "tree"?, "commit"?}` from the lock entry
+(deps.copy_origin), on each cell it brings in, with `"cell"` the source's name when the copy has another (`unit$1` of
+`unit`). After a changeset's `dep_update` (the person's, an agent's, a fetch's replay) the refresh runs for each lock
+entry the update moved: the two versions' layout cells read from the store's trees (depreview.tree_dir), and in each
+of the working copy's own libraries the copies found by their origin (refresh.origins over the log's records in
+effect, the floor's too; a cell with no origin record named as an old cell counts, as a copy made before origins were
+recorded; one made empty, a PCell variant or a standard cell never does). The match is by content with the cells under
+it (`tree_content`), not the recorded flat `sha` (which names children by their consumer names, so a subcell copied as
+`via$1` or edited inside would be missed): a copy equal to the new version's cell is unchanged, one equal to the old
+version's is replaced, any other is kept, `edited` when its origin is the old version, `other_version` when another,
+`differs` when none is recorded. Each copied cell is refreshed in place, children first, so an unedited subcell copy
+keeps its name (and a `$n` copy whose origin names the source cell is refreshed too, never orphaned); `name$1` is made
+only for a subcell whose consumer cell of that name is not refreshed. An unedited copy that a kept copy places is
+`held` (replacing it would change the kept one). A cell the new version lacks is kept, `renamed` (with the name to
+place) when `[renames]` says so, else `removed`; without the old tree in the store every copy is `no_old_tree`. The
+replacement is import_cells' (each old shape and instance out, the new ones in), recorded as `op: dep_update` layout
+records in the update's operation, `args.refresh` with `placed_by`, the cells above it, which `_changed_cells` counts
+as changed layouts, so their DRC and LVS slots are required, and `src`, the new origin, which the next update reads.
+The note `dep_refresh` in the project log keeps the outcome for the review row's `refresh` (the evidence's manifest
+copies it, `refresh`). A copy keeps its own meta information: effects have no meta kind, so a restore could not take
+a change of it back.
 
 ## PCell variants and PDK versions
 
@@ -687,7 +760,8 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   operations back newest first (project.json key by key, undine.lock as it was), records that as one `restore` record
   of the project log and installs from the store (an offline sync of the working copy); while an operation of the
   changeset still fetches, a restore is Busy rather than waiting (the operation waits for the changesets' lock that
-  the restore holds). `dep_update`'s refresh of layout copies is not built yet.
+  the restore holds). `dep_update` refreshes layout copies in the same operation (*Implemented (phase 5)* in
+  [Cells across versions](#cells-across-versions)).
 - The review shows the lock diff, the update report above, licences, the download size, and the package's code blocks
   and RTL files (see [Security](#security)).
   *Implemented (phase 4, store/depreview.py; Changesets.get's `deps`; the review's Dependencies section,
@@ -751,8 +825,9 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   licences and no code; its Fetch is `pending_deps`'. `get_changeset` gives agents the same rows in short
   (`dependencies`: counts with what it leaves out, the first refused findings, a trust note in words) with the DATA
   rule. The Files tab's `other` entries for `project.json` and `undine.lock` carry `deps`, their `depmerge.diff`
-  (history.diff, so History's diff of a commit has it too). Not built: the update report's spec results and
-  outdated results (the checks' freshness says those), and `dep_update`'s refresh of layout copies (the phase 5 row).
+  (history.diff, so History's diff of a commit has it too). Not built: outdated results (the checks' freshness says
+  those). *Phase 5:* `dep_update`'s refresh of layout copies (the row's `refresh`), the update report's cells, renames
+  and spec results, and `deps_renames` in the changeset's GET, are in [Cells across versions](#cells-across-versions).
 - **Adopting** merges `project.json` (`libraries`, `indexes`, `pdk`) and `undine.lock` entry by entry, then resolves
   again; when the merged requirements do not resolve, or the merged lock does not satisfy them, the adopt is refused
   with the reason. Then it installs in the project from the store; nothing is fetched at adopt. This is new: today
@@ -888,6 +963,7 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   | `pkg search TEXT`, `pkg info NAME[@VER]` | from the index clones |
   | `pkg add PROJECT NAME[@REQ] [--as LOCAL] [--index I]` | resolve, fetch (asks first), lock, install |
   | `pkg update PROJECT [NAME] [--to VER] [--dry-run]`, `pkg lock`, `pkg outdated`, `pkg tree`, `pkg why NAME` | `lock` re-resolves without fetching |
+  | `pkg renames PROJECT [NAME] [--from VERSION] [--rewrite]` | references to cells a dependency renamed (phase 5) |
   | `pkg remove`, `pkg sync [--offline] [--from-vendor DIR]`, `pkg licenses` | `sync` installs the lock as it is |
   | `pkg vendor PROJECT DIR` | the locked trees and their licences, for a tapeout bundle |
   | `pkg init`, `pkg check`, `pkg pack`, `pkg publish`, `pkg yank NAME@VER` | publishing |
@@ -903,6 +979,16 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   `POST /api/p/{p}/pdk/fetch` and `GET .../pdk/fetch/{job}`; `/deps/sync` takes `{offline}` and `/deps/lock`
   re-resolves; all in the [HTTP API](../reference/api.md#pdk-fetch). There is no route for `lib lock --format 2` or
   `pdk verify --pin`: the command line only, in phase 1.
+  *Implemented (phase 5):* `POST /api/p/{p}/changesets/{id}/deps/rewrite-refs {name?, reason?}` rewrites the working
+  copy's references to renamed cells (`Changesets.rewrite_refs`): `{changeset, op, rewritten, left, unknown, other}`.
+  It is 403 on the baseline, 404 for no such changeset, 400 for a `name` that is no dependency, and 409 `busy` while
+  another writer holds the lease or a dependency operation holds the working copy's dependency lock (taken without
+  waiting, so the lock cannot move under the plan). An open changeset's GET gives `deps_renames {refs, refs_more,
+  unknown, other}` when one of its operations renamed cells. The one-click `POST /deps/changeset` update answers
+  `report` (the review's packages and `used_by`). When the project places cells it renamed, `rewrite_refs: true`
+  rewrites them before the adopt; otherwise the changeset is not adopted (`status: "open"`, `kept_open:
+  "renamed_refs"`, `deps_renames`), and the person reviews it and clicks **Rewrite references** there. A confirmed fetch
+  job carries `rewrite_refs` in its request and answers the same way.
 - **Confirmation token.** A fetch, an index refresh and a PDK fetch over HTTP need one. The UI asks for it with
   `POST /api/confirmations {kind, url, commit, tree}` only after the person clicks in a dialog that shows the URL,
   size and licence; the token is single-use, lives five minutes, is bound to that exact (URL, commit, tree) (for a
@@ -977,6 +1063,11 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   `needs_fetch` with the needs. Each result carries `data_rule`. The system prompt, the MCP instructions and the skill
   (`references/dependencies.md`) carry the DATA rule for package and index text. No tool, `undine call` command, client
   method or agent code asks for, carries or returns a token (`test_api_phase1.py`, `test_agent_phase2.py`).
+  *Implemented (phase 5):* `rewrite_renamed_references {name?, reason}` (a write, a reason required, refused in
+  `batch`) runs `Changesets.rewrite_refs` in the agent's changeset and returns `rewritten`, `left` (instances whose new
+  symbol's pins differ), `unknown`, `other` and `data_rule`. `get_changeset` gives `renamed_refs` (a count), the first
+  references and `next` when the working copy places renamed cells, and each package row's first `cells` and `renamed`.
+  `propose_dependency`'s installed update gives `renamed_refs` and `next` too. The person's adopt is the agreement.
 
 ## Migration
 
@@ -1114,6 +1205,13 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   removed under its exclusive lock, so no part of the fetch stays (`FetchTooBig`).
 - Index lines are checked (schema, name rules, URL schemes, hash format) before use; a tree is installed only after it
   matches the lock or the index.
+- **Check reports a consumer fetches** (phase 5). An index line's `check` URL comes from an index, so it is not
+  trusted. Only the command line fetches one (`pkg update`, best effort; `--no-reports` skips it), never a review and
+  nothing over HTTP. The URL must be https. The fetch follows no redirect to another scheme or host and reads at most
+  5 MB (`checkreport.FETCH_MAX`). The bytes are kept only when their SHA-256 is the line's, and they go into the store
+  under its shared lock. `UNDINE_OFFLINE=1` fetches none. A review reads the report only after
+  `checkreport.verify` accepts it for the locked package, version, commit and tree. Its text is shown as data
+  (`depreview.data`). `store gc` removes report objects, which no tree names: a review after one says `not_in_store`.
 - **Fetches a person confirms.** *Implemented (phase 1), for PDKs only:* a PDK fetch over HTTP needs the
   single-use confirmation token, bound to the project and the exact plan (family, variant, full commit, libraries,
   ciel source, root), which only the browser's dialog asks for after the person's click; from HTTP only ciel's default
@@ -1163,7 +1261,7 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
 | 2. Manifest and resolution | `undine-package.toml`; transitive dependencies from manifests (still git URLs); project-wide local names, a package installed under each; cell-name disjointness; PDK compatibility; the trust rule for code blocks and RTL | diamond installs once; conflicting requirements name both chains; two packages with a `comparator` are refused naming both; a local alias resolves, also with the Xschem netlister backend; two libraries giving one local name different packages are refused; an incompatible PDK is refused; a dependency cell with `.control` or an absolute `.include` is refused until trusted | **Done**, see [Phase 2 status](#phase-2-status) |
 | 3. Index | index format, several indexes, the default index created (`kadomoto-lab/undine-index`), `pkg search / info / add / update / lock / outdated / tree / why`, version ranges, yank, remote-host policy and fetch size limit, library browser Packages section; `pkg licenses`, `pkg vendor` (also run by the tapeout export) and `pkg sync --from-vendor` | a `file://` index in a temporary directory; yanked skipped but kept when locked; private index named in `project.json`; a dependency without `index` comes from the declaring package's index; one name from two indexes refused; an unlisted host refused over HTTP without confirmation; a fetch over the size limit stopped; a vendored bundle, with the package repository deleted and the store emptied, installs the project again offline through `sync --from-vendor` with the locked trees; a vendored file changed by hand is refused; the tapeout bundle has `vendor/` and `report.json` lists it | **Done**, see [Phase 3 status](#phase-3-status) |
 | 4. Changesets and agents | dependency operations in changesets, review of a dependency change (code blocks and RTL listed), the confirmation token, the notice after a fetch, agent tools with the DATA rule, the merge rule for `project.json` and `undine.lock` in the git merge driver (`merge.md` updated), evidence with package and PDK information outside `key` and model files and profile fields inside it | add in a changeset, adopt, restore; an agent's add records *needs fetch*, never fetches, and continues after the person's fetch; no tool returns a token; two changesets adding different packages adopt in either order; conflicting requirements are refused at adopt; an update that changes one cell outdates only results that use that cell; a README change outdates nothing | **Done**, see [Phase 4 status](#phase-4-status) |
-| 5. Publishing | `pkg init / check / pack / publish / yank`, `[checks]`, the check report and its link in the index line and PR, semver report, spec results in the report, `[renames]`, cell-level update report, refreshed layout copies, index CI workflow (no DRC / LVS) | publish refuses without a passing report for this tree, and the PR body links the report with its SHA-256; the index CI refuses a report whose SHA-256, commit or tree differs from the line; a renamed cell is reported as renamed and references rewritten; a removed pin or a moved layout pin needs a major version; a waived rule passes `check` and is shown; publish refuses a tree the repository does not serve; tag `<name>-v<version>` in a repository of two packages; after an update the copied cell is refreshed in the changeset and its LVS is outdated, and an edited copy is listed, not replaced | **In progress**, see [Phase 5 status](#phase-5-status) |
+| 5. Publishing | `pkg init / check / pack / publish / yank`, `[checks]`, the check report and its link in the index line and PR, semver report, spec results in the report, `[renames]`, cell-level update report, refreshed layout copies, index CI workflow (no DRC / LVS) | publish refuses without a passing report for this tree, and the PR body links the report with its SHA-256; the index CI refuses a report whose SHA-256, commit or tree differs from the line; a renamed cell is reported as renamed and references rewritten; a removed pin or a moved layout pin needs a major version; a waived rule passes `check` and is shown; publish refuses a tree the repository does not serve; tag `<name>-v<version>` in a repository of two packages; after an update the copied cell is refreshed in the changeset and its LVS is outdated, and an edited copy is listed, not replaced | **Done**, see [Phase 5 status](#phase-5-status) |
 | 6. PDK profiles | `profile.toml` per family with `schema` and `undine`, formula registry, profile packages in the index with expected PDK tree hashes, compatibility tags, `pcell.SUPPORTED` / `pixi.toml` / `setup.sh` read from them | data profile equals today's `Profile` for sky130, GF180, IHP; an unknown field is refused; a changed deck option outdates DRC results and a changed profile field no job reads (`label`, `limits`) does not | **In progress**, see [Phase 6 status](#phase-6-status) |
 
 ### Phase 0 status
@@ -1518,12 +1616,11 @@ the jobs' trust rule, a PDK model include not refused), and the web tests `Chang
 `gitItems.test.ts`.
 
 Phase 4 is done. `dep_update`'s refresh of layout copies, in [Cells across versions](#cells-across-versions),
-is the phase 5 row's ("refreshed layout copies"): an update still leaves a copied cell's old geometry, which the review
-lists among the cells that use it.
+is the phase 5 row's ("refreshed layout copies"), built in phase 5.
 
 ### Phase 5 status
 
-Built so far (store/manifest.py, store/spdx.py, store/index.py, store/pkgsource.py, store/checkreport.py,
+Built (store/manifest.py, store/spdx.py, store/index.py, store/pkgsource.py, store/checkreport.py,
 store/trust.py, store/publish.py and undine/pkgcli.py; tests in `test_manifest.py`, `test_pkg_index.py`,
 `test_pkg_publish.py` and `test_pkg_publish_pr.py`, every
 repository and index local, none touching GitHub):
@@ -1605,7 +1702,7 @@ repository and index local, none touching GitHub):
   waived rule passes with its job ids, a second check reuses them, `--timeout` cancels a job and leaves no tool running when it returns, an LVS
   mismatch, an extra deck and a missing Magic are problems).
 
-- **The semver report** (store/semvercheck.py, store/celldiff.py, layouts/layoutpins.py; `semver.needed_part`,
+- **The semver report** (store/semvercheck.py, store/semverdiff.py, layouts/layoutpins.py; `semver.needed_part`,
   `bump_part`, `enough`, `next_version`; `manifest.renames_between`, which `depreview` now calls; `pkg check
   [--previous VERSION|none] [--previous-report FILE]`), see [Publishing](#publishing). Tests: `test_semver.py` (the
   caret rule, the bump), `test_manifest.py` (renames over a range) and `test_pkg_semver.py` (the previous version from
@@ -1738,8 +1835,46 @@ repository and index local, none touching GitHub):
   dependency and a tree without manifest, the dependency solve, `--all`, what is not an index checkout, the download's
   https rule, the output's escaping and the workflow file.
 
-Still to build in phase 5: the cell-level update report with `[renames]`, and refreshed layout copies in `dep_update`
-(after phase 4).
+- **The cell-level update report with `[renames]`, and rewriting renamed references** (store/celldiff.py,
+  store/renamerefs.py, store/depreview.py, `checkreport.stored` / `spec_results` / `fetch` / `keep`,
+  `deps.update(dry=True)`, `Changesets.rewrite_refs` and the changeset GET's `deps_renames`, `POST .../deps/rewrite-refs`,
+  the one-click update's `rewrite_refs` and `kept_open`, the agent tool `rewrite_renamed_references`, `pkg update
+  [--dry-run] [--rewrite-refs] [--no-reports] [--json]` and `pkg renames [NAME] [--from VERSION] [--rewrite]
+  [--json]`, the review's cells, references and **Rewrite references** button in web/src/panels/DepReview.tsx, the
+  Update dialogs' **Rewrite references to renamed cells**). See [Cells across versions](#cells-across-versions). The required test is
+  `test_pkg_review.py::test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten`. More tests are in
+  `test_pkg_update_report.py` (the CLI report, a dry run that changes nothing, the rewrite from `pkg update
+  --rewrite-refs` and `pkg renames --rewrite`, renames never cut, renames composed across versions and a downgrade's
+  inverted, spec results from two stored reports, a missing, unlinked or foreign report said and never fetched by the
+  review, the fetch's https and SHA-256 rules, symbol pins, a renamed and changed cell, a renamed layout compared with
+  its cell renamed, swaps, a removed cell exported as the old manifest says, what a rewrite leaves alone, a rename to
+  a cell the package lacks, the CLI's rewrite refused while a dependency operation runs, two processes' appends to one
+  log, the command a downgrade prints rewriting its references, package text cleaned for the terminal, reports
+  fetched and their spec results shown, the fetch's redirect rule, a large store object named as a report not hashed,
+  a failed rewrite keeping another process's log records, a schematic changed under the rewrite refusing it). The
+  changeset tests are
+  in `test_pkg_review.py` (refusals, a downgrade rewritten back, an update taken back in the same changeset, Undo per
+  schematic, pins that differ left to check,
+  the one-click update kept open or rewritten, rewritten when it moved a package it brought too, kept open when its
+  review failed, a review made again once its report is stored and showing that report's spec results), the agent's in
+  `test_pkg_agents.py` and the web's in `ChangesPanel.test.tsx`.
+- **Refreshed layout copies in `dep_update`** (layouts/refresh.py, `LayoutDB.refresh_copies`, `Changesets._refresh_copies`,
+  `deps.copy_origin`, the review row's `refresh` and Layout copies list, the one-click update's `kept_open:
+  "layout_copies"`, the agent's `layout_copies`). See [Cells across versions](#cells-across-versions). The required tests
+  are `test_pkg_refresh.py::test_update_refreshes_the_copy_and_outdates_lvs` and
+  `::test_edited_copy_is_listed_not_replaced`; more there (the origin recorded at placement, two updates following
+  the origin and refreshing a `$1` copy in place, copies from before origins, a cell of its own, restore, no undo of a
+  refresh, a refresh after a restore in the gap changing nothing, removed, renamed and unused copies, the old tree
+  missing, a failed library listed with the update standing, the command line's update refreshing nothing, an agent's
+  update, the one-click update adopted, kept open, and refused on a project edit of the copy, the plan's rules) and
+  in `ChangesPanel.test.tsx`.
+
+Every item of the phase 5 row is built. What remains open: the semver report reads the previous version's spec
+results only from a local or given report, never from the report the previous version's index line links
+(`checkreport.fetch`, which `pkg update` uses, is not called by `pkg check`); a layout copy of a renamed cell is not
+renamed: the refresh keeps it (`renamed`, naming the cell to place) and the rewrite lists it (`other`); DRC and LVS in
+the index CI come later ([Decisions](#decisions) 9); and until undine-eda is public a fork's pull request to an index
+cannot install Undine in the index CI.
 
 Differences from the text above, and additions:
 
@@ -1780,8 +1915,8 @@ Differences from the text above, and additions:
   its pin's shapes is a fix. The outline is the prBoundary's when the cell itself draws one, else the drawn shapes' (a subcell's prBoundary among
   them) without texts. A cell
   placed by name that the package does not hold (a dependency's, a PDK's) is left out of the outline, with one warning.
-- The previous version's spec results come from a local or given report; the index line's linked report is read once
-  `pkg publish` fetches reports. A previous version found by tag has none unless its report is here.
+- The previous version's spec results come from a local or given report; the report the index line links is not
+  fetched. A previous version found by tag has none unless its report is here.
 - Publishing: `gh release create` is a fifth kind of write beside decision 25's four. A tag with no release gets one,
   with the report as its asset (asked; it creates no tag and pushes no commit); a draft release is refused, since its
   asset is not served without a login. The report's link is verified before the line is written: publish reads the
@@ -1807,6 +1942,54 @@ Differences from the text above, and additions:
   rules): the workflow runs on pull requests and on request. A pull request that edits the workflow runs its edited
   copy, so a change under `.github/` is a problem and the owner guards `.github/` (CODEOWNERS, branch protection).
   Until undine-eda is public a fork's pull request (which gets no secret) cannot install it.
+- The update report's spec results are those the store holds. The review never fetches a report, and over HTTP
+  nothing does: `pkg update` on the command line fetches them, `pkg add` does not. They are the publisher's runs on
+  its `built_with`, which the report says. `pkg update`'s `--to VER` is `--version REQ` (a requirement written to
+  project.json), as built in phase 3.
+- The browser's one-click Update cannot ask after showing the report, since it adopts at once. So its dialog has a
+  **Rewrite references to renamed cells** box. When the box is not ticked and the project places renamed cells, the
+  changeset is kept open for review instead of adopted. Whether it does is read from the working copy, not from the
+  review (one pending or failed says nothing), for every package the update moved.
+- The rewrite works from the state, not from the update. `pkg renames` therefore finds references after the fact,
+  but only those the locked manifest explains. A downgrade's renames are only in the newer version's manifest: a
+  changeset and `pkg update` have the lock from before, and `pkg renames NAME --from VERSION` (the version before,
+  its tree from the store) gives it back afterwards, which is what `pkg update` prints after a downgrade. NAME is any
+  name the lock places, a package another one brought in (no project.json entry) too.
+- A cell row's `placed_by` and the review's `used_by` are those at the review's time, like every kept review. The live
+  references are `deps_renames`, read at each GET when an operation renamed cells.
+- The refresh of layout copies runs after the update's record, not with it: `_DepGuard` lets its locks go before
+  KLayout reads any layout. The two versions' trees (from the store, the record's lock entries) are read with no
+  lock held, so a large package never holds up other changesets or schematic writes; a tree that only the working
+  copy's install holds is read under the lock. It then holds the changesets' lock (as a restore does, so a restore, an adopt or a discard
+  waits) and checks again that the changeset is open and the update still the last dependency record in effect with
+  the working copy's lock as it left it; else it changes nothing (`skipped`). The update and the refresh are one
+  operation (`live.operation_or_current`): the operation's `op.end` is a checkpoint, the record's `op.gseq` alone is
+  not (`replaced_by` and the review files stay keyed by the record's gseq, the `dep_refresh` note by it too). A failed
+  refresh never fails the update: each library is listed in `failed`, its error with the machine's paths (the
+  store, Undine's home, the project, the home directory) as placeholders, since the note is committed with the
+  design. `kept_count` and `refreshed_count` count every copy, so a listing cut at 50 never reads as copies kept.
+- A refresh record is no undo step: Undo stops at it in that cell (the lock moved with it, and the review's list
+  would no longer be true); a restore takes it back with the update.
+- The browser's one-click Update adopts at once, so it keeps the changeset open (`kept_open: "layout_copies"`) when
+  a copy was kept, a library failed or the refresh was skipped. Its adopt now merges layout cells too: an edit of a
+  copy in the project since the changeset opened is a merge conflict (409, the changeset kept open).
+- Only `dep_update` refreshes (a fetch's replay of an agent's update too), not `dep_add`, `dep_remove` or `pdk_set`.
+  `lib update` and `pkg update` change the project directly and refresh nothing; `used_by` finds copies by their
+  origin (refresh.copies_by_origin: a `$1` copy too) and says *not refreshed by this command*. An update in a
+  changeset only names the copy there (`_DepGuard.refreshes_copies`): its `refresh` says what became of it.
+- A refreshed copy's own meta information (a PCell variant's parameters) is not refreshed.
+- Each schematic's rewrite is its own record, so Undo takes one file back. A symbol group (one Undo for all) needs a
+  symbol as its source, and a rewrite has none.
+- The CLI writes the project's schematics and logs itself (`renamerefs.apply_direct`, the editors and logs held as a
+  multi-file symbol edit holds them) under the project's dependency lock (refused while a dependency operation
+  holds it). An operation log's append holds an flock on the log file from reading the last seq to the write, so the
+  CLI's records and a running server's never share a seq. A schematic that changed after the rewrite read it (a
+  server's edit) refuses the rewrite, and a failed rewrite takes only its own records out of the logs, so a server's
+  records appended meanwhile stay. A failed rewrite puts a schematic back only while it still holds what the rewrite
+  wrote, so one another process wrote since (a server's adopt) is left as that process wrote it. There is no lock a
+  server's schematic edits or adopt share with the CLI (an adopt's compare-and-swap refuses a schematic the rewrite
+  changed before its check), so the window between a check and a write remains: with a server running, the review's
+  button is the better way, and the rewrite is reviewed before it reaches the project.
 
 ### Phase 6 status
 

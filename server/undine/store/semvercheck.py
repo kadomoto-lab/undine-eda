@@ -1,5 +1,5 @@
 """The semver report of `pkg check` (docs/design/packages.md, Publishing: against the previous version): which version
-came before this one, what changed in the exported cells since (store/celldiff.py), the part of the version those
+came before this one, what changed in the exported cells since (store/semverdiff.py), the part of the version those
 changes need raised, and the spec results that changed. Needs no PDK installation, so it runs with --no-run too.
 
     given(text, version)             --previous parsed and checked (PreviousError, before any run)
@@ -295,7 +295,7 @@ def report(r, src, version: Version, tree, *, want, index_url: str, indexes: dic
 
 def _report(r, src, version: Version, tree, out: dict, *, want, index_url: str, indexes: dict, unread: set,
             offline: bool) -> dict:
-    from undine.store import celldiff
+    from undine.store import semverdiff
     prev, why, problem = find_previous(r, src, version, want, index_url=index_url, indexes=indexes, unread=unread,
                                        offline=offline)
     if problem is not None:
@@ -306,9 +306,9 @@ def _report(r, src, version: Version, tree, out: dict, *, want, index_url: str, 
     out["previous"] = {"version": str(prev.version), "source": prev.source, "commit": prev.commit, "tree": prev.tree,
                        "tag": prev.tag, "index": prev.index}
     out["_prev"] = prev                                     # for add_specs; dropped there
-    a = celldiff.Side(prev.version, prev.files, prev.manifest)
-    b = celldiff.Side(version, tree.files, src.manifest)
-    changes, warnings, problems = celldiff.compare(a, b)
+    a = semverdiff.Side(prev.version, prev.files, prev.manifest)
+    b = semverdiff.Side(version, tree.files, src.manifest)
+    changes, warnings, problems = semverdiff.compare(a, b)
     for w in warnings:
         r.warn("semver", w)
     out["renames"] = mf.renames_between(src.manifest, prev.version, version)

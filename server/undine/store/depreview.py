@@ -9,9 +9,14 @@ takes a server lock or waits for an index refresh), and the changeset keeps it, 
     packages     one row per lock entry whose content the operation changed (added, moved, removed): its package,
                  local names, version and commit before and after, its hash after (what a check's `about` names),
                  the licence (the manifest's, else the index copy's), the size (the index line's, else the files'
-                 bytes in the store), the files added, removed and modified, and per cell what changed (added,
-                 removed, renamed by the manifest's [renames], changed: which views), from the store's records
-    used_by      the cells of the project's own libraries that place a changed or removed cell (deps._used_by's rule)
+                 bytes in the store), the files added, removed and modified, and per cell what changed
+                 (celldiff.cells: renamed by the manifests' [renames] (a downgrade's too), removed, changed, added;
+                 the views that differ, a symbol's pins, an intent's specs, the layout), the project's schematics
+                 that place it (`placed_by`) and its spec results moved between the two versions' check reports as
+                 the store holds them (`specs`; never fetched: `specs_state` says what was there), from the store's
+                 records; `renamed` lists every rename with the schematics that place the old name, never cut
+    used_by      the cells of the project's own libraries that place a changed or removed cell (deps._used_by's rule,
+                 a renamed one as "comp (renamed comparator)")
     code         per package added or moved: its key (what a person trusts), every code block of its cells and every
                  RTL file with what the jobs' trust rule refuses in them (trust.listing with the PDK root and the
                  netlister's variables), for the packages that have any
@@ -38,11 +43,14 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from undine.store import cas, resolve
+from undine.store import cas, celldiff, resolve
 
 LISTED_PACKAGES = 10      # package rows a review records at most (the rest counted)
 LISTED_FILES = 20         # files per list (added, removed, modified) of a package
-LISTED_CELLS = 30         # cells per package
+LISTED_CELLS = 30         # cells per package (renamed ones first)
+LISTED_RENAMED = 100      # renames a package row lists (never cut by LISTED_CELLS)
+LISTED_PLACED = 5         # schematics placing a cell, per cell row
+LISTED_SPECS = 10         # spec results that moved, per cell row
 LISTED_USED_BY = 20       # cells that place a changed cell
 LISTED_BLOCKS = 20        # code blocks per review, over its packages
 LISTED_RTL = 20           # RTL files per review, over its packages
@@ -60,9 +68,7 @@ TRUST_CODE_TAKEN_BACK = ("trusted by its version now, so runs in this changeset 
                          "that trust back (other content under the same version), after which a run of it is refused "
                          "until a person trusts it again")
 
-_VIEWS = {".sch": "schematic", ".sym": "symbol", ".oas": "layout", ".gds": "layout", ".v": "rtl", ".sv": "rtl",
-          ".svh": "rtl", ".vh": "rtl"}
-_COMPOUND = {".netlist.yaml": "netlist", ".intent.yaml": "intent", ".intent.json": "intent"}
+SPECS_NOTE = "the publisher's runs on PDK {pdk}, from the check reports the index lines link"
 
 
 def data(v, n: int = TEXT):
@@ -114,67 +120,11 @@ def _bytes(files: dict[str, str] | None) -> int | None:
     return total
 
 
-def _view(path: str) -> tuple[str, str] | None:
-    """(cell, view) of a library file at the top of the tree, None for anything else (a README, a model file)."""
-    if "/" in path:
-        return None
-    for suffix, view in _COMPOUND.items():
-        if path.endswith(suffix):
-            return path[:-len(suffix)], view
-    p = Path(path)
-    return (p.stem, _VIEWS[p.suffix]) if p.suffix in _VIEWS else None
-
-
-def _renames(manifest, old: str | None, new: str | None) -> dict[str, str]:
-    """{old cell: new cell} of the new version's [renames] for the versions after `old` up to `new`
-    (manifest.renames_between; {} for a version that does not parse)."""
-    from undine.store import manifest as mf
-    from undine.store import semver
-    if manifest is None or not getattr(manifest, "renames", None):
-        return {}
-    try:
-        lo = semver.Version.parse(old) if old else None
-        hi = semver.Version.parse(new) if new else None
-        return mf.renames_between(manifest, lo, hi)
-    except (semver.SemverError, ValueError, TypeError):
-        return {}
-
-
-def _cells(a: dict[str, str] | None, b: dict[str, str] | None, renames: dict[str, str],
-           exports) -> tuple[list[dict], int]:
-    """Per cell, what an update did to it: {cell, do: add | del | mod | renamed, views, from?, exported}."""
-    def by_cell(files):
-        out: dict[str, dict[str, str]] = {}
-        for p, h in (files or {}).items():
-            if (cv := _view(p)) is not None:
-                out.setdefault(cv[0], {})[cv[1] + ":" + p] = h
-        return out
-    old, new = by_cell(a), by_cell(b)
-    rows: list[dict] = []
-    gone = set(old) - set(new)
-    for cell in sorted(set(old) | set(new)):
-        if cell in old and cell in new:
-            if old[cell] == new[cell]:
-                continue
-            keys = set(old[cell]) | set(new[cell])
-            views = sorted({k.split(":", 1)[0] for k in keys if old[cell].get(k) != new[cell].get(k)})
-            rows.append({"cell": cell, "do": "mod", "views": views})
-        elif cell in new:
-            was = next((o for o, n in renames.items() if n == cell and o in gone), None)
-            if was is not None:
-                rows.append({"cell": cell, "do": "renamed", "from": was,
-                             "views": sorted({k.split(":", 1)[0] for k in new[cell]})})
-            else:
-                rows.append({"cell": cell, "do": "add", "views": sorted({k.split(":", 1)[0] for k in new[cell]})})
-        elif renames.get(cell) not in new:
-            rows.append({"cell": cell, "do": "del", "views": sorted({k.split(":", 1)[0] for k in old[cell]})})
-    for r in rows:
-        r["cell"] = data(r["cell"])
-        if "from" in r:
-            r["from"] = data(r["from"])
-        if exports is not None:
-            r["exported"] = r["cell"] in exports
-    return _listed(rows, LISTED_CELLS)
+def _cells(fa: dict[str, str] | None, fb: dict[str, str] | None, renames: dict[str, str], exports,
+           old_exports=None) -> list[dict]:
+    """celldiff.cells over the store's objects of the two trees."""
+    return celldiff.cells(celldiff.Side.stored(fa), celldiff.Side.stored(fb), renames, exports,
+                          old_exports=old_exports)
 
 
 def _file_changes(a: dict[str, str] | None, b: dict[str, str] | None) -> dict | None:
@@ -271,7 +221,7 @@ def _index_license(e: dict) -> str | None:
 
 
 @contextlib.contextmanager
-def _tree_dir(prj, name: str, e: dict):
+def tree_dir(prj, name: str, e: dict):
     """A directory holding exactly the lock entry's files, to read (manifest, code listing): linked from the store's
     objects into a temporary directory, so the review describes the tree the operation locked whatever the working
     copy installs since; else the working copy's install when it is that tree; else None."""
@@ -305,10 +255,14 @@ def _tree_dir(prj, name: str, e: dict):
     yield deps.dep_dir(prj.path, name) if here else None
 
 
-def _used_by(prj, name: str, changes: dict[str, list[str]]) -> list[str]:
+_tree_dir = tree_dir
+
+
+def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, str] | None = None) -> list[str]:
     """deps._used_by, reading a library's layout only when a layout cell of the package changed (a schematic is read
-    as text; a layout is the whole file)."""
+    as text; a layout is the whole file). `renames`: the cells the update renamed (celldiff.effective)."""
     from undine.store import deps
+    renames = renames or {}
     changed = {Path(f).stem: Path(f).suffix for f in changes["modified"] + changes["removed"]}
     layouts = {c for c, ext in changed.items() if ext == ".oas"}
     if not changed:
@@ -324,13 +278,181 @@ def _used_by(prj, name: str, changes: dict[str, list[str]]) -> list[str]:
             text = sch.read_text(errors="replace")
             hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(name)}/{re.escape(c)}\.sym\}}", text))
             if hits:
-                out.append(f"{lname}/{sch.stem} (schematic) places {', '.join(hits)}")
+                out.append(f"{lname}/{sch.stem} (schematic) places "
+                           f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         if layouts:
+            from undine.layouts import refresh
             own = set(lib.layout_cells()[0])
-            for c in sorted(layouts & own):
-                out.append(f"{lname}/{c} (layout) is a copy of {name}/{c}: not updated, place it again to take the "
-                           "new version")
+            for c, there in refresh.copies_by_origin(prj.path / "history" / f"{lname}.jsonl", [name], layouts, own):
+                out.append(f"{lname}/{c} (layout) is a copy of {name}/{there}")   # the row's `refresh` says how it went
     return out
+
+
+def _placements(prj, names: list[str]) -> dict[tuple[str, str], list[str]]:
+    """{(local name, cell): ["lib/schematic cell", ...]} of the project's own schematics that place `<name>/<cell>.sym`
+    (not as an embedded symbol): each read as text, and parsed only when it names one of `names`' symbols."""
+    from undine.schematics import xschem
+    from undine.store import deps
+    if not names:
+        return {}
+    pat = re.compile(rf"\bC \{{({'|'.join(re.escape(n) for n in names)})/([^{{}}\s/]+)\.sym\}}")
+    out: dict[tuple[str, str], list[str]] = {}
+    for lname, spec in prj.library_specs().items():
+        if deps.is_dep(spec):
+            continue
+        lib = prj.library(lname)
+        if not lib.path.is_dir():
+            continue
+        for sch in sorted(lib.path.glob("*.sch")):
+            text = sch.read_text(errors="replace")
+            if not pat.search(text):
+                continue
+            seen = set()
+            for c in xschem.parse(text).comps:
+                m = pat.fullmatch(f"C {{{c.sym}}}") if c.embedded is None else None
+                if m and (m[1], m[2]) not in seen:
+                    seen.add((m[1], m[2]))
+                    out.setdefault((m[1], m[2]), []).append(f"{lname}/{sch.stem}")
+    return out
+
+
+def _report(e: dict | None) -> tuple[dict | None, str, str | None]:
+    """(check report, state, its SHA-256) of a lock entry's version, as the store holds the report its index line
+    links (checkreport.stored's states, or "index_busy": the index copy is being refreshed, so its line was not read);
+    the index copy is read without waiting, never fetched."""
+    from undine.store import checkreport, deps
+    if not isinstance(e, dict) or not e.get("index"):
+        return None, "no_link", None
+    line = None
+    with _index_held(e.get("index")) as held:
+        try:
+            line = deps._index_line(e) if held else None
+        except Exception:
+            line = None
+    if line is None:
+        return None, "no_link" if held else "index_busy", None
+    rep, state = checkreport.stored(line.check, e)
+    return rep, state, (line.check or {}).get("sha256") if isinstance(line.check, dict) else None
+
+
+def _num_or_text(v):
+    return v if isinstance(v, (int, float)) or v is None else data(str(v), 60)
+
+
+def _spec_side(r: dict | None) -> dict | None:
+    return None if r is None else {k: _num_or_text(r.get(k)) for k in ("status", "value", "margin")}
+
+
+def _spec_changes(rep_a: dict | None, rep_b: dict | None, old: str, new: str) -> list[dict]:
+    """The specs of cell `new` (`old` in the older version) whose result the two reports give differently: only one
+    has it, or its status or value differs."""
+    from undine.store import checkreport
+    if rep_a is None or rep_b is None:
+        return []
+    a, b = checkreport.spec_results(rep_a, old), checkreport.spec_results(rep_b, new)
+    out = []
+    for sid in sorted(set(a) | set(b)):
+        x, y = a.get(sid), b.get(sid)
+        if x is not None and y is not None and x.get("status") == y.get("status") and x.get("value") == y.get("value"):
+            continue
+        out.append({"id": data(sid), "from": _spec_side(x), "to": _spec_side(y)})
+    return out
+
+
+def _bounded_cell(r: dict, placed: list[str] | None, specs: list[dict]) -> dict:
+    """A cell row as the review keeps it: package text through data(), lists bounded."""
+    out: dict = {"cell": data(r["cell"]), "do": r["do"], "views": r.get("views") or []}
+    if "from" in r:
+        out["from"] = data(r["from"])
+    if "exported" in r:
+        out["exported"] = r["exported"]
+    if r.get("symbol") is not None:
+        out["symbol"] = {k: ([data(x) for x in v[:LISTED_SPECS]] if k != "dir" else
+                             [{kk: data(vv) for kk, vv in d.items()} for d in v[:LISTED_SPECS]])
+                         for k, v in r["symbol"].items()}
+    if r.get("intent") is not None:
+        out["intent"] = {k: [data(x) for x in v[:LISTED_SPECS]] for k, v in r["intent"].items()}
+    if r.get("layout") is not None:
+        out["layout"] = {k: data(v) for k, v in r["layout"].items()}
+    if placed:
+        out["placed_by"], more = _listed([data(x) for x in placed], LISTED_PLACED)
+        if more:
+            out["placed_by_more"] = more
+    if specs:
+        out["specs"], more = _listed(specs, LISTED_SPECS)
+        if more:
+            out["specs_more"] = more
+    return out
+
+
+def _update_cells(prj, names: list[str], ea: dict, eb: dict, fa, fb, man_b, exports, row: dict) -> dict[str, str]:
+    """The cell rows of an update (row["cells"], cells_more, renamed, specs_state, specs_note), from the two trees in
+    the store, both manifests' [renames], the project's placements and the two versions' check reports as the store
+    holds them. Returns the renames it made (for used_by)."""
+    from undine.store import locked
+    man_a = None
+    try:
+        man_a = locked.manifest_of(prj.path, names[0], ea)
+    except Exception:
+        man_a = None
+    va = str(man_a.version) if man_a is not None else ea.get("version")
+    vb = str(man_b.version) if man_b is not None else eb.get("version")
+    ren = celldiff.renames_between(man_a, man_b, va, vb)
+    rows = _cells(fa, fb, ren, exports, man_a.exports if man_a is not None else None)
+    done = {r["from"]: r["cell"] for r in rows if r["do"] == "renamed"}
+    placed = _placements(prj, names)
+
+    def placed_of(cell: str) -> list[str]:
+        return sorted({s for n in names for s in placed.get((n, cell), [])})
+    rep_a, st_a, sha_a = _report(ea)
+    rep_b, st_b, sha_b = _report(eb)
+    # the states quote the report (verify's first problem) and the line's hash: package text, bounded and cleaned
+    row["specs_state"] = {"from": data(st_a), "to": data(st_b)}
+    row["specs_check"] = {"from": data(sha_a, 80), "to": data(sha_b, 80)}
+    if rep_a is not None or rep_b is not None:
+        pdk = (rep_b or rep_a).get("pdk")
+        pdk = pdk.get("built_with") if isinstance(pdk, dict) else None
+        row["specs_note"] = data(SPECS_NOTE.format(pdk=str(pdk)[:12] if pdk else "unknown"))
+    by_new = {r["cell"]: r for r in rows}
+    specs: dict[str, list[dict]] = {}
+    if rep_a is not None and rep_b is not None:
+        back = {v: k for k, v in done.items()}
+        for cell in sorted(celldiff.by_cell(fb)):
+            got = _spec_changes(rep_a, rep_b, back.get(cell, cell), cell)
+            if got:
+                specs[cell] = got
+                if cell not in by_new:          # only its results moved: a row of its own, no view changed
+                    r = {"cell": cell, "do": "mod", "views": [], "exported": exports is None or cell in exports}
+                    rows.append(r)
+                    by_new[cell] = r
+        rows.sort(key=lambda r: (celldiff._ORDER[r["do"]], r["cell"]))
+    kept = [_bounded_cell(r, placed_of(r["from"] if r["do"] == "renamed" else r["cell"]), specs.get(r["cell"], []))
+            for r in rows]
+    row["cells"], more = _listed(kept, LISTED_CELLS)
+    if more:
+        row["cells_more"] = more
+    row["renamed"] = [{"from": data(o), "to": data(n), "placed": len(placed_of(o))}
+                      for o, n in sorted(done.items())][:LISTED_RENAMED]
+    # a rename whose old name the new version still has (a swap {a = "b", b = "a"}): its cells are changed rows, and
+    # renamerefs rewrites no reference to it (the old symbol is there): said, so a person looks at what they place
+    new_cells = set(celldiff.by_cell(fb)) if fb is not None else set()
+    in_place = sorted((o, n) for o, n in ren.items() if o not in done and o in new_cells and n in new_cells)
+    if in_place:
+        row["renamed_in_place"] = [{"from": data(o), "to": data(n), "placed": len(placed_of(o))}
+                                   for o, n in in_place][:LISTED_RENAMED]
+    return done
+
+
+def reports_arrived(review: dict | None) -> bool:
+    """Whether a check report a kept review found not in the store is there now (`pkg update` fetched it since): the
+    review is then made again, so its spec results are shown."""
+    from undine.store import checkreport
+    for p in (review or {}).get("packages") or []:
+        st, sha = p.get("specs_state") or {}, p.get("specs_check") or {}
+        for side in ("from", "to"):
+            if st.get(side) == "not_in_store" and checkreport.in_store({"sha256": sha.get(side)}):
+                return True
+    return False
 
 
 _UNREAD = object()
@@ -462,16 +584,18 @@ def code_listing(prj, before: dict, after: dict, allowed: list | None = None, en
 
 
 def record(prj, before: dict, after: dict, allowed: list | None = None, env: dict | None = None,
-           name: str | None = None) -> dict:
+           name: str | None = None, *, code: bool = True) -> dict:
     """What the review of one dependency operation shows, from its effect (`before` and `after`: project.json and
     undine.lock parsed, as the effect keeps them), the store and the working copy `prj` (its own cells, for used_by).
     The trees are read from the store, so the review is the operation's whatever ran since. `allowed` and `env`: the
     PDK root and the netlister's variables, as the jobs' trust rule takes them (trust.check_netlist), so what is
     listed as refused is what a job refuses. Takes no lock of the server's and never waits for an index refresh: the
     caller runs it after the operation, outside the guard. See the module docstring; never raises: a review that could
-    not be made is {"error"}, which the caller does not keep as final."""
+    not be made is {"error"}, which the caller does not keep as final. `code` False (the command line, which says
+    what is not trusted itself): no code listing."""
     from undine.store import vendor
     from undine.store import manifest as mf
+    want_code = code
     try:
         packages, code, used_by, keys = [], [], [], {}
         for ea, eb, names in changed(before, after):
@@ -484,12 +608,16 @@ def record(prj, before: dict, after: dict, allowed: list | None = None, env: dic
                          "hash": _hash(eb)}
             changes = _file_changes(fa if ea is not None else {}, fb if eb is not None else {})
             row["changed"] = _bounded_files(changes)
-            if changes is not None and ea is not None:
-                for n in names:
-                    if len(used_by) >= LISTED_USED_BY * 2:
-                        break
-                    used_by += [data(u) for u in _used_by(prj, n, changes) if data(u) not in used_by]
+
+            def use(renames: dict[str, str] | None) -> None:
+                nonlocal used_by
+                if changes is not None and ea is not None:
+                    for n in names:
+                        if len(used_by) >= LISTED_USED_BY * 2:
+                            break
+                        used_by += [data(u) for u in _used_by(prj, n, changes, renames) if data(u) not in used_by]
             if eb is None:
+                use(None)
                 packages.append(row)
                 continue
             with _tree_dir(prj, names[0], eb) as d:
@@ -504,14 +632,18 @@ def record(prj, before: dict, after: dict, allowed: list | None = None, env: dic
                 if fb:
                     row["license_files"] = [data(x) for x in vendor._license_files(fb)[:5]]
                 row["size"], row["size_from"] = _entry_size(eb, fb)
+                renamed = None
                 if ea is not None:
-                    cells, more = _cells(fa, fb, _renames(man, ea.get("version"), eb.get("version")),
-                                         man.exports if man is not None else None)
-                    row["cells"] = cells
-                    if more:
-                        row["cells_more"] = more
-                code.append(_listing(prj, names, eb, d, row["package"], allowed, env,
-                                     man if d is not None else _UNREAD))
+                    try:                 # a package's cells or reports that cannot be read: its own rows, not the review
+                        renamed = _update_cells(prj, names, ea, eb, fa, fb, man,
+                                                man.exports if man is not None else None, row)
+                    except Exception as e:
+                        renamed = None
+                        row["cells_error"] = data(f"the cells could not be compared: {e}")
+                use(renamed)
+                if want_code:
+                    code.append(_listing(prj, names, eb, d, row["package"], allowed, env,
+                                         man if d is not None else _UNREAD))
                 # the keys made from the tree read now, kept: a later read (the store gc'd) names the same ones
                 if d is not None and len(keys) < LISTED_KEYS:
                     keys[_entry_id(eb, names)] = [data(k) for k in entry_keys(names, eb, man)]

@@ -1079,3 +1079,39 @@ def test_the_assistant_gives_notices_only_by_a_turn_that_ended_with_its_answer(t
     assert "for the assistant" not in first
     httpd.shutdown()
     shutil.rmtree(root, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ phase 5: references to cells an update renamed
+
+
+def test_agent_rewrites_renamed_references_in_its_changeset(tmp_path):
+    """An update in the agent's changeset renames a cell its schematic places: get_changeset says renamed_refs with
+    the next step, rewrite_renamed_references (a write, a reason required, not in batch) rewrites them in the
+    changeset with the DATA rule."""
+    import test_pkg_review as tr
+    root, srv, cs = tr._setup(tmp_path)
+    ip = tr._renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    tr._placing(srv, "p", "ip/comp.sym")
+    ctx = _agent(srv)
+    cid = _call(ctx, "open_changeset", {"title": "newer ip", "reason": "the comparator fix"})["id"]
+    ctx.changeset = cid
+    srv.dep_roots = [tmp_path.resolve()]
+    got = _call(ctx, "propose_dependency", {"action": "update", "name": "ip", "rev": "v1.1.0",
+                                             "reason": "the comparator fix"})
+    assert got["state"] == "installed" and got["renamed_refs"] == 1 and "rewrite_renamed_references" in got["next"]
+    g = _call(ctx, "get_changeset", {"id": cid})
+    assert g["renamed_refs"] == 1 and g["next"].startswith("rewrite_renamed_references")
+    [pk] = g["dependencies"][0]["packages"]
+    assert pk["renamed"] == [{"from": "comp", "to": "comparator", "placed": 1}]
+    assert pk["cells"][0] == {"cell": "comparator", "do": "renamed", "from": "comp", "views": [], "exported": True}
+    text, err = T.call(ctx, "rewrite_renamed_references", {})
+    assert err and "reason is required" in text
+    text, err = T.call(ctx, "batch", {"ops": [{"tool": "rewrite_renamed_references", "args": {"reason": "x"}}]})
+    assert err
+    out = _call(ctx, "rewrite_renamed_references", {"reason": "follow the rename"})
+    assert [r["cell"] for r in out["rewritten"]] == ["top"] and out["data_rule"] == T.DATA_RULE
+    assert "renamed_refs" not in _call(ctx, "get_changeset", {"id": cid})
+    W = srv.project(f"p~{cid}").library("l").path
+    assert "ip/comparator.sym" in (W / "top.sch").read_text()
+    assert "rewrite_renamed_references" in T.BATCH_EXCLUDED and T.BY_NAME["rewrite_renamed_references"]["write"]

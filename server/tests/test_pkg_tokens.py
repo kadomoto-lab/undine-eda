@@ -830,3 +830,32 @@ def test_a_confirmed_one_click_waits_behind_another_operation(tmp_path, remotes)
     assert job["state"] == "done" and job["result"]["status"] == "applied", job
     assert (deps.dep_dir(srv.project("p").path, "amp") / "amp_cell.sym").is_file()
     shutil.rmtree(root, ignore_errors=True)
+
+
+# ------------------------------------------------------------------ phase 5: a confirmed one-click update that renames
+
+
+def test_a_confirmed_one_click_update_rewrites_renamed_references(tmp_path, remotes):
+    """The Update dialog's "rewrite references" travels in the needs_fetch plan's request: the confirmed job's update
+    rewrites the project's references to the cell it renamed, then adopts."""
+    repo = tmp_path / "ipsrc"
+    man = '[package]\nname = "ip"\nversion = "{v}"\nlicense = "MIT"\n'
+    _commit(repo, {"comp.sym": SYM, "undine-package.toml": man.format(v="1.0.0")}, "1.0.0", "v1.0.0")
+    url = remotes.add(f"https://{HOST}/ip.git", repo)
+    _, prj = _project(tmp_path)
+    deps.add(prj, "ip", url, "v1.0.0")
+    lib = prj.create_library("l")
+    (lib.path / "top.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\nC {ip/comp.sym} 0 0 0 0 {name=x1}\n")
+    (repo / "comp.sym").rename(repo / "comparator.sym")
+    _commit(repo, {"undine-package.toml": man.format(v="1.1.0") + '\n[renames]\n"1.1.0" = { comp = "comparator" }\n'},
+            "1.1.0", "v1.1.0")
+    srv, c = _server(tmp_path)
+    r = c.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0",
+                                                "rewrite_refs": True})
+    assert r.status_code == 409 and r.json()["code"] == "needs_fetch", r.text
+    plan = r.json()["plan"]
+    assert plan["request"]["rewrite_refs"] is True and plan["request"]["adopt"] is True
+    job = _fetch(c, plan)
+    assert job["state"] == "done", job
+    assert job["result"]["status"] == "applied" and [x["cell"] for x in job["result"]["rewritten"]] == ["top"]
+    assert "ip/comparator.sym" in (srv.project("p").library("l").path / "top.sch").read_text()

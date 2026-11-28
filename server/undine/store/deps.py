@@ -1982,7 +1982,7 @@ def _dep_spec(prj, name: str) -> dict:
 
 def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list[Path] | None = None, *,
            version: str | None = None, hosts=(), replace: dict | None = None, expect: dict | None = None,
-           allow: Allow | None = None) -> dict:
+           allow: Allow | None = None, dry: bool = False) -> dict:
     """Moves a dependency to `rev` (default: its rev again, e.g. a branch that moved), hashed as the lock's format says
     (a format 2 lock's entry gets a `tree` and loses its `sha`; a package moves onto its [files] include set). Its
     packages are resolved again with it, every other locked package held as locked; a package no longer reached is
@@ -1994,7 +1994,9 @@ def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list
     this index one, resolved and installed in the same way. `expect` (migrate): {spec, entry, commit, tree}, what the
     caller checked: refused when project.json's requirement or the lock entry is no longer that, or when the
     resolution chose another commit or tree. `allow`: as add's; over HTTP the index is read as its local copy is (a
-    person refreshes it first)."""
+    person refreshes it first). `dry` (`pkg update --dry-run`): resolved and fetched into the store as an update is,
+    nothing installed or written; the report then has `dry: true` and `after: {project, lock}`, project.json and
+    undine.lock as the update would leave them (what the review and the rewrite of references read)."""
     allow = as_allow(allow)
     _dep_spec(prj, name)
     with _held(prj, allow):
@@ -2043,7 +2045,13 @@ def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list
                 preview = copy.deepcopy(lock or {})
                 _put_tables(preview, libs, pkgs)
                 changed = g.changed(preview, walked)
-                report = _update_report(prj, g, res, name, spec, staged, changed, preview)
+                report = _update_report(prj, g, res, name, spec, staged, changed, preview,
+                                        getattr(guard, "refreshes_copies", False))
+                if dry:
+                    meta = copy.deepcopy(prj.meta)
+                    meta.setdefault("libraries", {})[name] = spec
+                    _untrust(meta, g.untrust(changed) + g.fresh(res))
+                    return report | {"dry": True, "after": {"project": meta, "lock": preview}}
                 env = environment(prj.pdk)
                 with _committing(prj, guard):
                     if prj.library_specs().get(name) != base:   # removed or changed meanwhile (an adopt, git)
@@ -2150,38 +2158,82 @@ def _untrust(meta: dict, names: list[str]) -> list[str]:
 
 
 def _update_report(prj, g: _Graph, res: resolve.Resolution, name: str, spec: dict, staged: dict[str, Path],
-                   changed: list, new: dict) -> dict:
-    """update's result, before anything is swapped in: the old installs are compared with the staged ones."""
+                   changed: list, new: dict, refreshes: bool = False) -> dict:
+    """update's result, before anything is swapped in: the old installs are compared with the staged ones.
+    `refreshes`: the caller refreshes the layout copies after it (_used_by)."""
     dest = dep_dir(prj.path, name)
     old = installed(prj.path, name) or {}
     entry = (new.get("libraries") or {}).get(name) or {}
     changes = _diff_files(dest, staged.get(name, dest))
     h = resolve.lock_graph(new)
     moved = []
+    renames: list[dict[str, str]] = []              # per package that moved: the cells it renamed (for used_by)
     for id, e, now in changed:
         names = h.names_of(id) if now is not None and id in h.entries else g.graph.names_of(id)
         first = g.graph.names_of(id)[0]
         after = staged.get(names[0], dep_dir(prj.path, names[0])) if now is not None else prj.path / DEPS / ".none"
         moved.append({"package": (now or e).get("package"), "names": names, "from": e.get("commit"),
                       "to": (now or {}).get("commit"), "changed": _diff_files(dep_dir(prj.path, first), after)})
+        renames.append(_renamed(dep_dir(prj.path, first), after, names[0]) if now is not None else {})
     for id, node in res.nodes.items():                   # packages this update brought in
         if id not in g.graph.entries and not node.fixed and id != res.direct.get(name):
             names = res.names_of(id)
             moved.append({"package": node.package, "names": names, "from": None, "to": node.commit,
                           "changed": _diff_files(prj.path / DEPS / ".none", staged.get(names[0], dep_dir(prj.path,
                                                                                                          names[0])))})
-    used_by = _used_by_all(prj, name, changes, moved)
+            renames.append({})
+    used_by = _used_by_all(prj, name, changes, moved, _renamed(dest, staged.get(name, dest), name), renames,
+                           refreshes=refreshes)
     return {"name": name, "from": old.get("commit"), "to": entry.get("commit"), "rev": spec.get("rev"),
             "changed": changes, "used_by": used_by, "packages_changed": moved}
 
 
-def _used_by_all(prj, name: str, changes: dict, moved: list[dict]) -> list[str]:
-    """_used_by for the dependency itself and for every local name of each package that moved."""
-    out = _used_by(prj, name, changes)
-    for p in moved:
+def _renamed(old: Path, new: Path, name: str) -> dict[str, str]:
+    """The cells an update from the install `old` to the staged `new` renamed, by their manifests' [renames]
+    (celldiff.renames_between, a downgrade's from the older manifest), as the review reports them."""
+    from undine.store import celldiff
+
+    def manifest(d: Path):
+        try:
+            return mf.from_dir(d, name)
+        except (mf.ManifestError, OSError, ValueError):
+            return None
+
+    def cells(d: Path) -> set[str]:
+        return {cv[0] for f in (d.iterdir() if d.is_dir() else []) if f.is_file()
+                and (cv := celldiff.view_of(f.name)) is not None}
+    ma, mb = manifest(old), manifest(new)
+    if mb is None and ma is None:
+        return {}
+    ren = celldiff.renames_between(ma, mb, str(ma.version) if ma else None, str(mb.version) if mb else None)
+    return celldiff.effective(ren, cells(old), cells(new)) if ren else {}
+
+
+def copy_origin(prj, name: str) -> dict:
+    """The `src` a layout copy of library `name`'s cell records (LayoutDB.copy_cell_from's origin; layouts/refresh.py):
+    {"lib": name}, and for a dependency what its lock entry pins ("package": "<package>@<version>", "tree", "commit",
+    each when the entry has it), so an update knows the copy's version. A lock that cannot be read: {"lib": name}."""
+    from undine.layouts import refresh
+    from undine.store import resolve
+    try:
+        g = resolve.lock_graph(read_lock(prj.path) or {})
+    except Exception:
+        return {"lib": name}
+    id = g.direct.get(name) or next((i for i in g.entries if name in g.names_of(i)), None)
+    return {"lib": name, **(refresh.version_id(g.entries[id]) if id is not None else {})}
+
+
+def _used_by_all(prj, name: str, changes: dict, moved: list[dict], renames: dict[str, str] | None = None,
+                 moved_renames: list[dict[str, str]] | None = None, refreshes: bool = False) -> list[str]:
+    """_used_by for the dependency itself (`renames`: the cells its update renamed) and for every local name of each
+    package that moved (`moved_renames`: per package of `moved`, the cells it renamed), as the review names them.
+    `refreshes`: the caller refreshes the layout copies after it (a changeset's dep_op), so a copy is only named."""
+    out = _used_by(prj, name, changes, renames, refreshes)
+    for i, p in enumerate(moved):
+        ren = moved_renames[i] if moved_renames is not None and i < len(moved_renames) else None
         for n in p["names"]:
             if n != name:
-                out += [u for u in _used_by(prj, n, p["changed"]) if u not in out]
+                out += [u for u in _used_by(prj, n, p["changed"], ren, refreshes) if u not in out]
     return out
 
 
@@ -3381,9 +3433,18 @@ def _diff_files(old: Path, new: Path) -> dict[str, list[str]]:
             "modified": sorted(k for k in set(a) & set(b) if a[k] != b[k])}
 
 
-def _used_by(prj, name: str, changes: dict[str, list[str]]) -> list[str]:
+def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, str] | None = None,
+             refreshes: bool = False) -> list[str]:
     """Cells of the project's own libraries that use a changed cell: schematics placing its symbol, and layout cells
-    of the same name (copied into the library when placed, so they keep the old geometry until replaced)."""
+    of the same name (copied into the library when placed, so they keep the old geometry: an update in a changeset
+    refreshes them, Changesets._refresh_copies, this command does not). `renames`:
+    the cells the update renamed (celldiff.effective), named "comp (renamed comparator)". A layout copy is found by
+    the origin its library's log records (layouts/refresh.py, copies_by_origin: unit$1 copied from unit too).
+    `refreshes` (an update in a changeset, which refreshes them next): a copy is named only, as the review names it
+    (its `refresh` says what became of it)."""
+    from undine.layouts import refresh
+    from undine.store import celldiff
+    renames = renames or {}
     changed = {Path(f).stem: Path(f).suffix for f in changes["modified"] + changes["removed"]}
     out = []
     for lname, spec in prj.library_specs().items():
@@ -3394,8 +3455,12 @@ def _used_by(prj, name: str, changes: dict[str, list[str]]) -> list[str]:
             text = sch.read_text(errors="replace")
             hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(name)}/{re.escape(c)}\.sym\}}", text))
             if hits:
-                out.append(f"{lname}/{sch.stem} (schematic) places {', '.join(hits)}")
+                out.append(f"{lname}/{sch.stem} (schematic) places "
+                           f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         own = set(lib.layout_cells()[0]) if lib.path.is_dir() else set()
-        for c in sorted(c for c, ext in changed.items() if ext == ".oas" and c in own):
-            out.append(f"{lname}/{c} (layout) is a copy of {name}/{c}: not updated, place it again to take the new version")
+        layouts = {c for c, ext in changed.items() if ext == ".oas"}
+        for c, there in refresh.copies_by_origin(prj.path / "history" / f"{lname}.jsonl", [name], layouts, own):
+            out.append(f"{lname}/{c} (layout) is a copy of {name}/{there}" + (
+                "" if refreshes else f": not refreshed by this command; update {name} in a changeset (the "
+                                     f"browser's Update does) to refresh it"))
     return out

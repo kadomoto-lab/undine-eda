@@ -1,4 +1,4 @@
-"""What a layout pin is, for comparing two versions of a cell (pkg check's semver report, store/celldiff.py): the
+"""What a layout pin is, for comparing two versions of a cell (pkg check's semver report, store/semverdiff.py): the
 label LVS takes as a pin (checks/verify._top_labels' rule) and the shapes it sits on. Needs KLayout.
 
     pin_layers(profile)            the profile's pin label layers with their metal and its .pin layer

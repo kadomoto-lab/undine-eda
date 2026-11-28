@@ -730,6 +730,46 @@ def _sync_offline(srv, project: str, wait: bool) -> list[dict]:
                 (prj.path / deps.LOCK).unlink(missing_ok=True)
 
 
+def refresh_counts(refresh: dict | None) -> tuple[int, int]:
+    """(refreshed, kept): every layout copy's of an update's refresh (Changesets._refresh_copies), not only the listed
+    ones' (a refresh recorded before the totals were: the listed ones)."""
+    rf = refresh or {}
+    listed = rf.get("copies") or []
+    return (rf.get("refreshed_count", sum(1 for c in listed if c.get("do") == "refreshed")),
+            rf.get("kept_count", sum(1 for c in listed if c.get("do") == "kept")))
+
+
+def _no_paths(text: str, prj) -> str:
+    """`text` (an exception's) with this machine's paths as placeholders: Undine's store and home, the project and
+    the user's home, longest first, each as given and resolved. A refresh's failure goes into the working copy's
+    project log, committed with the design, and to agents."""
+    from undine.home import home, store_root
+    subs: dict[str, str] = {}
+    for p, label in ((store_root(), "<store>"), (home(), "<undine home>"), (prj.path, "<project>"),
+                     (Path.home(), "~")):
+        for q in (Path(p).absolute(), Path(p).resolve()):
+            if len(str(q)) > 1:
+                subs.setdefault(str(q), label)
+    for s, label in sorted(subs.items(), key=lambda x: -len(x[0])):
+        text = text.replace(s, label)
+    return text
+
+
+def _refresh_text(refresh: dict | None) -> str:
+    """What a notice adds of an update's refresh of layout copies (Changesets._refresh_copies)."""
+    if not refresh:
+        return ""
+    n, k = refresh_counts(refresh)
+    out = f"; {n} layout copies refreshed" if n else ""
+    if k:
+        out += f"; {k} layout copies kept (edited or held): get_changeset lists them"
+    if refresh.get("failed"):
+        out += f"; the layout copies of {len(refresh['failed'])} libraries could not be refreshed: get_changeset says why"
+    if refresh.get("skipped"):
+        out += f"; {refresh['skipped']}"
+    return out
+
+
 def _pdk_moved(effects: list[dict]) -> bool:
     """Whether dependency effects ({k: "d"}) change project.json's PDK (a pdk_set, or a restore that undid one)."""
     return any(e["before"]["project"].get("pdk") != e["after"]["project"].get("pdk") for e in effects)
@@ -763,6 +803,8 @@ class _DepGuard:
         self.superseded: list[str] = []        # the agents' pending operations on this dependency it replaced
         self.depth = 0
         self.records: list[dict] = []
+        # deps.update's used_by: dep_op refreshes the layout copies after an update (Changesets._refresh_copies)
+        self.refreshes_copies = op == "dep_update"
 
     def __enter__(self) -> "_DepGuard":
         srv = self.cs.srv
@@ -1434,6 +1476,8 @@ class Changesets:
                     "changes": self.changes(project, meta), "verify": self.verify_status(project, meta), "jobs": []}
         # the reviews of its dependency operations, by fingerprint (depreview): its working copy goes with the closure
         manifest["reviews"] = self._reviews(project, meta, manifest["changes"])
+        # the refresh of layout copies after each dependency update (dep_refresh notes), by the update's gseq
+        manifest["refresh"] = self._refresh_notes(meta)
         if meta.get("git"):
             manifest["commits"] = {"base": meta["git"]["base"], "tip": self._branch_tip(project, meta)}
         parent = self._dir(project) / meta["id"]
@@ -2276,22 +2320,288 @@ class Changesets:
         op, do = _DEP_OPS[action]
         guard = _DepGuard(self, project, cid, op, {k: v for k, v in args.items() if v is not None}, actor, reason,
                           do, name, replays)
-        if action == "add":
-            result = deps.add(prj, name, args.get("git"), args.get("rev"), args.get("subdir"), guard=guard,
-                              local_roots=local_roots, package=args.get("package"), version=args.get("version"),
-                              index=args.get("index"), hosts=hosts, allow=allow)
-        elif action == "update":
-            result = deps.update(prj, name, args.get("rev"), guard=guard, local_roots=local_roots,
-                                 version=args.get("version"), hosts=hosts, allow=allow)
-        else:
-            result = {"ok": True, **deps.remove(prj, name, guard=guard, allow=allow)}
-        if guard._replaying:                           # it changed nothing: the pending operation is done all the same
-            with guard:
-                pass
-        self.srv.deps_changed(meta["preview"])         # packages it moved under names already open
+        refresh = None
+        # one operation with the refresh of layout copies after it, so a restore stops before or after both
+        with live.operation_or_current() as committed:
+            if action == "add":
+                result = deps.add(prj, name, args.get("git"), args.get("rev"), args.get("subdir"), guard=guard,
+                                  local_roots=local_roots, package=args.get("package"), version=args.get("version"),
+                                  index=args.get("index"), hosts=hosts, allow=allow)
+            elif action == "update":
+                result = deps.update(prj, name, args.get("rev"), guard=guard, local_roots=local_roots,
+                                     version=args.get("version"), hosts=hosts, allow=allow)
+            else:
+                result = {"ok": True, **deps.remove(prj, name, guard=guard, allow=allow)}
+            if guard._replaying:                       # it changed nothing: the pending operation is done all the same
+                with guard:
+                    pass
+            self.srv.deps_changed(meta["preview"])     # packages it moved under names already open
+            if action == "update" and guard.records:
+                try:                                   # the update is recorded: a refresh that fails is said
+                    refresh = self._refresh_copies(project, cid, guard.records[-1], actor, reason)
+                except Exception as ex:
+                    refresh = {"copies": [], "copies_more": 0, "kept_count": 0, "refreshed_count": 0, "unchanged": 0,
+                               "unused": [], "failed": [{"error": depreview.data(
+                                   f"the layout copies were not refreshed: "
+                                   f"{_no_paths(f'{type(ex).__name__}: {ex}', prj)}", 400)}]}
         self._review_records(project, cid, guard.records)
-        return {"changeset": cid, "op": guard.public(), "result": result,
+        public = guard.public()
+        if public is not None:                         # restore's checkpoint: the operation's end, the refresh's too
+            public["end"] = max([public["gseq"] or 0, *committed])
+        return {"changeset": cid, "op": public, "result": result,
+                **({"refresh": refresh} if refresh is not None else {}),
                 **({"superseded": guard.superseded} if guard.superseded else {})}
+
+    def _refresh_copies(self, project: str, cid: str, rec: dict, actor: str, reason: str) -> dict | None:
+        """After dependency update record `rec` (docs/design/packages.md, Cells across versions): the layout copies
+        of the old version refreshed in the working copy, the others listed (layouts/refresh.py). For each lock
+        entry the update moved (both sides there), the two trees are read from the store first (depreview.tree_dir,
+        with their manifests and renames), outside every lock: they are `rec`'s immutable lock entries, so a large
+        package never holds the changesets' lock while KLayout reads it. Then, under the changesets' lock, as a
+        restore holds it, the changeset is checked again (open, no interrupted merge) and `rec` must still be the
+        last dependency record in effect with the working copy's undine.lock as it left it: a restore, an adopt or
+        another dependency operation that ran between the guard and this is not raced, and a refresh it made stale
+        changes nothing ({"skipped"}). A tree that only the working copy's install holds (not the store) is read
+        under the lock instead. In each of the working copy's own libraries with a layout: refresh.plan over the
+        origins its log records, then LayoutDB.refresh_copies, recorded as `dep_update` layout records of this
+        operation. A library that fails is listed in `failed` (a WriteLocked too: never raised, so replay_pending's
+        retry never records the update twice), its error without this machine's paths (_no_paths); the others and
+        the update stand. The outcome is appended to the project log as a `dep_refresh` note ({op, args: {name},
+        of: rec's gseq, refresh, effects: null}: no restore, review or adopt reads it as a change) when a copy was
+        found or a library failed. Returns {copies (cut at refresh.LISTED_COPIES, kept ones first), copies_more,
+        kept_count, refreshed_count (every copy's, before the cut), unchanged, unused, failed} or None (no copy
+        found, nothing failed)."""
+        from undine.layouts import refresh as rf
+        from undine.store import celldiff, locked
+        from undine.store import manifest as mf
+        srv = self.srv
+        effs = [e for e in rec.get("effects") or [] if e.get("k") == "d" and e.get("state") == "installed"]
+        prj = srv.project(self._record(project, cid)["preview"])
+        tmp = cas.tmp_dir().resolve()
+
+        def read(ea: dict, eb: dict, names: list[str], here_ok: bool):
+            """(old, new, renames, error): the two versions' layouts; None for all when a tree is only the working
+            copy's install and `here_ok` is false (read again under the lock)."""
+            frm, to = rf.label(ea, names[0]), rf.label(eb, names[0])
+            try:
+                with depreview.tree_dir(prj, names[0], ea) as dold, depreview.tree_dir(prj, names[0], eb) as dnew:
+                    if not here_ok and any(d is not None and not Path(d).resolve().is_relative_to(tmp)
+                                           for d in (dold, dnew)):
+                        return None
+                    old, new = rf.read_tree_layout(dold), rf.read_tree_layout(dnew)
+                    man_b = mf.from_dir(dnew, names[0]) if dnew is not None else None
+            except Exception as ex:
+                return None, None, {}, depreview.data(
+                    f"the versions' layouts could not be read: {_no_paths(f'{type(ex).__name__}: {ex}', prj)}", 400)
+            if new is None:
+                return None, None, {}, depreview.data(f"the store has not got {to}'s files: no layout copy refreshed")
+            try:
+                man_a = locked.manifest_of(prj.path, names[0], ea)
+            except Exception:
+                man_a = None
+            try:
+                ren = celldiff.renames_between(man_a, man_b, ea.get("version"), eb.get("version"))
+            except Exception:
+                ren = {}
+            return old, new, ren, None
+
+        moved = [(ea, eb, names) for e in effs for ea, eb, names in depreview.changed(e.get("before") or {},
+                                                                                     e.get("after") or {})
+                 if ea is not None and eb is not None]
+        trees = [read(ea, eb, names, False) for ea, eb, names in moved]
+        with srv.changeset_lock:
+            meta = self._record(project, cid)
+            self._check_open(meta)
+            self._check_merging(project, cid)
+            work = meta["preview"]
+            net = oplog._net(self._own(work, PROJECT_LOG))
+            dep_recs = [r for r in net if any(e.get("k") == "d" and e.get("state") == "installed"
+                                              for e in r.get("effects") or [])]
+            prj = srv.project(work)
+            if not dep_recs or dep_recs[-1].get("seq") != rec.get("seq") or not effs or \
+                    deps.read_lock(prj.path) != (effs[-1].get("after") or {}).get("lock"):
+                return {"skipped": "the dependencies changed again before the layout copies were refreshed (a "
+                                   "restore or another operation ran): nothing was refreshed", "copies": [],
+                        "copies_more": 0, "kept_count": 0, "refreshed_count": 0, "unchanged": 0, "unused": [],
+                        "failed": []}
+            copies: list[dict] = []
+            unused: list[dict] = []
+            failed: list[dict] = []
+            unchanged = 0
+            found = False
+            own = [(n, prj.library(n)) for n, spec in prj.library_specs().items() if not deps.is_dep(spec)]
+            for (ea, eb, names), got in zip(moved, trees):
+                old, new, ren, error = got if got is not None else read(ea, eb, names, True)
+                if error is not None:
+                    failed.append({"dep": depreview.data(names[0]), "error": error})
+                    continue
+                frm, to = rf.label(ea, names[0]), rf.label(eb, names[0])
+                old_cells = {c.name for c in (old or new).each_cell() if not c.is_ghost_cell()}
+                if not old_cells:
+                    continue                         # a package without layout cells: no copies
+                origin = {"lib": names[0], **rf.version_id(eb)}
+                for lname, lib in own:
+                    if lib.readonly or lib.layout_file or not lib.path.is_dir():
+                        continue
+                    files = {layoutstore.cell_name(f) for f in layoutstore.cell_files(lib.path)}
+                    log = srv.oplog(work, lname)
+                    text = log.path.read_text(errors="replace") if log.path.is_file() else ""
+                    if not files & old_cells and not any(f'"lib":"{n}"' in text for n in names):
+                        continue
+                    try:
+                        db = srv.db(work, lname)
+                        with db.lock:
+                            orig = rf.origins(oplog._net(log.history()))
+                            p = rf.plan(db.layout, lname, names, orig, old, new, rf.version_id(ea), (frm, to), ren)
+                            replaced = {n for n, _ in p.replace}
+                            parents = {c.name: c.parent_cells() for c in db.layout.each_cell()
+                                       if not c.is_ghost_cell()}
+                            done = {"replaced": [], "added": [], "placed_by": {}}
+                            if p.replace:
+                                o = origin if origin.get("lib") else {"lib": names[0]}
+                                with db.recording("dep_update", {"name": rec["args"].get("name"), "dep": names[0],
+                                                                 "from": frm, "to": to}, actor, reason, cid):
+                                    done = db.refresh_copies(new, p.replace, o)
+                            now = rf.origins(oplog._net(log.history()))
+                            for c in db.layout.each_cell():
+                                o2 = now.get(c.name) or {}
+                                if not c.is_ghost_cell() and parents.get(c.name) and not c.parent_cells() and \
+                                        o2.get("lib") in names and c.name not in replaced:
+                                    unused.append({"lib": lname, "cell": c.name})
+                    except Exception as ex:
+                        failed.append({"lib": lname, "dep": depreview.data(names[0]),
+                                       "error": depreview.data(_no_paths(f"{type(ex).__name__}: {ex}", prj), 400)})
+                        continue
+                    found = found or bool(p.replace or p.kept)
+                    unchanged += len(p.unchanged)
+                    for k in p.kept:
+                        copies.append({"lib": lname, "cell": depreview.data(k["cell"]), "dep": names[0],
+                                       "from": depreview.data(frm), "to": depreview.data(to), "do": "kept",
+                                       "why": k["why"], "text": depreview.data(k["text"], 400)})
+                    for here, _ in reversed(p.replace):
+                        pb = done["placed_by"].get(here) or []
+                        copies.append({"lib": lname, "cell": depreview.data(here), "dep": names[0],
+                                       "from": depreview.data(frm), "to": depreview.data(to), "do": "refreshed",
+                                       "placed_by": [depreview.data(x) for x in pb[:rf.LISTED_SUB]],
+                                       **({"placed_by_more": len(pb) - rf.LISTED_SUB}
+                                          if len(pb) > rf.LISTED_SUB else {})})
+                    added = [depreview.data(x) for x in done["added"]]
+                    for c in copies:            # the cells brought in, on each refreshed copy that places one
+                        if c["do"] == "refreshed" and c["lib"] == lname and "added" not in c:
+                            cell = db.layout.cell(c["cell"])
+                            under = {db.layout.cell(ci).name for ci in cell.called_cells()} if cell else set()
+                            mine = [a for a in added if a in under]
+                            if mine:
+                                c["added"] = mine[:rf.LISTED_SUB]
+            if not found and not failed:
+                return None
+            copies.sort(key=lambda c: c["do"] != "kept")             # kept ones first: a cut never hides one
+            out = {"copies": copies[:rf.LISTED_COPIES], "copies_more": max(0, len(copies) - rf.LISTED_COPIES),
+                   "kept_count": sum(1 for c in copies if c["do"] == "kept"),
+                   "refreshed_count": sum(1 for c in copies if c["do"] == "refreshed"),
+                   "unchanged": unchanged, "unused": unused[:rf.LISTED_SUB], "failed": failed[:rf.LISTED_FAILED]}
+            with srv.lock:
+                log = srv.oplog(work, PROJECT_LOG)
+                log.append({"op": "dep_refresh", "args": {"name": rec["args"].get("name")}, "actor": actor,
+                            "reason": reason, "changeset": cid, "cell": None, "view": None, "effects": None,
+                            "of": rec.get("gseq"), "refresh": out})
+            return out
+
+    @staticmethod
+    def _deps_before(changes: list[dict], name: str | None) -> list[dict]:
+        """undine.lock before each of the changeset's installed dependency operations on `name` (None: on any), in
+        order: the older trees a rewrite of references reads the old symbols from (pins_differ) and a downgrade's
+        renames (an update and then a downgrade back: the downgrade's renames, from the lock between them)."""
+        ops = next((lc["ops"] for lc in changes if lc.get("lib") == PROJECT_LOG), [])
+        out = []
+        for op in ops:
+            for e in op.get("effects") or []:
+                if e.get("k") == "d" and e.get("state") == "installed" and (name is None or e.get("name") == name) \
+                        and isinstance(e.get("before"), dict) and isinstance(e["before"].get("lock"), dict):
+                    out.append(e["before"]["lock"])
+        return out
+
+    def moved_names(self, project: str, cid: str) -> list[str]:
+        """The local names whose undine.lock entry differs between the lock before one of the changeset's dependency
+        operations and its working copy's now (an update and back: the update's names too)."""
+        from undine.store import resolve
+        project = self._real_of(project)
+        meta = self._load(project, cid)
+        befores = self._deps_before(self.changes(project, meta), None)
+        if not befores:
+            return []
+        def by_name(lock: dict) -> dict[str, dict]:
+            g = resolve.lock_graph(lock or {})
+            return {n: e for i, e in g.entries.items() for n in g.names_of(i)}
+        now = by_name(deps.read_lock(self.srv.project(meta["preview"]).path))
+        out: set[str] = set()
+        for lock in befores:
+            was = by_name(lock)
+            out |= {n for n in set(was) | set(now) if was.get(n) != now.get(n)}
+        return sorted(out)
+
+    def renamed_plan(self, project: str, cid: str, names: list[str] | None = None):
+        """renamerefs.plan of the changeset's working copy, with the locks before each of its dependency operations
+        (what the GET's deps_renames, a one-click update and an agent's hint read)."""
+        from undine.store import renamerefs
+        project = self._real_of(project)
+        meta = self._load(project, cid)
+        prj = self.srv.project(meta["preview"])
+        return renamerefs.plan(prj, names, before=self._deps_before(self.changes(project, meta), None))
+
+    def rewrite_refs(self, project: str, cid: str, name: str | list[str] | None = None, actor: str = "user",
+                     reason: str = "") -> dict:
+        """Rewrites the working copy's references to cells its dependencies renamed (store/renamerefs.py: a schematic
+        of its own libraries placing `ip/comp.sym`, which the locked tree no longer has and its [renames] names
+        `comparator`, places `ip/comparator.sym` then), as `rewrite_refs` records of the changeset in each library's
+        log, one per schematic, all one operation (restore takes them back, the adopt merges them). `name`: one
+        dependency, or several (default: every one). Holds the working copy's dependency lock without waiting (busy while a
+        dependency operation runs, so the lock cannot move under the plan), then every own schematic's editor and its
+        log, in path order. Returns {changeset, op: {gseq, opid} | None (nothing to rewrite), rewritten: [{lib, cell,
+        instances, dep, from, to}], left: [{lib, cell, instance, from, to, why}] (rewritten, but the new symbol's pins
+        differ: check the wiring), unknown, other (listed, not rewritten)}."""
+        from undine.store import renamerefs
+        project = self._real_of(project)
+        meta, prj = self._writable(project, cid)
+        from undine.store import resolve
+        names = None if name is None else [name] if isinstance(name, str) else list(name)
+        g = resolve.lock_graph(deps.read_lock(prj.path) or {})
+        locked_names = {n for i in g.entries for n in g.names_of(i)}
+        for n in names or []:                        # a dependency, or a package the lock places (one it brought)
+            spec = prj.library_specs().get(n)
+            if not (isinstance(spec, dict) and deps.is_dep(spec)) and n not in locked_names:
+                raise ValueError(f"{n} is not a dependency of the changeset's working copy")
+        before = self._deps_before(self.changes(project, meta), None)
+        with deps._deps_lock(prj.path, wait=False):
+            keys = [(lib, p.stem) for lib, p in renamerefs._own_schematics(prj)]
+            editors = {k: self.srv.editor(meta["preview"], k[0], k[1], "schematic") for k in keys}
+            with ExitStack() as stack:
+                for ed in sorted(set(editors.values()), key=lambda ed: str(ed.path.resolve())):
+                    stack.enter_context(ed.lock)
+                for log in sorted({ed.log for ed in editors.values()}, key=lambda log: str(log.path)):
+                    stack.enter_context(log.lock)
+                plan = renamerefs.plan(prj, names, before=before)
+                rows, op = renamerefs.write(editors, plan, actor, reason, cid)
+        public = plan.public()
+        return {"changeset": cid, "op": op, "rewritten": renamerefs._clean(rows),
+                "left": renamerefs._clean(renamerefs.left(plan)), "unknown": public["unknown"],
+                "other": public["other"]}
+
+    def _deps_renames(self, meta: dict, rows: list[dict]) -> dict | None:
+        """GET's `deps_renames`: the working copy's references to cells its dependencies renamed (renamerefs.plan),
+        when a dependency operation of the changeset renamed some, or an installed one's review is not there to say
+        (pending or failed: the references are read all the same); else None: nothing is read."""
+        from undine.store import renamerefs
+        if not any(p.get("renamed") for r in rows for p in r.get("packages") or []) and not any(
+                r.get("state") == "installed" and r.get("review_state") in ("pending", "failed") for r in rows):
+            return None
+        try:
+            prj = self.srv.project(meta["preview"])
+            plan = renamerefs.plan(prj, before=self._deps_before(meta.get("changes") or [], None))
+        except Exception as e:
+            return {"refs": [], "refs_more": 0, "unknown": [], "other": [],
+                    "error": depreview.data(f"the references could not be read: {e}", 400)}
+        return plan.public()
 
     def pdk_set(self, project: str, cid: str, spec: str, actor: str = "user", reason: str = "") -> dict:
         """Pins the changeset's working copy to another PDK (Project.set_pdk under _DepGuard, recorded as `pdk_set` in
@@ -2332,6 +2642,7 @@ class Changesets:
         except deps.NeedsFetch as e:
             return self._record_needs(self._real_of(project), cid, action, args, actor, reason, e.plan)
         return {"changeset": cid, "state": "installed", "op": out["op"], "result": out["result"],
+                **({"refresh": out["refresh"]} if out.get("refresh") is not None else {}),
                 **({"superseded": out["superseded"]} if out.get("superseded") else {})}
 
     def _record_needs(self, project: str, cid: str, action: str, args: dict, actor: str, reason: str,
@@ -2528,7 +2839,8 @@ class Changesets:
         notice = self.add_notice(project, cid, {
             "kind": "fetched", "op_id": op_id, "name": p["name"],
             "text": f"dependency {p['name']} ({p['op']}) is installed in your working copy: place its cells "
-                    f"(list_symbols lib={p['name']}), then run_checks. {actor} fetched {_needs_text(p['needs'])}"})
+                    f"(list_symbols lib={p['name']}), then run_checks. {actor} fetched {_needs_text(p['needs'])}"
+                    + _refresh_text(out.get("refresh"))})
         return {**out, "state": "installed", "op_id": op_id, "notice": notice}
 
     def drop_pending(self, project: str, cid: str, op_id: str, name: str | None, text: str,
@@ -2766,7 +3078,8 @@ class Changesets:
             return {**meta, **git, "evidence": evidence, "changes": changes, "verify": manifest["verify"],
                     "deps": self._dep_review(project, meta, changes,
                                              depreview.Checks(self.srv, evidence=archive.parent, manifest=manifest),
-                                             archived=manifest.get("reviews") or {})}
+                                             archived=manifest.get("reviews") or {},
+                                             refresh=manifest.get("refresh") or {})}
         meta["changes"] = self.changes(project, meta) if meta["status"] == "open" else self._applied_changes(project, meta)
         meta["verify"] = self.verify_status(project, meta)
         le = self.srv.leases.get(cid) if meta["status"] == "open" else None
@@ -2778,6 +3091,9 @@ class Changesets:
                                     for x in self.pending_ops(meta)]
         meta["deps"] = self._dep_review(project, meta, meta["changes"], depreview.Checks(self.srv, work=meta["preview"])
                                         if meta["status"] == "open" else None)
+        if meta["status"] == "open" and meta.get("git"):
+            if (dr := self._deps_renames(meta, meta["deps"])) is not None:
+                meta["deps_renames"] = dr
         return {**meta, **git}
 
     # ------------------------------------------------------------------ the review of the dependency operations
@@ -2879,9 +3195,11 @@ class Changesets:
         """(review, state) of an installed dependency effect of an open changeset, for the PDK it has now: "stored",
         "made" (by this call), "pending" (not made: a lock is held) or "failed"."""
         kept = self._stored_review(project, cid, op, i, e)
-        if kept is not None and kept.get("pdk") == self._pdk_of(project, cid):
+        # a check report the review found missing is in the store now (`pkg update` fetched it): made again in full
+        arrived = kept is not None and depreview.reports_arrived(kept["review"])
+        if kept is not None and not arrived and kept.get("pdk") == self._pdk_of(project, cid):
             return kept["review"], "stored"
-        r = self._build_review(project, cid, op, i, e, kept, force=force)
+        r = self._build_review(project, cid, op, i, e, None if arrived else kept, force=force)
         if r is None:                        # not made under a lock: a review for another PDK is not shown as this one
             return None, "pending"
         return r, "failed" if r.get("error") else "made"
@@ -2957,11 +3275,12 @@ class Changesets:
         return out
 
     def _dep_review(self, project: str, meta: dict, changes: list[dict], checks: "depreview.Checks | None",
-                    archived: dict | None = None) -> list[dict]:
+                    archived: dict | None = None, refresh: dict | None = None) -> list[dict]:
         """The review of the changeset's dependency operations (depreview.rows): one row per operation of its project
         log still in effect, with the semantic diffs of project.json and undine.lock, its review (open: kept, or made
         now outside the locks; closed: the evidence's copy, `archived`), whether the real project trusts the packages
-        now and whether a run in the changeset checked them."""
+        now and whether a run in the changeset checked them; an update's row has `refresh`, what became of the layout
+        copies of the old version (open: the project log's dep_refresh notes; closed: the evidence's, `refresh`)."""
         from undine.store import trust
         ops = next((lc["ops"] for lc in changes if lc.get("lib") == PROJECT_LOG), [])
         if not ops:
@@ -2987,8 +3306,23 @@ class Changesets:
                 work_project = json.loads((d / "project.json").read_text())
             except Exception:
                 pass
-        return depreview.rows(ops, trusted, checks, review_of, is_open=is_open, work_lock=work_lock,
-                              work_project=work_project)
+        out = depreview.rows(ops, trusted, checks, review_of, is_open=is_open, work_lock=work_lock,
+                             work_project=work_project)
+        notes = refresh if refresh is not None else self._refresh_notes(meta) if is_open else {}
+        for row in out:
+            if (got := notes.get(str(row.get("gseq")))) is not None:
+                row["refresh"] = got
+        return out
+
+    def _refresh_notes(self, meta: dict) -> dict[str, dict]:
+        """{gseq of a dependency update record: the refresh of layout copies after it} from the working copy's project
+        log's `dep_refresh` notes (Changesets._refresh_copies); the evidence keeps them (the manifest's `refresh`)."""
+        try:
+            recs = self._own(meta["preview"], PROJECT_LOG)
+        except Exception:
+            return {}
+        return {str(r["of"]): r["refresh"] for r in recs
+                if r.get("op") == "dep_refresh" and r.get("of") is not None and isinstance(r.get("refresh"), dict)}
 
     def _applied_changes(self, project: str, meta: dict) -> list[dict]:
         """The operations of a changeset closed without evidence (older ones), from the project's log: on git, the net
@@ -3120,6 +3454,12 @@ class Changesets:
             for op in lc["ops"]:
                 if op["cell"]:
                     cells.setdefault((lc["lib"], op["cell"]), set()).add(op["view"])
+                args = op.get("args") if isinstance(op.get("args"), dict) else {}
+                if op.get("op") == "dep_update" and op.get("view") == "layout" and args.get("refresh"):
+                    # a refreshed layout copy changes the layout of every cell above it: their DRC and LVS too
+                    for up in args.get("placed_by") or []:
+                        if isinstance(up, str):
+                            cells.setdefault((lc["lib"], up), set()).add("layout")
         return cells
 
     def _checks(self, project: str, meta: dict) -> list[dict]:

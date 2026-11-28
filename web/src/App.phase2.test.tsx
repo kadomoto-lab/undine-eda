@@ -23,7 +23,7 @@ vi.mock("./api", async (original) => ({ ...await original<typeof import("./api")
   changesets: vi.fn(async () => []), live: vi.fn(async () => []),
   activity: vi.fn(async () => ({ records: [], last: 0, writer: null })),
   deps: vi.fn(),
-  depsSync: vi.fn(), depsLock: vi.fn(), addDepInChangeset: vi.fn(), setPdkInChangeset: vi.fn(),
+  depsSync: vi.fn(), depsLock: vi.fn(), addDepInChangeset: vi.fn(), setPdkInChangeset: vi.fn(), updateDepInChangeset: vi.fn(),
   confirmDependencyFetch: vi.fn(), depsFetch: vi.fn(), depsFetchStatus: vi.fn(),
   depUpdate: vi.fn(), indexes: vi.fn(async () => ({ indexes: [] })), packageInfo: vi.fn(),
   packages: vi.fn(async () => ({ index: "u", index_name: "undine", commit: null, packages: [] })),
@@ -64,7 +64,7 @@ beforeEach(async () => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
   await setLocale("en");
-  for (const k of ["project", "deps", "depsLock", "addDepInChangeset", "setPdkInChangeset", "trustList", "trustConfirm", "trust", "untrust",
+  for (const k of ["project", "deps", "depsLock", "addDepInChangeset", "setPdkInChangeset", "updateDepInChangeset", "trustList", "trustConfirm", "trust", "untrust",
     "confirmDependencyFetch", "depsFetch", "depsFetchStatus"] as const) mocked[k].mockReset();
   mocked.project.mockResolvedValue({ name: "p", pdk: null, pdk_requested: null, libraries: LIBS });
   mocked.deps.mockResolvedValue(status({ libraries: ROWS }));
@@ -225,6 +225,31 @@ it("says the changeset stays open for review when the project refused to adopt a
   fireEvent.click(within(kept).getByRole("button", { name: t("app:review") }));
   await settle();
   expect(screen.queryByRole("dialog", { name: t("app:dependency.keptTitle") })).toBeNull();
+});
+
+it("says an update kept its changeset open for the layout copies it kept, counting every kept copy, not the cut list", async () => {
+  // the listing is cut (copies_more): one kept copy listed first, the cut ones refreshed; the dialog counts kept_count
+  const copy = (cell: string, kept: boolean) => ({ lib: "mine", cell, dep: "bias", from: "bias@1", to: "bias@2",
+    do: kept ? "kept" as const : "refreshed" as const, ...(kept ? { why: "edited" as const, text: `mine/${cell} was edited` } : {}) });
+  mocked.updateDepInChangeset.mockResolvedValue({ changeset: "cs-000003", status: "open", kept_open: "layout_copies",
+    result: { name: "bias", from: C, to: C, rev: "v1.3.0", changed: { added: [], removed: [], modified: [] }, used_by: [], packages_changed: [] },
+    refresh: { copies: [copy("amp", true), copy("comp", false)], copies_more: 3, kept_count: 1, refreshed_count: 4, unchanged: 0,
+      unused: [], failed: [] } });
+  render(<App />);
+  await settle();
+  const update = [...libRow("bias").querySelectorAll("button")].find((b) => b.getAttribute("title") === t("app:dependency.updateHint"))!;
+  fireEvent.click(update);
+  await settle();
+  const form = screen.getByRole("dialog", { name: t("app:dependency.update", { library: "bias" }) });
+  fireEvent.click(within(form).getByRole("button", { name: t("common:actions.update") }));
+  await settle();
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  await settle();
+  const kept = screen.getByRole("dialog", { name: t("app:dependency.copiesKeptTitle") });
+  expect(kept.textContent).toContain(t("app:dependency.copiesKept", { id: "cs-000003", count: 1 }));
+  fireEvent.click(within(kept).getByRole("button", { name: t("app:review") }));
+  await settle();
+  expect(screen.queryByRole("dialog", { name: t("app:dependency.copiesKeptTitle") })).toBeNull();
 });
 
 it("an add that needs a fetch from another machine closes the form, opens the Fetch dialog and adds once fetched", async () => {

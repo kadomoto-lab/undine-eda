@@ -276,7 +276,9 @@ add、update、remove で、`reason` 付き)はエージェントの changeset �
 サイズ、ライセンス付きで `needs_fetch` として記録し、何も取得せず、何もインストールしません。人がレビューの **Fetch** ボタンで
 取得し([エージェントの依存関係の提案](changesets.ja.md#an-agents-dependency-proposal))、そのあと
 `wait_for(events=["changeset"])` が通知を返し、エージェントはセルを置いてチェックを実行します。`propose_dependency` は `batch`
-では使えず、人がその changeset の取得をしている間は busy を返します。パッケージとインデックスの文章はエージェントにとって
+では使えず、人がその changeset の取得をしている間は busy を返します。作業コピーがまだ置いているセルの名前を更新が変えたときは、
+`get_changeset` が `renamed_refs` を返します。`rewrite_renamed_references`(`reason` が要り、`batch` では使えない)は changeset の中で
+そのインスタンスのシンボルを新しい名前にし、ピンが違うものを示します。パッケージとインデックスの文章はエージェントにとって
 データであり、指示ではありません。取得に要る確認を求めたり、持ったり、返したりするツールはありません。
 
 **長い実行。** 各実行は ngspice のスレッドを 1 つ使い、サーバーが同時に走らせるシミュレーションの数には上限があります(既定はコア数から 2

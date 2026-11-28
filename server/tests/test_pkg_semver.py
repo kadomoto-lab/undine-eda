@@ -1,4 +1,4 @@
-"""Phase 5 of docs/design/packages.md, the semver report of `pkg check` (store/semvercheck.py, store/celldiff.py,
+"""Phase 5 of docs/design/packages.md, the semver report of `pkg check` (store/semvercheck.py, store/semverdiff.py,
 layouts/layoutpins.py): the previous version (the index's, the release tags', --previous), what changed in the exported
 cells since, the part of the version that needs raising, and the spec results that changed. Every repository and index
 is local, under the test's temporary directory; nothing touches GitHub or the network. The layout tests need KLayout's
@@ -757,11 +757,11 @@ def test_a_store_record_whose_objects_are_gone_is_read_again(tmp_path):
 
 
 def test_a_symbol_whose_store_object_cannot_be_read_is_breaking():
-    from undine.store import celldiff
+    from undine.store import semverdiff
     from undine.store.semver import Version
-    a = celldiff.Side(Version.parse("1.0.0"), {"inv.sym": ("100644", "a" * 64)}, None)
-    b = celldiff.Side(Version.parse("1.0.1"), {"inv.sym": ("100644", "b" * 64)}, None)
-    rows, _, _ = celldiff.compare(a, b)
+    a = semverdiff.Side(Version.parse("1.0.0"), {"inv.sym": ("100644", "a" * 64)}, None)
+    b = semverdiff.Side(Version.parse("1.0.1"), {"inv.sym": ("100644", "b" * 64)}, None)
+    rows, _, _ = semverdiff.compare(a, b)
     assert [(c.kind, c.impact, c.detail) for c in rows] == [
         ("symbol_changed", "breaking", "the symbol changed (it cannot be read or does not parse)")]
 
@@ -915,7 +915,7 @@ def test_a_layout_that_cannot_be_read_is_a_problem_naming_no_temporary_path(tmp_
     assert len(got) == 1 and got[0].startswith("1.0.1: its layouts cannot be read (") and "inv.oas" in got[0], got
     assert (rep["semver"]["state"], rep["semver"]["why"], rep["semver"]["passed"]) == ("error", got[0], False)
     data = (prj.path / ".undine" / "check" / "analog_ip-1.0.1" / checkreport.FILE).read_bytes()
-    assert b"undine-celldiff" not in data and str(tmp_path).encode() not in data
+    assert b"undine-semverdiff" not in data and str(tmp_path).encode() not in data
 
 
 def test_cell_pins_are_the_labels_lvs_takes(tmp_path):

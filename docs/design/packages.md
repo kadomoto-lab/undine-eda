@@ -196,11 +196,14 @@ is the link to the publisher's check report and its SHA-256 (see [Publishing](#p
 example's order with `description` after `license`, an absent value left out, `deps` and `yanked` always; it reads
 back through `parse_line` to the same line. `check` must be exactly `{url, sha256}`: an https URL with no user or
 password, and 64 lower-case hex characters. `index.yank_rewrite` marks one version yanked (or not) by rewriting its
-line in place, every other byte of the file kept.
+line in place, every other byte of the file kept. `index.append_line` adds a version's line at the end of its file
+(`pkg publish`), every byte before it kept, and refuses a version listed already; `index.name_problem` is the name rule
+for a new version (see [Phase 5 status](#phase-5-status)).
 
 **The default index** is `undine`: a repository in the kadomoto-lab GitHub organisation,
-`https://github.com/kadomoto-lab/undine-index.git` (created on 2026-11-20, empty so far). Its URL is in Undine's
-configuration. For now kadomoto reviews its PRs.
+`https://github.com/kadomoto-lab/undine-index.git` (created on 2026-11-20, empty so far: before the first `pkg
+publish` its owner commits `config.json`, `{"name": "undine", "format": 1}`, and the CI workflow). Its URL is in
+Undine's configuration. For now kadomoto reviews its PRs.
 
 **Several indexes.** More indexes are named in
 `$UNDINE_HOME/config.toml` (`UNDINE_HOME` defaults to `~/.undine`) and, so that a clone of the project works, in
@@ -545,7 +548,9 @@ checks/pkgcheck.py). `pkg check` writes the report with the checks that need no 
 netlist, DRC (the KLayout deck with `[checks]`, plus Magic's `drc(full)` where the profile says `magic_drc`), LVS and
 the exported cells' specs in a scratch project made from the tag's tree, `<project>/.undine/check/<name>-<version>/work/`,
 with a server that owns no job root (`Server(job_root=False)`); runs on the same inputs are reused. `--no-run` keeps
-the first part only, and such a report does not pass. See [Phase 5 status](#phase-5-status).
+the first part only, and such a report does not pass. `pkg publish` and `pkg yank` (store/publish.py) put the line on
+a branch of the index and open the pull request, each external write asked first. See [Phase 5
+status](#phase-5-status).
 
 ## Cells across versions
 
@@ -1506,7 +1511,8 @@ lists among the cells that use it.
 ### Phase 5 status
 
 Built so far (store/manifest.py, store/spdx.py, store/index.py, store/pkgsource.py, store/checkreport.py,
-store/trust.py and undine/pkgcli.py; tests in `test_manifest.py`, `test_pkg_index.py` and `test_pkg_publish.py`, every
+store/trust.py, store/publish.py and undine/pkgcli.py; tests in `test_manifest.py`, `test_pkg_index.py`,
+`test_pkg_publish.py` and `test_pkg_publish_pr.py`, every
 repository and index local, none touching GitHub):
 
 - **`[checks]` and `[renames]`** typed, and **`manifest.render`** (see [Packages](#packages)); **SPDX** by syntax
@@ -1587,10 +1593,54 @@ repository and index local, none touching GitHub):
   cell reported as renamed; cells added, removed, unexported; spec results changed; and, with KLayout, a moved layout
   pin needs a major version, the outline, a new layout pin, an internal cell redrawn, and `layoutpins.cell_pins`
   naming the labels LVS takes).
+- **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** and
+  **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**
+  (store/publish.py; `index.append_line`, `index.name_problem` and `Index.raw`; `checkreport.summary`). Every read and
+  check comes before the first write, so a refusal changes nothing anywhere: the repository URL serves the tag at HEAD
+  (`git ls-remote`, which is what proves it: the tree is then read through the store's kept repository of that URL,
+  which fetches nothing when it has the commit already) and the tree read from that URL with the manifest's files
+  checked; the index fetched again (an empty repository, or one without a format 1 `config.json`, is refused, saying
+  what an index needs first); the version not listed, yanked or not; the name rule; git's own identity (with
+  `user.useConfigOnly`, so git makes none up); a passing report for this tree; where the report is served; the branch
+  commit; where it is pushed and what is there already. The report is `--check FILE` as it is, else the default one,
+  which `pkg check` makes again when it is missing or names another name, version, commit or tree (read from its
+  `package` field); a report for this tree that fails is refused, not made again. `--check-url URL` must serve the
+  report's bytes already (an anonymous https GET, redirects only to https, at most 16 MB). Without it the repository
+  must be on GitHub, and the report becomes the asset `undine-check.json` of the tag's release: `gh release upload`
+  (`--clobber`, said in the question, when the release has one with other bytes), `gh release create TAG --verify-tag`
+  when the tag has no release yet; a draft release is refused. That is skipped when the asset's URL serves these bytes
+  already, and after an upload the URL is read back anonymously. The line (`check: {url, sha256}`) is appended to the
+  package's file of the index copy in a temporary bare repository by plumbing (no checkout, hook, attribute or
+  autocrlf), committed as the person onto the index's default branch (`git ls-remote --symref URL HEAD`), on the
+  branch `undine/publish/<name>-<version>` (`undine/yank/...` or `undine/unyank/...`). It is pushed to `--push-url`;
+  else, on a GitHub index with gh, to the index itself when `gh repo view --json viewerPermission` says ADMIN,
+  MAINTAIN or WRITE (decision 25), otherwise to the person's fork `<login>/<repo>` (made with `gh repo fork
+  --clone=false`, an asked write, when it does not exist; a repository of that name that is not a fork of the index
+  is refused with a hint to give `--push-url`); else to the index URL. A branch there with the same package file is
+  not pushed again; one with another file is refused (merge or close its pull request and delete it). The pull request
+  is `gh pr create` from `owner:branch` when the push repository's owner is not the index's; one open already from
+  that owner is reported, not made again (gh's `--head` matches the branch name in every fork, so another owner's is a
+  warning, and replacing a release asset another open pull request may link is refused). Without gh, or for an index
+  not on GitHub, publish prints the branch, where it was pushed and, on GitHub, the compare URL. The body is
+  `checkreport.summary`: the package, the link and SHA-256 (never cut), the evidence said as the publisher's run, per
+  cell the symbol, netlist, DRC, LVS and specs, waivers with their reasons, spec results, semver, the code blocks and
+  RTL the trust rule refuses, warnings; every value the publisher wrote is an inline code span, so none links, loads
+  an image or mentions anyone, and past 60 000 characters lists are cut. A yank's body says what yanking does, the
+  `--reason`, the gh login as the requester, and the line as it now reads. Each write is printed (`will run: ...`) and
+  asked y/N; without a terminal it is refused unless `--yes`, EOF is no, and a write declined stops (exit 1), saying
+  what ran before it; `--dry-run` prints each `would run:` command and the body and runs none (`pkg check`, when it
+  must run, still writes the project's report). No agent tool, `undine call` command or HTTP route reaches either
+  (decision 35). Tests: `test_pkg_publish_pr.py` with `fake_gh.py` (a gh script on PATH answering in gh's own JSON
+  shapes), the GitHub URLs of the package, the index and the fork rewritten by git's `url.<base>.insteadOf` to local
+  repositories, the anonymous GET replaced: the phase 5 rows "publish refuses without a passing report for this tree,
+  and the PR body links the report with its SHA-256", "publish refuses a tree the repository does not serve" and "tag
+  `<name>-v<version>` in a repository of two packages", and the owner's direct push, the fork, a dry run, each write
+  asked, re-runs, a branch or another's pull request a new report would break, the name rule, an empty index, no git
+  identity, a file index without gh and `--check-url`, yank and un-yank on a file with a CRLF line and no final
+  newline, and the summary's escaping.
 
-Still to build in phase 5: `pkg publish`
-and `pkg yank`, the index CI (`pkg index check` and its workflow file), the cell-level update report with `[renames]`,
-and refreshed layout copies in `dep_update` (after phase 4).
+Still to build in phase 5: the index CI (`pkg index check` and its workflow file), the cell-level update report with
+`[renames]`, and refreshed layout copies in `dep_update` (after phase 4).
 
 Differences from the text above, and additions:
 
@@ -1628,6 +1678,20 @@ Differences from the text above, and additions:
   placed by name that the package does not hold (a dependency's, a PDK's) is left out of the outline, with one warning.
 - The previous version's spec results come from a local or given report; the index line's linked report is read once
   `pkg publish` fetches reports. A previous version found by tag has none unless its report is here.
+- Publishing: `gh release create` is a fifth kind of write beside decision 25's four. A tag with no release gets one,
+  with the report as its asset (asked; it creates no tag and pushes no commit); a draft release is refused, since its
+  asset is not served without a login. The report's link is verified before the line is written: publish reads the
+  URL anonymously and refuses another SHA-256 or nothing there, as the index CI would; no flag skips it.
+- The name rule refuses a reserved name (`devices`, and what the built-in PDK profiles name: each family, its PCell
+  library, the standard-cell libraries written without a pattern) and a new name equal to a listed one once its `_`
+  are removed when that one comes from another repository; a new version from another repository than the newest
+  listed one is a warning (in the output and the pull request). The PDK's own Xschem libraries (`sky130_fd_pr`, ...)
+  are known only where the PDK is installed; there a consumer's resolution refuses them as local names (Resolution 5).
+- A pull request open already whose line differs from the one just made (another report, say) is not updated: its
+  branch is refused, to be merged or closed and deleted first. Two pull requests appending to one package's file
+  conflict; the second is made again (close it, delete its branch, publish again) once the first is merged.
+- The default index, empty so far, cannot be published to until its owner commits `config.json` (decision 26: a commit
+  there is the user's); publish says so.
 
 ### Phase 6 status
 

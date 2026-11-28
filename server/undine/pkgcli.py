@@ -27,6 +27,11 @@ Publishing (phase 5; LIBRARY is a project library's directory, or PROJECT/LIBRAR
                                 with [checks], LVS and the specs on the tag's tree (pkgcheck.py); --no-run for the
                                 first part only (the report then does not pass); and the semver report against the
                                 previous version (semvercheck.py: the part the changes need raised)
+    pkg publish LIBRARY         the release's line on a branch of the index and a pull request (store/publish.py):
+                                the repository serves the tag, a passing report for this tree (pkg check run again
+                                when there is none), the report as a release asset or at --check-url; each write
+                                (release upload, fork, push, pull request) asked first, --dry-run runs none
+    pkg yank NAME@VERSION       the same for marking a version yanked (--undo: not yanked)
 
 search, info and outdated read the local copy of each index (fetched once on first use); `pkg index update`, `pkg
 update` and a resolution that finds no version it needs fetch it again."""
@@ -117,6 +122,27 @@ def add_parser(sub) -> None:
     ck.add_argument("--out", metavar="FILE", help="write the report here (default: <project>/.undine/check/"
                     "<name>-<version>/undine-check.json)")
     ck.add_argument("--json", action="store_true", help="print the report as well")
+    pb = pk.add_parser("publish", help="add the release's line to an index: a branch and a pull request, each "
+                       "write asked first")
+    pb.add_argument("library", help=lib_help)
+    pb.add_argument("--index", help="the index to publish to (default: the default index)")
+    pb.add_argument("--check", metavar="FILE", help="the check report (default: <project>/.undine/check/<name>-"
+                    "<version>/undine-check.json, made again by pkg check when missing or for another tree)")
+    pb.add_argument("--check-url", metavar="URL", help="the https URL where you put the report (needed when the "
+                    "repository is not on GitHub): it must serve these bytes already")
+    yk = pk.add_parser("yank", help="mark a version yanked in an index: a branch and a pull request, each write "
+                       "asked first")
+    yk.add_argument("package", metavar="NAME@VERSION", help="the package and its exact version, e.g. analog_ip@1.2.0")
+    yk.add_argument("--undo", action="store_true", help="un-yank: mark it not yanked")
+    yk.add_argument("--index", help="an index nickname or URL (default: the default index)")
+    yk.add_argument("--project", help="a project, for the indexes its project.json names")
+    yk.add_argument("--reason", help="why, said in the pull request")
+    for x in (pb, yk):
+        x.add_argument("--push-url", metavar="URL", help="where the branch is pushed (default: the index when you may "
+                       "push to it, else your GitHub fork, made with gh after asking, else the index)")
+        x.add_argument("--yes", action="store_true", help="run each write without asking (a person running it)")
+        x.add_argument("--dry-run", action="store_true", help="every check and read, then print each command and "
+                       "the pull request; run none of the writes")
     ixp = pk.add_parser("index", help="the indexes known here").add_subparsers(dest="index_cmd", required=True)
     for name in ("list", "update", "add"):
         x = ixp.add_parser(name)
@@ -151,16 +177,18 @@ def _positive_float(v: str) -> float:
 
 def run(args: argparse.Namespace, store) -> int:
     from undine.pdks.pin import PinError
-    from undine.store import cas, deps, gitsrc, pkgsource
+    from undine.store import cas, deps, gitsrc, pkgsource, publish
     from undine.store import index as ix
     from undine.store import manifest as mf
 
     try:
         if args.pkg_cmd == "index":
             return _index(args, store)
-        if args.pkg_cmd in ("init", "pack", "check"):           # a library, its project found from it
+        if args.pkg_cmd in ("init", "pack", "check", "publish"):           # a library, its project found from it
             src = pkgsource.locate(args.library, store, read_manifest=args.pkg_cmd != "init")
-            return {"init": _init, "pack": _pack, "check": _check}[args.pkg_cmd](src, args)
+            return {"init": _init, "pack": _pack, "check": _check, "publish": _publish}[args.pkg_cmd](src, args)
+        if args.pkg_cmd == "yank":
+            return _yank(args, store.get(args.project).meta if args.project else {})
         if args.pkg_cmd in ("search", "info"):
             meta = store.get(args.project).meta if args.project else {}
             url = ix.url_of(args.index, meta)
@@ -200,7 +228,7 @@ def run(args: argparse.Namespace, store) -> int:
             print(f"~ {w}")
         return 0
     except (deps.DepError, ix.IndexReadError, PinError, OSError, pkgsource.PackageSourceError, mf.ManifestError,
-            gitsrc.GitSourceError, cas.StoreError) as e:
+            gitsrc.GitSourceError, cas.StoreError, publish.PublishError) as e:
         print(f"error: {e}")
         return 1
 
@@ -672,3 +700,90 @@ def _cell_line(e: dict) -> str:
     specs = state(sp, "", "") if not res else f"{sum(1 for x in res if x['status'] == 'met')}/{len(res)} met"
     return "  ".join([f"symbol {state(e['symbol'], 'ok', 'mismatch')}", f"netlist {state(e['netlist'], 'ok', 'error')}",
                       f"drc {d}", f"lvs {state(e['lvs'], 'match', 'mismatch')}", f"specs {specs or '-'}"])
+
+
+# ------------------------------------------------------------------ publish and yank
+
+
+def _ask(w, yes: bool) -> bool:
+    """A write of publish or yank, shown and asked y/N (decision 25): --yes runs it; without a terminal it is refused
+    (no environment variable and no agent tool can say yes); EOF is no."""
+    import sys
+
+    from undine.store import publish
+    print(f"will run: {w.command}")
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        raise publish.Declined(f"{w.what} is a person's decision: run this in a terminal, or pass --yes; it was not "
+                               "run")
+    try:
+        answer = input(f"{w.what}? [y/N] ")
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _publish(src, args) -> int:
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from undine.store import publish
+
+    def run_check() -> int:                 # pkg check as the command runs it, into the default report
+        return _check(src, argparse.Namespace(no_run=False, jobs=None, timeout=None, fresh=False, index=args.index,
+                                              offline=False, previous=None, previous_report=None, out=None,
+                                              json=False))
+    tmp = Path(tempfile.mkdtemp(prefix="undine-publish-"))
+    try:
+        plan = publish.prepare_publish(src, index=args.index, check_file=Path(args.check) if args.check else None,
+                                       check_url=args.check_url, push_url=args.push_url, run_check=run_check,
+                                       gh=publish.find_gh(), tmp=tmp, out=print)
+        return _deliver(plan, args)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _yank(args, meta: dict) -> int:
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from undine.store import publish
+    name, vers = publish.parse_spec(args.package)
+    tmp = Path(tempfile.mkdtemp(prefix="undine-yank-"))
+    try:
+        plan = publish.prepare_yank(name, vers, index=args.index, meta=meta, undo=args.undo, reason=args.reason,
+                                    push_url=args.push_url, gh=publish.find_gh(), tmp=tmp)
+        return _deliver(plan, args)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _deliver(plan, args) -> int:
+    """Prints the plan, runs its writes (each asked), and says where the pull request is or how to open one."""
+    from undine.store import publish
+    print(plan.title)
+    width = max(len(k) for k, _ in plan.rows) if plan.rows else 0
+    for k, v in plan.rows:
+        print(f"  {k:<{width}}  {v}")
+    for w in plan.warnings:
+        print(f"~ {w}")
+    if args.dry_run:
+        print("--- pull request body ---")
+        print(plan.body.rstrip("\n"))
+        print("--- end of the pull request body ---")
+    r = publish.carry_out(plan, lambda w: _ask(w, args.yes), args.dry_run, print)
+    if args.dry_run:
+        print("--dry-run: nothing was uploaded, pushed or opened")
+        return 0
+    if r.pr_url and r.pr_url == plan.pr_url:
+        print(f"the pull request {r.pr_url} is open already")
+    elif r.pr_url:
+        print(f"opened {r.pr_url}")
+    else:
+        print(f"{'pushed' if not plan.pushed else 'the branch is at'} {plan.branch} "
+              f"{'to' if not plan.pushed else 'in'} {plan.push_url}: open a pull request from it into {plan.base} of "
+              f"{plan.index_url}" + (f" ({plan.compare_url})" if plan.compare_url else ""))
+    return 0

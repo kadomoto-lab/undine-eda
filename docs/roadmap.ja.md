@@ -29,7 +29,8 @@ commit 全体と木のハッシュで固定し、確認した後に ciel で取�
   間で何が変わったかを、セル単位まで示す報告。ここまでにできたもの: manifest の `[checks]`(DRC の deck、オプション、理由つきの
   免除)と `[renames]`、`pkg init`(ライブラリから manifest の下書きを作る)、`pkg pack`(タグを付けたリリースの index の行)、
   `pkg check`(検証の報告: PDK の要らない検証と、タグの木の上で実行するシンボルの検証、ネットリスト、免除つきの DRC、LVS、
-  スペック。入力が同じなら再利用する)([ライブラリを公開する](guide/libraries.ja.md#publishing-a-library))。
+  スペック。入力が同じなら再利用する)、`pkg publish`(index のブランチに行を置き、報告をリンクするプルリクエストを開く。
+  書き込みはそれぞれ先に尋ねる)と `pkg yank`([ライブラリを公開する](guide/libraries.ja.md#publishing-a-library))。
 - [ ] **段階 6: PDK プロファイル。** 各 PDK family のプロセスの知識を、対応する PDK のバージョンを名前で示すデータのパッケージにする。
   ここまでにできたもの: 各 family のプロファイルはデータになりました。Undine に組み込んだ ciel の family ごとのプロファイルの
   パッケージにある `profile.toml` で(置き換えた Python と欄ごとに照らしてあります)、`./setup.sh`、`pixi run pdk`、Undine による

@@ -542,6 +542,9 @@ pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # writ
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
 pixi run python -m undine pkg check demo/analog_ip            # the checks and the runs (needs the PDK installed)
 pixi run python -m undine pkg pack demo/analog_ip             # prints the index line
+(cd ~/undine-projects/demo && git push origin HEAD v0.1.0)      # the repository consumers fetch serves the tag
+pixi run python -m undine pkg publish demo/analog_ip --dry-run  # every check, and what it would run
+pixi run python -m undine pkg publish demo/analog_ip            # asks before each write
 ```
 
 The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
@@ -603,8 +606,45 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   spec results that changed since are listed from the previous version's report in the project
   (`.undine/check/<name>-<previous>/`), or the one `--previous-report FILE` gives.
 - **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute.
+- **`pkg publish`** adds that line to the index (`--index`, default `undine`) as a pull request. It pushes nothing to
+  your package's repository; first it checks everything, and only then writes:
+    - the `repository` URL serves the tag at HEAD (push the tag first), and the tree read back from it;
+    - the index (fetched again) does not list the version yet, yanked or not (a version is never replaced), and the
+      name is not reserved (`devices`, a PDK family or library) nor equal to a listed one once its `_` are removed
+      when that one comes from another repository (a new version from another repository than the last is a
+      warning);
+    - a passing check report for this tree: `<project>/.undine/check/<name>-<version>/undine-check.json`, which
+      `pkg check` makes again when it is missing or for another commit (`--check FILE` names another one, never made
+      again); a failing report is refused, so fix what `pkg check` says;
+    - where the report is served: on GitHub it becomes the asset `undine-check.json` of the tag's release (`gh
+      release upload`, or `gh release create` when the tag has no release yet; a draft release is refused), and
+      publish reads the asset's URL back without a login. Elsewhere, put the file where it is served over https and
+      give `--check-url URL`: publish reads it and refuses other bytes. The index line links the report by that URL
+      and its SHA-256, and the index's CI checks it;
+    - git knows your name and email (`git config --global user.name ...`): the index commit is yours.
 
-`pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking) come later; nothing is published yet, and there is no button for it in the browser.
+  The line goes on a branch `undine/publish/<name>-<version>` of the index. With `gh` installed and logged in
+  (`gh auth login`): when you may push to the index (its owner), the branch is pushed there; otherwise to your fork
+  `<you>/<index>`, made with `gh repo fork` when you have none. Then `gh pr create` opens the pull request, whose body
+  sums the report up (cells, DRC, LVS, specs, waivers and their reasons, semver, flagged code) with the link and the
+  SHA-256; the reviewer reads it. Without gh, or for an index not on GitHub, the branch is pushed to the index URL (or
+  `--push-url URL`) and publish prints where to open the pull request. git asks for no password: use an ssh URL,
+  or let git use gh's login over https (`gh auth setup-git`).
+
+  Each write (creating the release or uploading to it, the fork, the push, the pull request) is printed with its
+  exact command and asked `[y/N]`. Without a terminal it is refused unless you pass `--yes`; nothing else, no
+  variable and no assistant, can say yes. `--dry-run` does every check and prints the commands and the pull request
+  body, running none. Answering no stops there, saying what ran before; run publish again: what is done (an asset
+  that serves these bytes, a branch with this line, your open pull request) is not done twice. A branch of that name
+  with another line (an earlier report, say) is refused: merge or close its pull request and delete the branch
+  first. A new index must have its first commit, `config.json` with `{"name": ..., "format": 1}`, before anything
+  can be published to it.
+- **`pkg yank NAME@VERSION [--reason TEXT]`** marks a listed version yanked, the same way: a branch
+  `undine/yank/<name>-<version>` whose package file differs only in that line's `yanked`, and a pull request saying
+  why. Resolution then skips the version; a project that locks it keeps it and `pkg status` warns. `--undo` un-yanks
+  (`undine/unyank/...`). Anyone can ask for a yank; the index's reviewer decides.
+
+There is no button for publishing in the browser, and no assistant tool: publishing is your own run of the command.
 
 ## undine.lock
 

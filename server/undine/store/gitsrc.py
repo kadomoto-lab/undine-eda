@@ -128,10 +128,13 @@ def _last_line(stderr: bytes) -> str:
     return locked[0] if locked else lines[-1] if lines else ""
 
 
-def _run(repo: Path | None, *args: str, timeout: int = _TIMEOUT) -> bytes:
-    proc = subprocess.Popen(_cmd(repo, *args), env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def _run(repo: Path | None, *args: str, timeout: int = _TIMEOUT, input: bytes | None = None) -> bytes:
+    """git ARGS (in `repo`, else the current directory), its stdout; `input`: bytes on its stdin. GitSourceError with
+    git's last line of complaint when it fails."""
+    proc = subprocess.Popen(_cmd(repo, *args), env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=subprocess.PIPE if input is not None else None)
     try:
-        out, err = proc.communicate(timeout=timeout)
+        out, err = proc.communicate(timeout=timeout, **({"input": input} if input is not None else {}))
     except subprocess.TimeoutExpired:
         _stop(proc)
         raise GitSourceError(f"git {args[0]} took longer than {timeout} s: try again, or check the network") from None

@@ -194,10 +194,13 @@ tree で、署名はありません(署名は[後で](#decisions))。あるバ�
 (`description` は `license` の後)、値のないキーは省き、`deps` と `yanked` は常に書きます。`parse_line` で読み戻すと同じ行に
 なります。`check` はちょうど `{url, sha256}` でなければなりません。ユーザー名もパスワードも含まない https の URL と、64 文字の
 小文字の 16 進です。`index.yank_rewrite` は、1 つのバージョンの行をその場で書き換えて yank した(またはしていない)印を付け、
-ファイルのほかのバイトはそのまま残します。
+ファイルのほかのバイトはそのまま残します。`index.append_line` はバージョンの行をそのファイルの末尾に加え(`pkg publish`)、
+それより前のバイトはそのまま残し、すでに載っているバージョンは拒否します。`index.name_problem` は新しいバージョンについての
+名前の規則です([段階 5 の状況](#phase-5-status)を参照)。
 
 **既定の index** は `undine` です。GitHub の kadomoto-lab の organisation に置くリポジトリ
-`https://github.com/kadomoto-lab/undine-index.git` です(2026-11-20 に作成。まだパッケージはありません)。URL は
+`https://github.com/kadomoto-lab/undine-index.git` です(2026-11-20 に作成。まだパッケージはありません。最初の
+`pkg publish` の前に、持ち主が `config.json`、`{"name": "undine", "format": 1}` と CI のワークフローをコミットします)。URL は
 Undine の設定にあります。当面、その PR は kadomoto がレビューします。
 
 **複数の index。** ほかの index は `$UNDINE_HOME/config.toml`
@@ -532,6 +535,7 @@ checks/pkgcheck.py)。`pkg check` は PDK の要らない検証で報告を書�
 KLayout の deck と、プロファイルが `magic_drc` とするところでは Magic の `drc(full)`)、LVS、公開するセルのスペックを、タグの
 木から作った作業用のプロジェクト `<project>/.undine/check/<name>-<version>/work/` で、ジョブのルートを持たないサーバー
 (`Server(job_root=False)`)で実行します。入力が同じ実行は再利用します。`--no-run` は最初の部分だけで、その報告は通りません。
+`pkg publish` と `pkg yank`(store/publish.py)は行を index のブランチに置いて PR を開き、外への書き込みはそれぞれ先に尋ねます。
 [段階 5 の状況](#phase-5-status)を参照してください。
 
 <a id="cells-across-versions"></a>
@@ -1426,7 +1430,8 @@ RTL をライセンスと大きさとともに一覧にする。更新の報告:
 ### 段階 5 の状況
 
 ここまでにできたもの(store/manifest.py、store/spdx.py、store/index.py、store/pkgsource.py、store/checkreport.py、
-store/trust.py、undine/pkgcli.py。テストは `test_manifest.py`、`test_pkg_index.py`、`test_pkg_publish.py` で、リポジトリも
+store/trust.py、store/publish.py、undine/pkgcli.py。テストは `test_manifest.py`、`test_pkg_index.py`、`test_pkg_publish.py`、
+`test_pkg_publish_pr.py` で、リポジトリも
 index もすべて手元のもの。GitHub に触れるテストはありません):
 
 - **`[checks]` と `[renames]`** の型と **`manifest.render`**([パッケージ](#packages)を参照)。**SPDX** は構文だけ
@@ -1501,10 +1506,50 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   要ること。ピンの改名、移動、追加。改名として報告される改名したセル。セルの追加、削除、公開の取りやめ。変わったスペックの
   結果。KLayout があるときは、レイアウトのピンを動かすとメジャーバージョンが要ること、外形、新しいレイアウトのピン、
   描き直した内部のセル、`layoutpins.cell_pins` が LVS の取るラベルを示すこと)。
+- **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** と
+  **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**
+  (store/publish.py。`index.append_line`、`index.name_problem`、`Index.raw`。`checkreport.summary`)。読むことと確かめる
+  ことはすべて最初の書き込みの前に行うので、拒否してもどこも変わりません: リポジトリの URL が HEAD でタグを渡すこと
+  (`git ls-remote`。これが証拠です。木はその後、その URL についてストアが持つリポジトリから読み、そこにすでに commit が
+  あれば何も取得しない)、その URL から読んだ木と manifest のファイルの確認。index の取得し直し(空のリポジトリや、形式 1 の
+  `config.json` のないものは、index にまず要るものを示して拒否する)。バージョンが(yank されていてもいなくても)載って
+  いないこと。名前の規則。git 自身の名前とメールアドレス(`user.useConfigOnly` で、git は作り上げない)。この木について
+  通った報告。報告を置く場所。ブランチの commit。push する先と、そこにすでにあるもの。報告は `--check FILE` ならそのまま、
+  そうでなければ既定のもので、ないか、別の名前、バージョン、commit、木を示すとき(その `package` から読む)は `pkg check`
+  が作り直します。この木について通らない報告は作り直さず拒否します。`--check-url URL` はすでにその報告のバイトを渡して
+  いなければなりません(匿名の https の GET。リダイレクトは https へだけ、16 MB まで)。それがなければリポジトリは GitHub に
+  なければならず、報告はタグの release の asset `undine-check.json` になります: `gh release upload`(release に別の
+  バイトのものがあれば `--clobber` で、問いにもそう書く)、タグにまだ release がなければ `gh release create TAG
+  --verify-tag`。下書きの release は拒否します。asset の URL がすでにそのバイトを渡していれば飛ばし、アップロードの後は
+  URL を匿名で読み直します。行(`check: {url, sha256}`)は一時的な bare リポジトリの中で index のコピーのパッケージの
+  ファイルに、配管のコマンドで加えます(チェックアウトもフックも属性も autocrlf もない)。その人として index の既定の
+  ブランチ(`git ls-remote --symref URL HEAD`)の上にコミットし、ブランチは `undine/publish/<name>-<version>`
+  (`undine/yank/...` か `undine/unyank/...`)です。push する先は `--push-url`、なければ GitHub の index で gh があるとき、
+  `gh repo view --json viewerPermission` が ADMIN、MAINTAIN、WRITE なら index そのもの(決定事項 25)、そうでなければその人の
+  fork `<login>/<repo>`(なければ `gh repo fork --clone=false` で作る。尋ねる書き込み。その名前のリポジトリが index の
+  fork でなければ、`--push-url` を示して拒否する)、それ以外は index の URL です。そこに同じパッケージのファイルのブランチが
+  あれば push し直さず、別のファイルなら拒否します(その PR をマージするか閉じ、ブランチを消す)。PR は `gh pr create` で、
+  push 先の持ち主が index の持ち主でなければ `owner:branch` から開きます。その持ち主のものがすでに開いていれば、作り直さず
+  それを示します(gh の `--head` はどの fork のブランチ名にも当たるので、別の持ち主のものは警告。別の開いた PR がリンク
+  しているかもしれない release の asset の置き換えは拒否する)。gh がないか、index が GitHub にないときは、ブランチ、push
+  した先、GitHub なら比較の URL を表示します。本文は `checkreport.summary` です: パッケージ、リンクと SHA-256(切らない)、
+  証拠が公開する人の実行であること、セルごとのシンボル、ネットリスト、DRC、LVS、スペック、理由つきの免除、スペックの結果、
+  semver、信頼の規則が拒否するコードブロックと RTL、警告。公開する人が書いた値はすべてインラインのコードにするので、
+  どれもリンクにも画像の読み込みにもメンションにもならず、60 000 文字を超えると一覧を切ります。yank の本文は、yank が何を
+  するか、`--reason`、頼んだ人としての gh のログイン名、今の行を書きます。書き込みはそれぞれ表示し(`will run: ...`)、y/N で
+  尋ねます。端末がなければ `--yes` のないかぎり拒否し、EOF は no で、断った書き込みで止まり(終了コード 1)、その前に何を
+  実行したかを示します。`--dry-run` は `would run:` の各コマンドと本文を表示し、どれも実行しません(`pkg check` を実行する
+  必要があるときは、プロジェクトの報告は書く)。どちらにも、エージェントのツールも `undine call` のコマンドも HTTP の
+  ルートも届きません(決定事項 35)。テスト: `test_pkg_publish_pr.py` と `fake_gh.py`(PATH に置く gh のスクリプトで、gh 自身の
+  JSON の形で答える)。パッケージ、index、fork の GitHub の URL は git の `url.<base>.insteadOf` で手元のリポジトリに書き
+  換え、匿名の GET は置き換えます: 段階 5 の行「この木について通った報告がなければ publish は拒否し、PR の本文は報告を
+  その SHA-256 とともにリンクする」「リポジトリが渡さない木の publish を拒否する」「2 つのパッケージを持つリポジトリでの
+  タグ `<name>-v<version>`」と、持ち主の直接の push、fork、dry run、書き込みごとの問い、やり直し、新しい報告が壊すブランチや
+  ほかの人の PR、名前の規則、空の index、git の名前がないこと、gh のないファイルの index と `--check-url`、CRLF の行があり
+  最後に改行のないファイルでの yank と yank の取り消し、要約のエスケープ。
 
-段階 5 でこれから作るもの: `pkg publish` と `pkg yank`、
-index の CI(`pkg index check` とそのワークフローのファイル)、`[renames]` を使うセル単位の更新の報告、`dep_update` での
-レイアウトのコピーの更新(段階 4 の後)。
+段階 5 でこれから作るもの: index の CI(`pkg index check` とそのワークフローのファイル)、`[renames]` を使うセル単位の
+更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の後)。
 
 上の本文との違いと、加えたもの:
 
@@ -1542,6 +1587,20 @@ index の CI(`pkg index check` とそのワークフローのファイル)、`[r
   です。名前で置いていてパッケージが持たないセル(依存や PDK のもの)は外形から外し、1 つの警告にします。
 - 前のバージョンのスペックの結果は、ローカルの報告か指定した報告から取ります。index の行がリンクする報告は、`pkg publish`
   が報告を取得するようになってから読みます。タグで見つけた前のバージョンには、ここに報告がなければ結果はありません。
+- 公開: `gh release create` は、決定事項 25 の 4 つに加わる 5 つ目の書き込みです。release のないタグには、報告を asset に
+  して release を作ります(尋ねる。タグは作らず、commit も push しない)。下書きの release は、その asset がログインなしでは
+  渡されないので拒否します。報告のリンクは行を書く前に確かめます: publish は URL を匿名で読み、SHA-256 が違うか何もなければ、
+  index の CI と同じように拒否します。飛ばすフラグはありません。
+- 名前の規則は、予約した名前(`devices` と、組み込みの PDK プロファイルが示すもの: 各ファミリー、その PCell のライブラリ、
+  パターンなしで書いた標準セルのライブラリ)と、`_` を除くと載っている名前に等しく、それが別のリポジトリから来ている新しい
+  名前を拒否します。載っている最新のものと別のリポジトリから来る新しいバージョンは警告です(出力と PR に出す)。PDK 自身の
+  Xschem のライブラリ(`sky130_fd_pr` など)は PDK が入っているところでしか分かりません。そこでは利用する側の解決が、それを
+  ローカル名として拒否します(解決の 5)。
+- すでに開いている PR の行がいま作ったものと違う(別の報告など)とき、その PR は更新しません。そのブランチを拒否するので、
+  先にマージするか閉じて消します。1 つのパッケージのファイルに加える 2 つの PR はぶつかります。2 つ目は、1 つ目がマージされた
+  後に作り直します(閉じ、ブランチを消し、もう一度 publish する)。
+- まだ空の既定の index には、持ち主が `config.json` をコミットするまで公開できません(決定事項 26: そこへのコミットは
+  ユーザーのもの)。publish はそう示します。
 
 <a id="decisions"></a>
 <a id="open-questions"></a>

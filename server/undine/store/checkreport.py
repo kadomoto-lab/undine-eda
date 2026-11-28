@@ -14,6 +14,8 @@ the index CI verifies it there.
     verify(data, line, sha256)   the problems publish and the index CI share: another SHA-256, another package,
                                  version, commit or tree than the line's, a format this Undine does not know, a report
                                  that does not pass
+    summary(report, check, ...)  the Markdown `pkg publish` puts in the index pull request: the package, the link to
+                                 the report with its SHA-256, per cell DRC / LVS / specs, waivers, semver, flagged code
 
 Format 1, every path relative to the package (the report is published: no absolute path, no user name, no URL
 user or password; build() replaces them, see _path_subs and public_url):
@@ -693,3 +695,150 @@ def verify(data: bytes, line, sha256: str | None) -> list[str]:
 
 def _message(p) -> str:
     return p.get("message", str(p)) if isinstance(p, dict) else str(p)
+
+
+# ------------------------------------------------------------------ the pull request's summary
+
+SUMMARY_MAX = 60_000                     # GitHub takes a pull request body of at most 65 536 characters
+_CELL_MAX = 200
+
+
+def _code(value, table: bool = False, limit: int = _CELL_MAX) -> str:
+    """A value of the report as an inline code span: the publisher wrote it, so nothing in it may act as Markdown (a
+    link, an image, an @mention, HTML); backticks become ', line breaks spaces, the text is cut at `limit`
+    characters, and in a table cell | is escaped. '-' for nothing."""
+    if value is None or value == "" or value == []:
+        return "-"
+    text = " ".join(str(value).replace("`", "'").split())
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    if table:
+        text = text.replace("|", "\\|")
+    return f"`{text}`"
+
+
+def _state(x: dict | None) -> str:
+    """One check's entry in a word: passed / failed once it ran, - when it does not apply, else its state."""
+    if not isinstance(x, dict) or not x.get("applies"):
+        return "-"
+    if x.get("state") == "done":
+        return "passed" if x.get("passed") else "failed"
+    return str(x.get("state") or "not_run")
+
+
+def _drc_cell(x: dict) -> str:
+    s = _state(x)
+    if s in ("passed", "failed"):
+        s += f" ({x.get('counted')} of {x.get('total')} counted)"
+    return s + (f", deck {_code(x.get('deck'), True, 60)}" if x.get("deck") else "")
+
+
+def _lvs_cell(x: dict) -> str:
+    s = _state(x)
+    if s == "failed":
+        why = (x.get("errors") or [None])[0]
+        s += f": {_code(why, True, 80)}" if why else ""
+    return s
+
+
+def _specs_cell(x: dict) -> str:
+    res = x.get("results") or [] if isinstance(x, dict) else []
+    if res:
+        return f"{sum(1 for r in res if r.get('status') == 'met')}/{len(res)} met"
+    return _state(x)
+
+
+def _cut(lines: list[str], budget: int, what: str = "lines") -> list[str]:
+    """`lines` while they fit in `budget` characters, then `- ... and N more: see the report`."""
+    out, used = [], 0
+    for i, x in enumerate(lines):
+        if used + len(x) + 1 > budget:
+            out.append(f"- ... and {len(lines) - i} more {what}: see the report")
+            break
+        out.append(x)
+        used += len(x) + 1
+    return out
+
+
+def summary(report: dict, check: dict, line=None, *, warnings: list[str] = (), limit: int = SUMMARY_MAX) -> str:
+    """The pull request body of `pkg publish`: what the report says, in Markdown, every value the publisher wrote set
+    as an inline code span (_code) so that nothing in it links, loads an image or mentions anyone. The package and its
+    link (`check`: {url, sha256}) come first and are never cut; past `limit` characters the later sections are cut
+    with `... and N more: see the report`. `warnings`: publish's own (the name rule's), after the report's."""
+    pkg = report.get("package") or {}
+    pdk = report.get("pdk") or {}
+    lic = report.get("license") or {}
+    files = report.get("files") or {}
+    name, vers = pkg.get("name"), pkg.get("version")
+    head = [f"## {_code(name)} {_code(vers)}", "", "| | |", "|---|---|",
+            f"| repository | {_code(line.git if line is not None else pkg.get('repository'), True)}"
+            + (f" subdir {_code(pkg.get('subdir'), True)}" if pkg.get("subdir") else "") + " |",
+            f"| tag | {_code(pkg.get('tag'), True)} at {_code(pkg.get('commit'), True)} |",
+            f"| tree | {_code(pkg.get('tree'), True)} |",
+            f"| licence | {_code(lic.get('expression'), True)} |",
+            f"| PDK | {_code(pdk.get('family'), True)} {_code(', '.join(pdk.get('variants') or []), True)}, built "
+            f"with {_code(pdk.get('built_with'), True)} |",
+            f"| files | {files.get('count')} files, {files.get('bytes')} bytes |"]
+    for d in report.get("dependencies") or []:
+        head.append(f"| needs | {_code(d.get('package'), True)} {_code(d.get('req'), True)} -> "
+                    f"{_code(d.get('resolved'), True)} |")
+    head += ["", f"Check report: [{FILE}]({check['url']}), SHA-256 `{check['sha256']}`.", "",
+             "The evidence is the publisher's own run of `undine pkg check` in their project "
+             f"({_code((report.get('publisher_project') or {}).get('name'))}/"
+             f"{_code((report.get('publisher_project') or {}).get('lib'))}; the job ids are in the report). The index "
+             "CI checks the fetch, the tree, the name rules, the code listing, and that the linked report is this one "
+             "and passes; it does not run DRC or LVS.", ""]
+    sections: list[tuple[str, list[str]]] = []
+    cells = report.get("cells") or {}
+    rows = ["| cell | exported | symbol | netlist | DRC | LVS | specs |", "|---|---|---|---|---|---|---|"]
+    for c, e in cells.items():
+        if e.get("generated"):
+            rows.append(f"| {_code(c, True)} | - | a generated PCell variant: checked where it is placed | | | | |")
+            continue
+        rows.append(f"| {_code(c, True)} | {'yes' if e.get('exported') else 'no'} | {_state(e.get('symbol'))} | "
+                    f"{_state(e.get('netlist'))} | {_drc_cell(e.get('drc') or {})} | {_lvs_cell(e.get('lvs') or {})} | "
+                    f"{_specs_cell(e.get('specs') or {})} |")
+    sections.append(("### Cells", rows))
+    waivers = [f"- {_code(c)}: {_code(w.get('rule'))} ({w.get('count') if w.get('count') is not None else '-'}): "
+               f"{_code(w.get('reason'))}" for c, e in cells.items() for w in (e.get("drc") or {}).get("waived") or []]
+    sections.append(("### Waivers", waivers or ["none"]))
+    specs = []
+    for c, e in cells.items():
+        for r in (e.get("specs") or {}).get("results") or []:
+            specs.append(f"- {_code(c)} {_code(r.get('id'))}: {_code(r.get('status'))} value {_code(r.get('value'))} "
+                         f"(margin {_code(r.get('margin'))})")
+    sections.append(("### Specs", specs or ["none"]))
+    sv = report.get("semver") or {}
+    prev = sv.get("previous") or {}
+    sem = [f"- state {_code(sv.get('state'))}, previous {_code(prev.get('version'))}, raises {_code(sv.get('actual'))}"
+           f", needs {_code(sv.get('required'))}" + (f": {_code(sv.get('why'))}" if sv.get("why") else "")]
+    sem += [f"- {_code(x.get('cell'))}: {_code(x.get('kind'))} {_code(x.get('detail'))} (needs {_code(x.get('needs'))})"
+            for x in sv.get("changes") or []]
+    sem += [f"- spec {_code(x.get('cell'))} {_code(x.get('id'))} changed: {_code(x.get('before'))} -> "
+            f"{_code(x.get('after'))}" for x in sv.get("specs_changed") or []]
+    sections.append(("### Semver", sem))
+    code = report.get("code") or {}
+    blocks, rtl = code.get("blocks") or [], code.get("rtl") or []
+    flagged = [f"- {_code(b.get('cell'))} {_code(b.get('where') or b.get('file'))} line {b.get('line')} "
+               f"({_code(b.get('kind'))}): {_code(b.get('path') or b.get('text'), limit=120)}: {_code(b.get('why'))}"
+               for b in blocks if b.get("refused")]
+    for x in rtl:
+        if x.get("refused"):
+            flagged += [f"- {_code(x.get('path'))} line {f.get('line')} ({_code(f.get('kind'))}): "
+                        f"{_code(f.get('path') or f.get('text'), limit=120)}" for f in x.get("findings") or []]
+    n = sum(1 for b in blocks if b.get("refused")) + sum(1 for x in rtl if x.get("refused"))
+    sections.append(("### Code blocks and RTL", [
+        f"{len(blocks)} code block(s) and {len(rtl)} RTL file(s); {n} the trust rule refuses until a consumer trusts "
+        "the package" + (":" if n else "."), *flagged]))
+    warned = [f"- {_code(w.get('check'))}: " + (f"{_code(w.get('cell'))}: " if w.get("cell") else "")
+              + _code(w.get("message")) for w in report.get("warnings") or []]
+    warned += [f"- publish: {_code(w)}" for w in warnings]
+    sections.append(("### Warnings", warned or ["none"]))
+    out = "\n".join(head)
+    for title, lines in sections:
+        budget = limit - len(out) - len(title) - 4
+        if budget < 200:
+            out += f"\n{title}\n\n- cut: see the report\n"
+            continue
+        out += f"\n{title}\n\n" + "\n".join(_cut(lines, budget - 60)) + "\n"
+    return out

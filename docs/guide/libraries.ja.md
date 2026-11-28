@@ -536,6 +536,9 @@ pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # undi
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
 pixi run python -m undine pkg check demo/analog_ip            # 検証と実行(PDK のインストールが要る)
 pixi run python -m undine pkg pack demo/analog_ip             # インデックスの行を表示する
+(cd ~/undine-projects/demo && git push origin HEAD v0.1.0)      # 利用する側が取得するリポジトリにタグを置く
+pixi run python -m undine pkg publish demo/analog_ip --dry-run  # すべての確認と、実行するものの表示
+pixi run python -m undine pkg publish demo/analog_ip            # 書き込みのたびに尋ねる
 ```
 
 ライブラリは `PROJECT/LIBRARY`(`--root` の下)か、そのディレクトリで指定します。
@@ -598,7 +601,43 @@ pixi run python -m undine pkg pack demo/analog_ip             # インデック�
   `--previous-report FILE` で渡した報告から一覧にします。
 - **`pkg pack`** は、`pkg publish` がインデックスに加える行を、利用する側が計算するのと同じ木のハッシュとともに表示します。
 
-`pkg publish` と `pkg yank`(尋ねたうえで、インデックスにブランチとプルリクエストを作る)は後で作ります。まだ何も公開されず、ブラウザにそのためのボタンもありません。
+- **`pkg publish`** はその行をインデックス(`--index`、既定は `undine`)にプルリクエストとして加えます。パッケージの
+  リポジトリには何も push しません。まずすべてを確かめ、それから書き込みます:
+    - `repository` の URL が HEAD でタグを渡すこと(先にタグを push する)と、そこから読み直した木。
+    - (取得し直した)インデックスが、yank されていてもいなくても、そのバージョンをまだ載せていないこと(バージョンは決して
+      置き換えない)。名前が予約されておらず(`devices`、PDK のファミリーやライブラリ)、`_` を除くと載っている名前に等しくて
+      それが別のリポジトリから来ている、ということもないこと(前と別のリポジトリから来る新しいバージョンは警告)。
+    - この木について通った検証の報告: `<project>/.undine/check/<name>-<version>/undine-check.json` で、ないか別の commit の
+      ものなら `pkg check` が作り直します(`--check FILE` は別のものを示し、作り直しません)。通らない報告は拒否するので、
+      `pkg check` の示すものを直してください。
+    - 報告を置く場所: GitHub ではタグの release の asset `undine-check.json` になり(`gh release upload`。タグにまだ
+      release がなければ `gh release create`。下書きの release は拒否する)、publish は asset の URL をログインなしで読み
+      直します。それ以外では、https で渡される場所にファイルを置き、`--check-url URL` を与えます。publish はそれを読み、
+      バイトが違えば拒否します。インデックスの行はその URL と SHA-256 で報告をリンクし、インデックスの CI がそれを確かめます。
+    - git があなたの名前とメールアドレスを知っていること(`git config --global user.name ...`)。インデックスの commit は
+      あなたのものです。
+
+  行はインデックスのブランチ `undine/publish/<name>-<version>` に置きます。`gh` が入っていてログインしていれば
+  (`gh auth login`)、インデックスに push できるとき(その持ち主)はそこに push し、そうでなければあなたの fork
+  `<you>/<index>` に push します(なければ `gh repo fork` で作る)。そして `gh pr create` がプルリクエストを開きます。本文は
+  報告の要約(セル、DRC、LVS、スペック、免除とその理由、semver、印の付いたコード)とリンクと SHA-256 で、レビューする人が
+  それを読みます。gh がないか、インデックスが GitHub にないときは、ブランチをインデックスの URL(か `--push-url URL`)に
+  push し、プルリクエストを開く場所を表示します。git はパスワードを尋ねません。ssh の URL を使うか、https で git に gh の
+  ログインを使わせてください(`gh auth setup-git`)。
+
+  書き込み(release の作成かそこへのアップロード、fork、push、プルリクエスト)はそれぞれ、そのとおりのコマンドを表示して
+  `[y/N]` で尋ねます。端末がなければ、`--yes` を与えないかぎり拒否します。ほかの何も、環境変数もアシスタントも、yes とは
+  言えません。`--dry-run` はすべてを確かめ、コマンドとプルリクエストの本文を表示し、どれも実行しません。no と答えるとそこで
+  止まり、その前に何を実行したかを示します。もう一度 publish を実行してください。済んだもの(このバイトを渡す asset、
+  この行のブランチ、あなたの開いたプルリクエスト)は二度は行いません。その名前で別の行(前の報告のものなど)のブランチは
+  拒否します。先にそのプルリクエストをマージするか閉じ、ブランチを消してください。新しいインデックスには、何かを公開する前に
+  最初の commit、`{"name": ..., "format": 1}` の `config.json` が要ります。
+- **`pkg yank NAME@VERSION [--reason TEXT]`** は、載っているバージョンに同じやり方で yank の印を付けます。パッケージの
+  ファイルがその行の `yanked` だけ違うブランチ `undine/yank/<name>-<version>` と、理由を書いたプルリクエストです。解決は
+  そのバージョンを飛ばし、それを固定しているプロジェクトはそのまま使え、`pkg status` が警告します。`--undo` は yank を
+  取り消します(`undine/unyank/...`)。yank は誰でも頼めます。決めるのはインデックスのレビューをする人です。
+
+ブラウザに公開のボタンはなく、アシスタントのツールもありません。公開は、あなた自身がコマンドを実行することです。
 
 ## undine.lock
 

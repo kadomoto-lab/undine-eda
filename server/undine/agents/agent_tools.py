@@ -4751,10 +4751,10 @@ def _job_next(c: ToolCtx, jid: str, state: str) -> dict:
 
 
 def _renamed_refs(c: ToolCtx) -> list:
-    """The working copy's references to cells its dependencies renamed (renamerefs.plan); [] when none can be read."""
-    from undine.store import renamerefs
+    """The working copy's references to cells its dependencies renamed (Changesets.renamed_plan: with the locks before
+    the changeset's dependency operations, so a downgrade's are found too); [] when none can be read."""
     try:
-        return renamerefs.plan(c.srv.project(c.work)).refs
+        return c.cs.renamed_plan(c.project, c.changeset).refs
     except Exception:
         return []
 

@@ -6,8 +6,9 @@ still places `ip/comp.sym` names a symbol the locked tree no longer has; the rew
 `ip/comparator.sym` and changes nothing else. It works from the state, not from the update: `plan` finds the
 references the locked manifest's [renames] explains (every version up to the locked one, composed) and that the
 locked tree no longer has, so it works after the fact (`pkg renames`), for a dry run against a preview lock and in a
-changeset. `before` (the lock before an update) adds a downgrade's renames (the older manifest's, inverted) and lets
-each reference say whether the new symbol's pins differ from the old one's.
+changeset. `before` (the lock before an update, or each lock before one of a changeset's dependency operations, in
+order) adds a downgrade's renames (the older manifest's, inverted) and lets each reference say whether the new symbol's
+pins differ from the old one's.
 
     plan(prj, names, lock, before)    Plan: refs (rewritten), unknown (a rename to a cell the package lacks: not
                                       rewritten), other (an intent naming the old cell, a layout copy of it: listed)
@@ -90,20 +91,30 @@ def _manifest(prj_path: Path, name: str, entry: dict):
         return None
 
 
-def renames_locked(prj_path: Path, name: str, entry: dict, before: dict | None = None
+def _befores(before) -> list[dict]:
+    """`before` as a list: None, one lock (entry) or several, oldest first."""
+    if before is None:
+        return []
+    return [b for b in (before if isinstance(before, list) else [before]) if b is not None]
+
+
+def renames_locked(prj_path: Path, name: str, entry: dict, before: dict | list[dict] | None = None
                    ) -> tuple[dict[str, str], dict[str, str], str | None]:
     """({old: new} the references to which are broken and can be rewritten, {old: new} whose new cell the locked tree
     lacks, the locked version) for dependency `name` locked as `entry`: the locked manifest's [renames] for every
-    version up to its own, composed, and, `before` being an older lock entry of a newer version (a downgrade), the
-    renames between them; kept where the tree has no `old` symbol."""
+    version up to its own, composed, and, for each of `before` (older lock entries, oldest first: a changeset's update
+    and then its downgrade back) that is a newer version (a downgrade), the renames between it and the locked one, a
+    later one's winning; kept where the tree has no `old` symbol."""
     from undine.store import celldiff
     from undine.store import locked
     man = _manifest(prj_path, name, entry)
     version = str(man.version) if man is not None else entry.get("version")
     ren = celldiff.renames_between(None, man, None, version) if man is not None else {}
-    if before is not None and before != entry:
-        man_b = _manifest(prj_path, name, before)
-        vb = str(man_b.version) if man_b is not None else before.get("version")
+    for b in _befores(before):
+        if b == entry:
+            continue
+        man_b = _manifest(prj_path, name, b)
+        vb = str(man_b.version) if man_b is not None else b.get("version")
         ren = {**ren, **celldiff.renames_between(man_b, man, vb, version)}
     if not ren:
         return {}, {}, version
@@ -135,14 +146,14 @@ def _own_schematics(prj) -> list[tuple[str, Path]]:
     return out
 
 
-def _pins(prj_path: Path, name: str, before: dict | None, entry: dict, old: str, new: str
+def _pins(prj_path: Path, name: str, before: list[dict], entry: dict, old: str, new: str
           ) -> tuple[bool | None, str]:
-    """Whether the new symbol's pins differ from the old one's (the store's objects of the two trees), and how."""
+    """Whether the new symbol's pins differ from the old one's (the store's objects of the two trees: the latest of
+    `before` that has the old symbol), and how."""
     from undine.store import celldiff
-    if before is None:
-        return None, ""
-    a, b = _files(before), _files(entry)
-    if a is None or b is None or f"{old}.sym" not in a or f"{new}.sym" not in b:
+    b = _files(entry)
+    a = next((f for f in (_files(x) for x in reversed(before)) if f is not None and f"{old}.sym" in f), None)
+    if a is None or b is None or f"{new}.sym" not in b:
         return None, ""
     sa, sb = celldiff.Side.stored(a), celldiff.Side.stored(b)
     ch = celldiff.pin_changes(sa.read(f"{old}.sym", celldiff.READ_MAX), sb.read(f"{new}.sym", celldiff.READ_MAX))
@@ -152,26 +163,27 @@ def _pins(prj_path: Path, name: str, before: dict | None, entry: dict, old: str,
     return differ, celldiff.pins_text(ch)
 
 
-def plan(prj, names: list[str] | None = None, lock: dict | None = None, before: dict | None = None) -> Plan:
+def plan(prj, names: list[str] | None = None, lock: dict | None = None, before: dict | list[dict] | None = None
+         ) -> Plan:
     """The references of the project's own schematics to cells its dependencies renamed (module docstring). `names`:
     local names (default: every one `lock` has; default lock: the project's undine.lock). `before`: the lock before an
-    update (a downgrade's renames, and pins_differ). Reads schematics as text first and parses only those that name an
-    old symbol."""
+    update, or the locks before each of a changeset's dependency operations, oldest first (a downgrade's renames, and
+    pins_differ). Reads schematics as text first and parses only those that name an old symbol; reads the intents and
+    layouts (`other`) only when some schematic does."""
     from undine.schematics import xschem
     from undine.store import deps, resolve
     lock = deps.read_lock(prj.path) if lock is None else lock
     g = resolve.lock_graph(lock or {})
-    gb = resolve.lock_graph(before or {}) if before is not None else None
+    gbs = [resolve.lock_graph(b) for b in _befores(before)]
     out = Plan()
     # local name -> (renames to rewrite, renames to a missing cell, the locked version, its entry, the entry before)
-    want: dict[str, tuple[dict, dict, str | None, dict, dict | None]] = {}
+    want: dict[str, tuple[dict, dict, str | None, dict, list[dict]]] = {}
     for id, e in g.entries.items():
         for n in g.names_of(id):
             if names is not None and n not in names:
                 continue
-            eb = None
-            if gb is not None:
-                eb = next((gb.entries[i] for i in gb.entries if n in gb.names_of(i)), None)
+            eb = [x for x in (next((gb.entries[i] for i in gb.entries if n in gb.names_of(i)), None) for gb in gbs)
+                  if x is not None]
             ok, missing, version = renames_locked(prj.path, n, e, eb)
             if ok or missing:
                 want[n] = (ok, missing, version, e, eb)
@@ -207,13 +219,19 @@ def plan(prj, names: list[str] | None = None, lock: dict | None = None, before: 
     for n, old in sorted(unknown):
         new = want[n][1][old]
         out.unknown.append({"dep": n, "from": old, "to": new, "why": f"the package has no cell {new}"})
-    out.other = _other(prj, want)
+    if out.refs or out.unknown:
+        placed: dict[str, set[tuple[str, str]]] = {}
+        for r in out.refs:
+            placed.setdefault(r.lib, set()).add((r.dep, r.old))
+        out.other = _other(prj, want, placed)
     return out
 
 
-def _other(prj, want: dict) -> list[dict]:
+def _other(prj, want: dict, placed: dict[str, set[tuple[str, str]]]) -> list[dict]:
     """What else names an old cell and is not rewritten: an intent of the project's own cells (a spec's substitute,
-    a rule), a layout copy of the old cell (the refresh of layout copies owns those)."""
+    a rule), a layout copy of the old cell (the refresh of layout copies owns those): a layout cell of that name in
+    a library whose schematics place the old symbol (`placed`: {lib: {(dep, old)}}), the copy placing it made; only
+    those libraries' layouts are read."""
     from undine.store import deps
     out: list[dict] = []
     olds = {(n, o) for n, (ok, *_rest) in want.items() for o in ok}
@@ -234,11 +252,14 @@ def _other(prj, want: dict) -> list[dict]:
                 if re.search(rf"(?<![\w/]){re.escape(n)}/{re.escape(o)}(?![\w.])", text):
                     out.append({"lib": lname, "cell": p.name[:-len(".intent.yaml")], "where": "intent",
                                 "text": f"names {n}/{o}, which is {n}/{want[n][0][o]} now: edit it"})
+        here = placed.get(lname, set())
+        if not here:
+            continue
         try:
             own = set(lib.layout_cells()[0]) if any(lib.path.glob("*.oas")) else set()
         except Exception:
             own = set()
-        for n, o in sorted(olds):
+        for n, o in sorted(here):
             if o in own:
                 out.append({"lib": lname, "cell": o, "where": "layout copy",
                             "text": f"a layout copy of {n}/{o}, which is {n}/{want[n][0][o]} now: not renamed"})
@@ -325,10 +346,13 @@ def left(p: Plan) -> list[dict]:
 
 def apply_direct(prj, p: Plan, actor: str, reason: str) -> list[dict]:
     """The command line's rewrite, in the project itself (not a changeset): each schematic's editor and its library's
-    log held in path order, as a multi-file symbol edit holds them, then write(). With a server running, its
-    Rewrite button in a changeset is the better way (the server's editors keep the files they read)."""
+    log held in path order, as a multi-file symbol edit holds them, then write(), under the project's dependency lock
+    (DepsBusy while another process's dependency operation or rewrite holds it; OpLog.append's flock keeps each
+    log's seq one order with a server's appends). With a server running, its Rewrite button in a changeset is the
+    better way (the change is reviewed before it reaches the project)."""
     from undine.schematics import xschem
     from undine.schematics.schedit import SchEditor
+    from undine.store import deps
     from undine.store.oplog import OpLog
     keys = sorted(by_file(p))
     if not keys:
@@ -340,6 +364,7 @@ def apply_direct(prj, p: Plan, actor: str, reason: str) -> list[dict]:
         editors[(lib, cell)] = SchEditor(prj.library(lib).path / f"{cell}.sch",
                                          xschem.SymbolResolver(prj.symbol_paths()), log)
     with ExitStack() as stack:
+        stack.enter_context(deps._deps_lock(prj.path, wait=False))
         for ed in sorted(editors.values(), key=lambda ed: str(ed.path.resolve())):
             stack.enter_context(ed.lock)
         for log in sorted(logs.values(), key=lambda log: str(log.path)):

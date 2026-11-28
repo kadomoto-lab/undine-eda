@@ -2165,19 +2165,22 @@ def _update_report(prj, g: _Graph, res: resolve.Resolution, name: str, spec: dic
     changes = _diff_files(dest, staged.get(name, dest))
     h = resolve.lock_graph(new)
     moved = []
+    renames: list[dict[str, str]] = []              # per package that moved: the cells it renamed (for used_by)
     for id, e, now in changed:
         names = h.names_of(id) if now is not None and id in h.entries else g.graph.names_of(id)
         first = g.graph.names_of(id)[0]
         after = staged.get(names[0], dep_dir(prj.path, names[0])) if now is not None else prj.path / DEPS / ".none"
         moved.append({"package": (now or e).get("package"), "names": names, "from": e.get("commit"),
                       "to": (now or {}).get("commit"), "changed": _diff_files(dep_dir(prj.path, first), after)})
+        renames.append(_renamed(dep_dir(prj.path, first), after, names[0]) if now is not None else {})
     for id, node in res.nodes.items():                   # packages this update brought in
         if id not in g.graph.entries and not node.fixed and id != res.direct.get(name):
             names = res.names_of(id)
             moved.append({"package": node.package, "names": names, "from": None, "to": node.commit,
                           "changed": _diff_files(prj.path / DEPS / ".none", staged.get(names[0], dep_dir(prj.path,
                                                                                                          names[0])))})
-    used_by = _used_by_all(prj, name, changes, moved, _renamed(dest, staged.get(name, dest), name))
+            renames.append({})
+    used_by = _used_by_all(prj, name, changes, moved, _renamed(dest, staged.get(name, dest), name), renames)
     return {"name": name, "from": old.get("commit"), "to": entry.get("commit"), "rev": spec.get("rev"),
             "changed": changes, "used_by": used_by, "packages_changed": moved}
 
@@ -2203,15 +2206,16 @@ def _renamed(old: Path, new: Path, name: str) -> dict[str, str]:
     return celldiff.effective(ren, cells(old), cells(new)) if ren else {}
 
 
-def _used_by_all(prj, name: str, changes: dict, moved: list[dict], renames: dict[str, str] | None = None
-                 ) -> list[str]:
+def _used_by_all(prj, name: str, changes: dict, moved: list[dict], renames: dict[str, str] | None = None,
+                 moved_renames: list[dict[str, str]] | None = None) -> list[str]:
     """_used_by for the dependency itself (`renames`: the cells its update renamed) and for every local name of each
-    package that moved."""
+    package that moved (`moved_renames`: per package of `moved`, the cells it renamed), as the review names them."""
     out = _used_by(prj, name, changes, renames)
-    for p in moved:
+    for i, p in enumerate(moved):
+        ren = moved_renames[i] if moved_renames is not None and i < len(moved_renames) else None
         for n in p["names"]:
             if n != name:
-                out += [u for u in _used_by(prj, n, p["changed"]) if u not in out]
+                out += [u for u in _used_by(prj, n, p["changed"], ren) if u not in out]
     return out
 
 

@@ -1493,6 +1493,29 @@ def test_a_downgrade_in_a_changeset_rewrites_the_references_back(tmp_path):
     assert "ip/comp.sym" in (srv.project(P).library("l").path / "top.sch").read_text()
 
 
+def test_an_update_taken_back_in_the_same_changeset_rewrites_the_references_back(tmp_path):
+    """1.0.0 -> 1.1.0, Rewrite, then 1.1.0 -> 1.0.0 in one changeset: the downgrade's renames come from the lock
+    before it (not the changeset's first), so the rewritten ip/comparator.sym is found and set back to comp."""
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
+    meta = cs.create("p", "and back", "", "user")
+    cid, P = meta["id"], meta["preview"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
+    cs.rewrite_refs("p", cid, None, "user", "follow")
+    top = srv.project(P).library("l").path / "top.sch"
+    assert "ip/comparator.sym" in top.read_text()
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.0.0"}, "user", "back", local_roots=[tmp_path.resolve()])
+    g = cs.get("p", cid)
+    assert [(r["from"], r["to"]) for r in g["deps_renames"]["refs"]] == [("comparator", "comp")]
+    assert cs.moved_names("p", cid) == ["ip"]
+    out = cs.rewrite_refs("p", cid, "ip", "user", "back")
+    assert [r["cell"] for r in out["rewritten"]] == ["top"]
+    assert "ip/comp.sym" in top.read_text() and "ip/comparator.sym" not in top.read_text()
+    assert cs.get("p", cid)["deps_renames"]["refs"] == []
+
+
 def test_a_rewrite_is_undone_one_schematic_at_a_time(tmp_path):
     """Each schematic's rewrite is its own record: Undo in one takes that one back and leaves the other rewritten."""
     root, srv, cs = _setup(tmp_path)
@@ -1550,6 +1573,24 @@ def test_one_click_update_with_renames_keeps_the_changeset_open(tmp_path):
     assert [x["cell"] for x in out["rewritten"]] == ["top"] and out["report"]["packages"][0]["cells"]
     text = (srv.project("p").library("l").path / "top.sch").read_text()
     assert "ip/comparator.sym" in text and "ip/comp.sym" not in text
+
+
+def test_one_click_update_keeps_the_changeset_open_when_its_review_failed(tmp_path, monkeypatch):
+    """The references are read from the working copy, not from the review: a review that failed (or is pending)
+    does not let the update be adopted with ip/comp.sym still placed."""
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
+    monkeypatch.setattr(depreview, "record", lambda *a, **k: {"error": "cannot read it"})
+    cl = TestClient(create_app(srv, None))
+    r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "open" and out["kept_open"] == "renamed_refs"
+    assert [x["to"] for x in out["deps_renames"]["refs"]] == ["comparator"]
+    assert [x["to"] for x in cs.get("p", out["changeset"])["deps_renames"]["refs"]] == ["comparator"]
+    assert deps.read_lock(srv.project("p").path)["libraries"]["ip"]["rev"] == "v1.0.0"      # not adopted
 
 
 def test_a_check_report_that_reaches_the_store_later_remakes_the_review(tmp_path, monkeypatch):

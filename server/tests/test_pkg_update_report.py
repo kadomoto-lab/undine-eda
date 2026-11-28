@@ -390,6 +390,57 @@ def test_renames_between_composes_swaps_and_inverts():
 # ------------------------------------------------------------------ what a rewrite leaves alone
 
 
+def test_a_removed_cell_is_exported_as_the_old_manifest_says():
+    a = _side({"old.sym": SYM.encode(), "keep.sym": SYM.encode()})
+    b = _side({"keep.sym": SYM.encode(), "new.sym": SYM.encode()})
+    rows = {r["cell"]: r for r in celldiff.cells(a, b, {}, ("keep", "new"), old_exports=("old", "keep"))}
+    assert (rows["old"]["do"], rows["old"]["exported"]) == ("del", True)
+    assert rows["new"]["exported"] is True
+    rows = {r["cell"]: r for r in celldiff.cells(a, b, {}, ("keep", "new"), old_exports=("keep",))}
+    assert rows["old"]["exported"] is False
+
+
+def test_oplog_appends_from_two_processes_keep_one_seq_order(tmp_path):
+    """Two OpLogs of one file (a server's and the command line's: their thread locks are not shared) never give
+    two records the same seq: append holds an flock on the file from reading the last seq to the write."""
+    import threading
+
+    from undine.store.oplog import OpLog
+    path = tmp_path / "history" / "l.jsonl"
+    logs = [OpLog(path), OpLog(path)]
+
+    def run(log):
+        for i in range(50):
+            log.append({"op": "x", "args": {"i": i}})
+    ts = [threading.Thread(target=run, args=(log,)) for log in logs]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    seqs = [json.loads(line)["seq"] for line in path.read_text().splitlines()]
+    assert sorted(seqs) == list(range(1, 101))
+
+
+def test_the_command_line_rewrite_is_refused_while_a_dependency_operation_runs(tmp_path):
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"comp.sym": SYM})
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    sch = _top(store.get("p"), ("ip/comp.sym", "x1"))
+    _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
+             renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
+    assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
+    p = renamerefs.plan(store.get("p"))
+    assert len(p.refs) == 1
+    before = sch.read_text()
+    with deps._deps_lock(store.get("p").path):
+        with pytest.raises(deps.DepsBusy):
+            renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")
+    assert sch.read_text() == before
+    assert len(renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")) == 1
+    assert "ip/comparator.sym" in sch.read_text()
+
+
 def test_rewrite_leaves_dependencies_embedded_symbols_and_other_references(tmp_path):
     w = _world(tmp_path)
     _release(w, "1.0.0", {"comp.sym": SYM, "user.sch": V + "C {ip/comp.sym} 0 0 0 0 {name=x9}\n"})
@@ -415,6 +466,8 @@ def test_rewrite_leaves_dependencies_embedded_symbols_and_other_references(tmp_p
     f = xschem.parse(sch.read_text())
     assert [(c.sym, c.embedded is not None) for c in f.comps] == [("ip/comparator.sym", False), ("ip/comp.sym", True)]
     assert "substitute: {ip/comp: l/comp_ideal}" in (lib / "tb.intent.yaml").read_text()
+    # nothing left to rewrite: the intents and layouts are not read again (`other` only beside a reference)
+    assert renamerefs.plan(store.get("p")).other == []
     dep = store.get("p").path / ".undine" / "deps" / "ip" / "user.sch"
     assert "ip/comparator.sym" in dep.read_text()                     # the dependency's own, as installed
 

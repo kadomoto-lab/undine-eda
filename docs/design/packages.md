@@ -540,10 +540,12 @@ inverts them, so going back from 1.1.0 to 1.0.0 reports `comparator` renamed bac
 specs_changed}` (its spec items by id). A layout file holds its top cell's name, so a renamed layout always differs in
 its bytes. Its geometry is compared with the cell renamed (KLayout's `LayoutDiff`): the same geometry is no change, and
 when it cannot be compared the row says `layout: {changed: null, why}` without listing the layout view. Each cell row
-has `exported` (a manifest without `[exports]` exports every cell) and `placed_by`, the project's schematics that place
+has `exported` (a manifest without `[exports]` exports every cell; a removed cell's from the old manifest) and
+`placed_by`, the project's schematics that place
 it (its old name for a renamed cell; read as text, parsed only when they name the package, never an embedded symbol).
 The package row has `renamed`: every rename with `placed`, the number of schematics placing the old name, never cut.
-`used_by` names a renamed cell `comp (renamed comparator)`, in the review and in `deps.update`'s report alike.
+`used_by` names a renamed cell `comp (renamed comparator)`, in the review and in `deps.update`'s report alike (a
+package that moved with the named one too).
 Spec results come from the check reports the two versions' index lines link, as the store holds them (an object named
 by the report's SHA-256): the review never fetches one. `specs_state` says per side `stored`, `no_link`,
 `not_in_store` or `invalid: <why>` (`checkreport.verify` against the lock entry's package, version, commit and tree),
@@ -555,12 +557,14 @@ own (`views: []`). `specs_note` says these are the publisher's runs on its PDK (
 review that found a report missing is made again once that report is in the store.
 The rewrite is `renamerefs`, from the state: references of the project's own schematics to `<dep>/<old>.sym` that the
 locked manifest's `[renames]` explains (every version up to the locked one, composed) and whose symbol the locked tree
-no longer has. A changeset and `pkg update` also pass the lock before the update. That adds a downgrade's renames and
-compares the old and new symbols' pins (`pins_differ`). Each instance's `sym` is set to `<dep>/<new>.sym`, nothing
+no longer has. A changeset and `pkg update` also pass the lock before the update (a changeset: the lock before each of
+its dependency operations, so an update taken back in the same changeset finds the downgrade's renames). That adds a
+downgrade's renames and compares the old and new symbols' pins (`pins_differ`). Each instance's `sym` is set to `<dep>/<new>.sym`, nothing
 else, the file written as Undine writes a schematic. Each schematic gets one `rewrite_refs` record in its library's log
 (`args: {dep, renames, version}`), all one operation; Undo takes one schematic's rewrite back. Not rewritten: dependency
 libraries' schematics, embedded symbols, symbols, intents and layouts. A rename to a cell the package lacks is listed
-(`unknown`), and an intent naming the old cell or a layout copy of it is listed (`other`) for the person. Layout copies of
+(`unknown`), and, beside a reference found, an intent naming the old cell or a layout copy of it (a layout cell of
+that name in a library placing it) is listed (`other`) for the person. Layout copies of
 a renamed cell are the refresh's (below), not built yet. "The results that become outdated" are the checks' freshness,
 as for any change (phase 4 evidence).
 
@@ -1591,9 +1595,12 @@ repository and index local, none touching GitHub):
   --rewrite-refs` and `pkg renames --rewrite`, renames never cut, renames composed across versions and a downgrade's
   inverted, spec results from two stored reports, a missing, unlinked or foreign report said and never fetched by the
   review, the fetch's https and SHA-256 rules, symbol pins, a renamed and changed cell, a renamed layout compared with
-  its cell renamed, swaps, what a rewrite leaves alone, a rename to a cell the package lacks). The changeset tests are
-  in `test_pkg_review.py` (refusals, a downgrade rewritten back, Undo per schematic, pins that differ left to check,
-  the one-click update kept open or rewritten, a review made again once its report is stored), the agent's in
+  its cell renamed, swaps, a removed cell exported as the old manifest says, what a rewrite leaves alone, a rename to
+  a cell the package lacks, the CLI's rewrite refused while a dependency operation runs, two processes' appends to one
+  log). The changeset tests are
+  in `test_pkg_review.py` (refusals, a downgrade rewritten back, an update taken back in the same changeset, Undo per
+  schematic, pins that differ left to check,
+  the one-click update kept open or rewritten, kept open when its review failed, a review made again once its report is stored), the agent's in
   `test_pkg_agents.py` and the web's in `ChangesPanel.test.tsx`.
 
 Still to build in phase 5: running the symbol and netlist checks, DRC with waivers and LVS in `pkg check` (KLayout,
@@ -1615,7 +1622,8 @@ Differences from the text above, and additions:
   project.json), as built in phase 3.
 - The browser's one-click Update cannot ask after showing the report, since it adopts at once. So its dialog has a
   **Rewrite references to renamed cells** box. When the box is not ticked and the project places renamed cells, the
-  changeset is kept open for review instead of adopted.
+  changeset is kept open for review instead of adopted. Whether it does is read from the working copy, not from the
+  review (one pending or failed says nothing), for every package the update moved.
 - The rewrite works from the state, not from the update. `pkg renames` therefore finds references after the fact,
   but only those the locked manifest explains: after a downgrade, only a changeset or `pkg update` (which have the lock
   from before) rewrite them.
@@ -1624,7 +1632,10 @@ Differences from the text above, and additions:
 - Each schematic's rewrite is its own record, so Undo takes one file back. A symbol group (one Undo for all) needs a
   symbol as its source, and a rewrite has none.
 - The CLI writes the project's schematics and logs itself (`renamerefs.apply_direct`, the editors and logs held as a
-  multi-file symbol edit holds them). With a server running, the review's button is the better way.
+  multi-file symbol edit holds them) under the project's dependency lock (refused while a dependency operation
+  holds it). An operation log's append holds an flock on the log file from reading the last seq to the write, so the
+  CLI's records and a running server's never share a seq. With a server running, the review's button is still the
+  better way: the rewrite is reviewed before it reaches the project.
 
 ### Phase 6 status
 

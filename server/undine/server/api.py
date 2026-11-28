@@ -2558,14 +2558,20 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                     and r.get("name") == req.name), None)
         out: dict = {"report": {"packages": row.get("packages") or [], "used_by": row.get("used_by") or []}
                      if row is not None else None}
-        refs = (g.get("deps_renames") or {}).get("refs") or []
-        if not refs:
+        # read from the working copy, not from the review (pending or failed, it would say nothing): the references
+        # of every package the changeset moved (one that moved with the named one too)
+        moved = changesets.moved_names(real, cid)
+        plan = changesets.renamed_plan(real, cid, moved) if moved else None
+        if plan is None or not plan.refs:
             return out
         if req.rewrite_refs:
-            rw = changesets.rewrite_refs(real, cid, req.name, actor,
+            rw = changesets.rewrite_refs(real, cid, moved, actor,
                                          req.reason or f"follow the cells {req.name} renamed")
-            return out | {"rewritten": rw["rewritten"], "left": rw["left"]}
-        return out | {"kept_open": "renamed_refs", "deps_renames": g["deps_renames"]}
+            out |= {"rewritten": rw["rewritten"], "left": rw["left"]}
+            plan = changesets.renamed_plan(real, cid, moved)
+            if not plan.refs:
+                return out
+        return out | {"kept_open": "renamed_refs", "deps_renames": plan.public()}
 
     def _one_click(project: str, req: DepChangeset, actor: str, allow: deps.Allow, opening=None) -> dict:
         """POST /deps/changeset's work, with what `allow` lets the operation fetch (the route: no remote; a fetch job:

@@ -120,10 +120,11 @@ def _bytes(files: dict[str, str] | None) -> int | None:
     return total
 
 
-def _cells(fa: dict[str, str] | None, fb: dict[str, str] | None, renames: dict[str, str], exports
-           ) -> list[dict]:
+def _cells(fa: dict[str, str] | None, fb: dict[str, str] | None, renames: dict[str, str], exports,
+           old_exports=None) -> list[dict]:
     """celldiff.cells over the store's objects of the two trees."""
-    return celldiff.cells(celldiff.Side.stored(fa), celldiff.Side.stored(fb), renames, exports)
+    return celldiff.cells(celldiff.Side.stored(fa), celldiff.Side.stored(fb), renames, exports,
+                          old_exports=old_exports)
 
 
 def _file_changes(a: dict[str, str] | None, b: dict[str, str] | None) -> dict | None:
@@ -394,7 +395,7 @@ def _update_cells(prj, names: list[str], ea: dict, eb: dict, fa, fb, man_b, expo
     va = str(man_a.version) if man_a is not None else ea.get("version")
     vb = str(man_b.version) if man_b is not None else eb.get("version")
     ren = celldiff.renames_between(man_a, man_b, va, vb)
-    rows = _cells(fa, fb, ren, exports)
+    rows = _cells(fa, fb, ren, exports, man_a.exports if man_a is not None else None)
     done = {r["from"]: r["cell"] for r in rows if r["do"] == "renamed"}
     placed = _placements(prj, names)
 

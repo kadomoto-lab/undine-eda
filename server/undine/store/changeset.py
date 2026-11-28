@@ -2294,24 +2294,54 @@ class Changesets:
                 **({"superseded": guard.superseded} if guard.superseded else {})}
 
     @staticmethod
-    def _deps_before(changes: list[dict], name: str | None) -> dict | None:
-        """undine.lock before the changeset's first installed dependency operation on `name` (None: on any): the
-        older trees a rewrite of references reads the old symbols from (pins_differ) and a downgrade's renames."""
+    def _deps_before(changes: list[dict], name: str | None) -> list[dict]:
+        """undine.lock before each of the changeset's installed dependency operations on `name` (None: on any), in
+        order: the older trees a rewrite of references reads the old symbols from (pins_differ) and a downgrade's
+        renames (an update and then a downgrade back: the downgrade's renames, from the lock between them)."""
         ops = next((lc["ops"] for lc in changes if lc.get("lib") == PROJECT_LOG), [])
+        out = []
         for op in ops:
             for e in op.get("effects") or []:
                 if e.get("k") == "d" and e.get("state") == "installed" and (name is None or e.get("name") == name) \
-                        and isinstance(e.get("before"), dict):
-                    return e["before"].get("lock")
-        return None
+                        and isinstance(e.get("before"), dict) and isinstance(e["before"].get("lock"), dict):
+                    out.append(e["before"]["lock"])
+        return out
 
-    def rewrite_refs(self, project: str, cid: str, name: str | None = None, actor: str = "user",
+    def moved_names(self, project: str, cid: str) -> list[str]:
+        """The local names whose undine.lock entry differs between the lock before one of the changeset's dependency
+        operations and its working copy's now (an update and back: the update's names too)."""
+        from undine.store import resolve
+        project = self._real_of(project)
+        meta = self._load(project, cid)
+        befores = self._deps_before(self.changes(project, meta), None)
+        if not befores:
+            return []
+        def by_name(lock: dict) -> dict[str, dict]:
+            g = resolve.lock_graph(lock or {})
+            return {n: e for i, e in g.entries.items() for n in g.names_of(i)}
+        now = by_name(deps.read_lock(self.srv.project(meta["preview"]).path))
+        out: set[str] = set()
+        for lock in befores:
+            was = by_name(lock)
+            out |= {n for n in set(was) | set(now) if was.get(n) != now.get(n)}
+        return sorted(out)
+
+    def renamed_plan(self, project: str, cid: str, names: list[str] | None = None):
+        """renamerefs.plan of the changeset's working copy, with the locks before each of its dependency operations
+        (what the GET's deps_renames, a one-click update and an agent's hint read)."""
+        from undine.store import renamerefs
+        project = self._real_of(project)
+        meta = self._load(project, cid)
+        prj = self.srv.project(meta["preview"])
+        return renamerefs.plan(prj, names, before=self._deps_before(self.changes(project, meta), None))
+
+    def rewrite_refs(self, project: str, cid: str, name: str | list[str] | None = None, actor: str = "user",
                      reason: str = "") -> dict:
         """Rewrites the working copy's references to cells its dependencies renamed (store/renamerefs.py: a schematic
         of its own libraries placing `ip/comp.sym`, which the locked tree no longer has and its [renames] names
         `comparator`, places `ip/comparator.sym` then), as `rewrite_refs` records of the changeset in each library's
         log, one per schematic, all one operation (restore takes them back, the adopt merges them). `name`: one
-        dependency (default: every one). Holds the working copy's dependency lock without waiting (busy while a
+        dependency, or several (default: every one). Holds the working copy's dependency lock without waiting (busy while a
         dependency operation runs, so the lock cannot move under the plan), then every own schematic's editor and its
         log, in path order. Returns {changeset, op: {gseq, opid} | None (nothing to rewrite), rewritten: [{lib, cell,
         instances, dep, from, to}], left: [{lib, cell, instance, from, to, why}] (rewritten, but the new symbol's pins
@@ -2319,10 +2349,12 @@ class Changesets:
         from undine.store import renamerefs
         project = self._real_of(project)
         meta, prj = self._writable(project, cid)
-        spec = prj.library_specs().get(name) if name is not None else None
-        if name is not None and not (isinstance(spec, dict) and deps.is_dep(spec)):
-            raise ValueError(f"{name} is not a dependency of the changeset's working copy")
-        before = self._deps_before(self.changes(project, meta), name)
+        names = None if name is None else [name] if isinstance(name, str) else list(name)
+        for n in names or []:
+            spec = prj.library_specs().get(n)
+            if not (isinstance(spec, dict) and deps.is_dep(spec)):
+                raise ValueError(f"{n} is not a dependency of the changeset's working copy")
+        before = self._deps_before(self.changes(project, meta), None)
         with deps._deps_lock(prj.path, wait=False):
             keys = [(lib, p.stem) for lib, p in renamerefs._own_schematics(prj)]
             editors = {k: self.srv.editor(meta["preview"], k[0], k[1], "schematic") for k in keys}
@@ -2331,7 +2363,7 @@ class Changesets:
                     stack.enter_context(ed.lock)
                 for log in sorted({ed.log for ed in editors.values()}, key=lambda log: str(log.path)):
                     stack.enter_context(log.lock)
-                plan = renamerefs.plan(prj, [name] if name else None, before=before)
+                plan = renamerefs.plan(prj, names, before=before)
                 rows, op = renamerefs.write(editors, plan, actor, reason, cid)
         public = plan.public()
         return {"changeset": cid, "op": op, "rewritten": renamerefs._clean(rows),
@@ -2340,9 +2372,11 @@ class Changesets:
 
     def _deps_renames(self, meta: dict, rows: list[dict]) -> dict | None:
         """GET's `deps_renames`: the working copy's references to cells its dependencies renamed (renamerefs.plan),
-        when a dependency operation of the changeset renamed some (else None: nothing is read)."""
+        when a dependency operation of the changeset renamed some, or an installed one's review is not there to say
+        (pending or failed: the references are read all the same); else None: nothing is read."""
         from undine.store import renamerefs
-        if not any(p.get("renamed") for r in rows for p in r.get("packages") or []):
+        if not any(p.get("renamed") for r in rows for p in r.get("packages") or []) and not any(
+                r.get("state") == "installed" and r.get("review_state") in ("pending", "failed") for r in rows):
             return None
         try:
             prj = self.srv.project(meta["preview"])

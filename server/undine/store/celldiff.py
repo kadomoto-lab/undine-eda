@@ -241,14 +241,15 @@ def _views(x: dict[str, tuple[str, str, str]]) -> list[str]:
     return sorted({v for v, _, _ in x.values()})
 
 
-def cells(a: Side | None, b: Side, renames: dict[str, str], exports=None, *,
+def cells(a: Side | None, b: Side, renames: dict[str, str], exports=None, *, old_exports=None,
           layout: Callable[[bytes], dict | None] | None = None,
           same_layout: Callable[[bytes, bytes, str, str, str], bool | None] | None = layout_same) -> list[dict]:
     """Per cell, what the change from tree `a` to tree `b` did to it, renamed rows first, then removed, changed and
     added, each by name. A cell of `a` that `renames` names and that `b` no longer has, `b` having the new name, is
     `renamed` (`from` the old name); its views are compared with the old name's files. `exports` (the new manifest's;
-    None: every cell is public, as a manifest without [exports] says): each row's `exported`. `layout`: a hook turning a changed layout's bytes into fields of
-    the row's `layout` detail (the semver item's summary), at most LAYOUT_MAX bytes. `same_layout`: how a renamed
+    None: every cell is public, as a manifest without [exports] says): each row's `exported`, a removed cell's from
+    the old manifest's (`old_exports`, None likewise). `layout`: a hook turning a changed layout's bytes into fields
+    of the row's `layout` detail (the semver item's summary), at most LAYOUT_MAX bytes. `same_layout`: how a renamed
     cell's layout is compared (default KLayout's; None: not compared)."""
     old, new = by_cell(a.files if a is not None else {}), by_cell(b.files)
     gone = set(old) - set(new)
@@ -268,7 +269,8 @@ def cells(a: Side | None, b: Side, renames: dict[str, str], exports=None, *,
         elif cell not in renamed_to.values():
             rows.append({"cell": cell, "do": "del", "views": _views(old[cell])})
     for r in rows:
-        r["exported"] = exports is None or r["cell"] in exports
+        r["exported"] = (old_exports is None or r["cell"] in old_exports) if r["do"] == "del" else (
+            exports is None or r["cell"] in exports)
     rows.sort(key=lambda r: (_ORDER[r["do"]], r["cell"]))
     return rows
 

@@ -49,6 +49,7 @@ working copy starts from the files). A `restore` (live.py) takes back its own ch
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import threading
@@ -450,19 +451,22 @@ class OpLog:
         return 0
 
     def append(self, rec: dict) -> dict:
+        """Appends `rec` with the next seq. An flock on the log file, held from reading the last seq to the write,
+        keeps the seqs one order when another process appends to the same log (the command line's rewrite of
+        references beside a running server)."""
         with self.lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            rec = {"v": VERSION, "seq": self._last_seq() + 1,
-                   "t": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **rec}
-            if self.hooks is None:
-                with self.path.open("a") as fh:
+            with self.path.open("a") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                rec = {"v": VERSION, "seq": self._last_seq() + 1,
+                       "t": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **rec}
+                if self.hooks is None:
+                    fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                    return rec
+                with self.hooks.lock:                # one order across the changeset's libraries
+                    rec.update(self.hooks.stamp())
                     fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
                 return rec
-            with self.hooks.lock:                    # one order across the changeset's libraries
-                rec.update(self.hooks.stamp())
-                with self.path.open("a") as fh:
-                    fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
-            return rec
 
     def read(self, cell: str | None = None, view: str | None = None, limit: int | None = 200,
              after: int = 0) -> list[dict]:

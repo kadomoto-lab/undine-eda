@@ -492,9 +492,10 @@ layouts/layoutpins.py)。PDK のインストールは要らず、組み込みの
   それもなければ行のリポジトリから読み、行の木と比べます(違う木は問題)。依存の解決が更新した index のコピーをそのまま
   使います。ローカルの index(パスか `file:` の URL)は取得し、リモートの index(scp 形式の `git@host:path` も)はここにコピーがあるときだけ取得します(依存のないパッケージは
   ネットワーク上の index に触れない。`pkg index update` で取得できる)。別のリポジトリからのその名前の行は取得しません
-  (警告。名前を誰が公開できるかは index の名前の規則が決める)。index が下のバージョンを持たないとき、またはコピーがない
-  とき(`--offline`、警告)は、いちばん新しい下のリリースタグ(`v<version>` か `<name>-v<version>` の、このパッケージの
-  manifest を持つ方)を使います。`--previous VERSION` で指定でき(index の行、取り下げたものも、なければタグ。どちらにも
+  (警告。名前を誰が公開できるかは index の名前の規則が決める)。index がそのような下のバージョンを持たないとき、またはコピーが
+  ないとき(`--offline`、警告)は、いちばん新しい下のリリースタグ(`v<version>` か `<name>-v<version>` の、このパッケージの
+  manifest を持つ方)を使います。ただし index が取り下げたものとして示すバージョンのタグは使いません(警告)。前の木を
+  読んでから比べ終わるまでストアを共有ロックするので、その間に `store gc` がそのオブジェクトを消すことはありません。`--previous VERSION` で指定でき(index の行、取り下げたものも、なければタグ。どちらにも
   なければ何も実行する前に拒否する)、`--previous none` は最初のリリースにします。
 - **比べるもの**は、どちらかのバージョンが公開するセルごとです(前のバージョンの後からこのバージョンまでの `[renames]` が
   古いセルを新しい名前に対応させる)。変更ごとに影響を付けます。公開するセルの削除や公開の取りやめ、シンボルのピンの削除、
@@ -507,10 +508,11 @@ layouts/layoutpins.py)。PDK のインストールは要らず、組み込みの
 - **変更に要るもの**は cargo の caret に従います。破壊的な変更には 1.0 からはメジャー、0.y ではマイナー、0.0.z ではパッチが
   要ります。追加には 1.0 からはマイナー、それより前はパッチが、修正にはパッチが要ります。プレリリースの後は、より上の
   バージョンならどれでも構いません。変更が要るより上げ方の小さいバージョンは問題で、使うべきバージョン(`next`)と最初の
-  変更を示します。読めない index の行やタグ、ここに KLayout がないときのレイアウトも問題です。
+  変更を示します。読めない index の行やタグ、ここに KLayout がないときのレイアウトも問題です。読めないレイアウトの
+  エラーは、そのファイルをパッケージでの名前で示し、読んだ一時ディレクトリは示しません。
 - **結果の変わったスペック**は(実行したとき)前のバージョンの報告と比べます。`--previous-report FILE`、なければ
-  `<project>/.undine/check/<name>-<previous>/undine-check.json` で、名前、バージョン、commit、木が前のバージョンのもの
-  であるときだけ使います(違うものは警告)。結果ごとに状態、値、余裕だけを写します。
+  `<project>/.undine/check/<name>-<previous>/undine-check.json`(リンクをたどっては読まない。警告。clone はリンクを
+  持ちうる)で、名前、バージョン、commit、木が前のバージョンのものであるときだけ使います(違うものは警告)。結果ごとに状態、値、余裕だけを写します。
 
 **検証の報告。** `check` は `undine-check.json` を書きます。中身は、パッケージの名前、バージョン、実行した commit と木のハッシュ、
 PDK の commit(`built_with`)とツール(lock の `tools` と同じ)、セルごとの DRC と LVS の結果(免除を適用したもの)、スペックの
@@ -1517,11 +1519,14 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
 - **semver の報告**(store/semvercheck.py、store/celldiff.py、layouts/layoutpins.py。`semver.needed_part`、`bump_part`、
   `enough`、`next_version`。`depreview` も呼ぶようになった `manifest.renames_between`。`pkg check [--previous VERSION|none]
   [--previous-report FILE]`)。[公開](#publishing)を参照。テスト: `test_semver.py`(caret の規則、上げた部分)、
-  `test_manifest.py`(範囲にわたる改名)、`test_pkg_semver.py`(index、タグ、`--previous` からの前のバージョン。行と違う木。
+  `test_manifest.py`(範囲にわたる改名)、`test_pkg_semver.py`(index、タグ、`--previous` からの前のバージョン。index が
+  取り下げたものとしてだけ示すバージョンがタグからも基準にならないこと。公開する人のリポジトリに commit がないとき行の
+  リポジトリから読む前の木。依存の index のコピーを使い回すこと、依存が読めなかった index の警告。行と違う木。
   依存のない検証がリモートの index(scp 形式のものも)を取得しないこと。シンボルのピンや回路図を消すとメジャーバージョン、1.0 より前はマイナーが
-  要ること。ピンの改名、移動、追加。改名として報告される改名したセル。セルの追加、削除、公開の取りやめ。変わったスペックの
-  結果。KLayout があるときは、レイアウトのピンを動かすとメジャーバージョンが要ること、外形、新しいレイアウトのピン、
-  描き直した内部のセル、`layoutpins.cell_pins` が LVS の取るラベルを示すこと)。
+  要ること。ピンの改名、移動、追加。改名として報告される改名したセル。セルの追加、削除、公開の取りやめ、新たな公開。
+  シンボルやレイアウトの削除と追加。変わったスペックの結果、リンクである前の報告を読まないこと。KLayout があるときは、
+  レイアウトのピンを動かすとメジャーバージョンが要ること、外形(描いてあれば prBoundary の)、新しいレイアウトのピン、
+  描き直した内部のセル、読めないレイアウト(報告に一時パスがないこと)、`layoutpins.cell_pins` が LVS の取るラベルを示すこと)。
 - **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** と
   **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**
   (store/publish.py。`index.append_line`、`index.name_problem`、`Index.raw`。`checkreport.summary`)。読むことと確かめる

@@ -5,6 +5,7 @@ is local, under the test's temporary directory; nothing touches GitHub or the ne
 Python module."""
 import json
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -219,6 +220,92 @@ def test_semver_previous_falls_back_to_the_release_tags_before_the_package_is_in
     assert (sv["previous"]["version"], sv["previous"]["tag"]) == ("0.8.0", "v0.8.0")
 
 
+def test_a_version_the_index_lists_only_as_yanked_is_not_the_baseline_through_its_tag(tmp_path):
+    w = World(tmp_path)
+    w.default()
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "0.9.0")
+    c100 = _version(prj, d, "1.0.0")
+    w.append(_line(prj, "1.0.0", c100, yanked=True))
+    _version(prj, d, "1.0.1", {"inv.sym": _sym(("a", -40, 0, "in"))})
+    assert _cli(store, "check", str(d), "--no-run") == 1
+    rep = _report_of(prj, version="1.0.1")
+    sv = rep["semver"]
+    assert (sv["previous"]["version"], sv["previous"]["source"], sv["previous"]["tag"]) == ("0.9.0", "tag", "v0.9.0")
+    assert sv["passed"] is True
+    assert "tag v1.0.0 is of analog_ip 1.0.0, which the index lists as yanked: skipped" in \
+        [x["message"] for x in rep["warnings"] if x["check"] == "semver"]
+    _git(prj.path, "tag", "-d", "v0.9.0")                             # no other lower version: a first release
+    sv = _check(store, prj, d, "1.0.1")["semver"]
+    assert (sv["state"], sv["previous"], sv["passed"]) == ("first", None, True)
+    sv = _check(store, prj, d, "1.0.1", "--previous", "1.0.0")["semver"]  # named: the yanked line is compared
+    assert _kinds(sv) == [("inv", "symbol_pin_removed", "major")] and sv["passed"] is False
+
+
+def test_the_previous_tree_comes_from_the_index_line_repository_when_the_publisher_lacks_the_commit(tmp_path):
+    w = World(tmp_path)
+    w.default()
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "0.9.0")
+    other = tmp_path / "upstream"
+    subprocess.run(["git", "clone", "-q", str(prj.path), str(other)], check=True, capture_output=True)
+    rel = d.relative_to(prj.path)
+    (other / rel / "undine-package.toml").write_text(_mf("1.0.0", repo=str(other)))
+    (other / rel / "inv.sym").write_text(_sym(("a", -40, 0, "in"), ("y", 40, 0, "out"), ("en", 0, 40, "in")))
+    _git(other, "commit", "-qam", "1.0.0 upstream")
+    c100 = _git(other, "rev-parse", "HEAD")
+    with cas.store_lock(shared=True):
+        gitsrc.fetch(str(other), None, c100, c100)
+        tree = cas.tree_hash(gitsrc.blob_tree(str(other), c100, "libs/analog_ip", "include"))
+    w.append({"name": "analog_ip", "vers": "1.0.0", "git": str(other), "commit": c100, "tree": tree,
+              "subdir": "libs/analog_ip", "license": "Apache-2.0"})
+    _manifest(d, _mf("1.0.1", repo=str(other)))
+    _release(prj, "1.0.1")
+    _git(prj.path, "tag", "v1.0.1")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(prj.path, "cat-file", "-e", f"{c100}^{{commit}}")      # the working repository lacks the commit
+    _cli(store, "check", str(d), "--no-run")
+    sv = _report_of(prj, version="1.0.1")["semver"]
+    assert (sv["previous"]["version"], sv["previous"]["source"], sv["previous"]["commit"]) == ("1.0.0", "index", c100)
+    assert sv["previous"]["tree"] == tree and cas.read_tree(tree) is not None  # read from the line's repository
+    assert _kinds(sv) == [("inv", "symbol_pin_removed", "major")] and sv["passed"] is False
+
+
+def _dep_manifest(version: str, prj, index: str) -> str:
+    return _mf(version, repo=str(prj.path), more=f'[dependencies]\ntech = {{ version = "^1", index = "{index}" }}\n')
+
+
+def test_semver_reads_the_index_copy_the_dependencies_updated_and_says_when_they_could_not_read_it(tmp_path,
+                                                                                                 monkeypatch):
+    w = World(tmp_path)
+    w.default()
+    store, prj, d = _lib(tmp_path)
+    c100 = _version(prj, d, "1.0.0")
+    w.append(_line(prj, "1.0.0", c100))
+    _manifest(d, _dep_manifest("1.0.1", prj, str(w.index)))
+    _release(prj, "1.0.1")
+    _git(prj.path, "tag", "v1.0.1")
+    updates = []
+    real = ix.Index.update
+
+    def counted(self):
+        updates.append(self.url)
+        return real(self)
+    monkeypatch.setattr(ix.Index, "update", counted)
+    _cli(store, "check", str(d), "--no-run")
+    sv = _report_of(prj, version="1.0.1")["semver"]
+    assert sv["previous"]["source"] == "index" and len(updates) == 1     # the dependencies' copy, not updated again
+    other = World(tmp_path, "other-index")                              # --offline, no copy: unread by both
+    _manifest(d, _dep_manifest("1.0.1", prj, str(other.index)))
+    _release(prj, "1.0.1")
+    _git(prj.path, "tag", "-f", "v1.0.1")
+    rep = _check(store, prj, d, "1.0.1", "--index", str(other.index))
+    assert rep["semver"]["previous"]["source"] == "tag"
+    assert "the index <local index> could not be read (see dependencies): the previous version is taken from the " \
+           "repository's tags, and a version published but not tagged there is missed" in \
+        [x["message"] for x in rep["warnings"] if x["check"] == "semver"]
+
+
 def test_offline_without_an_index_copy_takes_the_tags_with_a_warning(tmp_path):
     w = World(tmp_path)
     w.default()
@@ -385,6 +472,26 @@ def test_an_exported_cell_whose_schematic_is_removed_needs_a_major_version(tmp_p
     assert _kinds(_check(store, prj, d, "2.0.0")["semver"]) == [("inv", "schematic_changed", "patch")]
 
 
+def test_a_symbol_or_layout_removed_is_breaking_and_one_added_an_addition(tmp_path):
+    store, prj, d = _lib(tmp_path, {**INV, "inv.oas": "one"})
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1", gone=("inv.sym", "inv.oas"))
+    sv = _check(store, prj, d, "1.0.1")["semver"]
+    assert _kinds(sv) == [("inv", "symbol_removed", "major"), ("inv", "layout_removed", "major")]
+    _version(prj, d, "2.0.0", {"inv.sym": INV["inv.sym"], "inv.oas": "one"})
+    sv = _check(store, prj, d, "2.0.0")["semver"]
+    assert _kinds(sv) == [("inv", "symbol_added", "minor"), ("inv", "layout_added", "minor")]
+    assert (sv["previous"]["version"], sv["passed"]) == ("1.0.1", True)
+
+
+def test_a_cell_exported_now_needs_a_minor_version(tmp_path):
+    store, prj, d = _lib(tmp_path, {**INV, "buf.sym": _sym(("a", 0, 0)), "buf.sch": _sch()})
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.1.0", exports=("inv", "buf"))
+    sv = _check(store, prj, d, "1.1.0")["semver"]
+    assert _kinds(sv) == [("buf", "exported", "minor")] and sv["passed"] is True
+
+
 def test_a_pdk_variant_dropped_is_breaking(tmp_path):
     store, prj, d = _lib(tmp_path)
     _version(prj, d, "1.0.0")
@@ -456,6 +563,39 @@ def test_spec_results_that_changed_are_listed(tmp_path, monkeypatch):
     assert (f"the previous report <repository>/.undine/check/analog_ip-1.0.0/{checkreport.FILE} is not used: it is for "
             f"tree 'sha256:{'1' * 64}', the previous version's is '{sv['previous']['tree']}'") in \
         [w["message"] for w in out["warnings"]]
+
+
+def test_a_linked_previous_report_is_not_read(tmp_path, monkeypatch):
+    from undine.checks import pkgcheck
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "1.0.0")
+
+    def rows(c, e):
+        return {**_clean(c, e), "specs": _done(results=[_spec(40.0)])} if c == "inv" else {}
+    monkeypatch.setattr(pkgcheck, "run", _runner(rows))
+    assert _cli(store, "check", str(d), "--offline") == 0
+    first = prj.path / ".undine" / "check" / "analog_ip-1.0.0"
+    elsewhere = tmp_path / "elsewhere"
+    shutil.move(str(first), str(elsewhere))
+    first.symlink_to(elsewhere, target_is_directory=True)              # the directory a link
+    _version(prj, d, "1.0.1")
+    assert _cli(store, "check", str(d), "--offline") == 0
+    rep = _report_of(prj, version="1.0.1")
+    assert rep["semver"]["specs"] == {"state": "no_previous_report", "report": None}
+    assert "the previous version's report is not read: .undine/check/analog_ip-1.0.0 is a link or not a directory" \
+        in [w["message"] for w in rep["warnings"] if w["check"] == "semver"]
+    first.unlink()
+    first.mkdir()
+    (first / checkreport.FILE).symlink_to(elsewhere / checkreport.FILE)  # the file a link
+    assert _cli(store, "check", str(d), "--offline") == 0
+    rep = _report_of(prj, version="1.0.1")
+    assert rep["semver"]["specs"] == {"state": "no_previous_report", "report": None}
+    assert (f"the previous report <repository>/.undine/check/analog_ip-1.0.0/{checkreport.FILE} is not used: it is a "
+            "link") in [w["message"] for w in rep["warnings"] if w["check"] == "semver"]
+    (first / checkreport.FILE).unlink()
+    shutil.copy(elsewhere / checkreport.FILE, first / checkreport.FILE)  # a real file: read
+    assert _cli(store, "check", str(d), "--offline") == 0
+    assert _report_of(prj, version="1.0.1")["semver"]["specs"] == {"state": "done", "report": "local"}
 
 
 def test_the_semver_report_holds_no_machine_path(tmp_path):
@@ -573,6 +713,34 @@ def test_a_new_layout_pin_needs_a_minor_version(tmp_path):
     _git(prj.path, "tag", "-d", "v1.0.1")
     _version(prj, d, "1.1.0")
     assert _check(store, prj, d, "1.1.0")["semver"]["passed"] is True
+
+
+PRB = (235, 4)
+
+
+def test_the_outline_is_the_prboundary_when_the_cell_draws_one(tmp_path):
+    pytest.importorskip("klayout.db")
+    base = BASE + [(PRB, (0, 0, 1.5, 1.5))]
+    store, prj, d = _lib(tmp_path, {**INV, "inv.oas": _oas("inv", base, LABELS)})
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1", {"inv.oas": _oas("inv", base + [(MET1, (1.2, 1.2, 1.8, 1.8))], LABELS)})
+    sv = _check(store, prj, d, "1.0.1")["semver"]                      # metal past the boundary: the outline holds
+    assert _kinds(sv) == [("inv", "layout_changed", "patch")] and sv["passed"] is True
+    _version(prj, d, "1.0.2", {"inv.oas": _oas("inv", BASE + [(PRB, (0, 0, 2, 1.5))], LABELS)})
+    sv = _check(store, prj, d, "1.0.2", "--previous", "1.0.0")["semver"]
+    assert _kinds(sv) == [("inv", "layout_bbox", "major")]
+    assert sv["changes"][0]["detail"] == "the layout's outline is (0, 0; 2, 1.5) (was (0, 0; 1.5, 1.5))"
+
+
+def test_a_layout_that_cannot_be_read_is_a_problem_naming_no_temporary_path(tmp_path):
+    store, prj, d = _laid(tmp_path)
+    _version(prj, d, "1.0.1", {"inv.oas": b"not oasis"})
+    rep = _check(store, prj, d, "1.0.1")
+    got = _problems(rep, "semver")
+    assert len(got) == 1 and got[0].startswith("1.0.1: its layouts cannot be read (") and "inv.oas" in got[0], got
+    assert (rep["semver"]["state"], rep["semver"]["why"], rep["semver"]["passed"]) == ("error", got[0], False)
+    data = (prj.path / ".undine" / "check" / "analog_ip-1.0.1" / checkreport.FILE).read_bytes()
+    assert b"undine-celldiff" not in data and str(tmp_path).encode() not in data
 
 
 def test_cell_pins_are_the_labels_lvs_takes(tmp_path):

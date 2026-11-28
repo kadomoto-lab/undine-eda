@@ -5,6 +5,7 @@ changes need raised, and the spec results that changed. Needs no PDK installatio
     given(text, version)             --previous parsed and checked (PreviousError, before any run)
     find_previous(...)               the version to compare with: --previous, else the index's newest lower version
                                      that is not yanked nor a pre-release, else the newest lower release tag
+                                     that is not of a version the index lists as yanked
     report(r, src, version, ...)     the report's semver field (r: checkreport's problems and warnings)
     add_specs(field, ...)            its spec part, once the runs have filled the cells
     specs_changed(before, after)     the spec results that differ, per (cell, spec id)
@@ -103,13 +104,17 @@ def _same_repository(a: str | None, b: str | None) -> bool:
     return bool(a) and bool(b) and (a == b or norm(a) == norm(b))
 
 
-def _tag_previous(r, src, below: Version, tags, want: Version | None = None) -> Previous | None:
-    """The newest release tag below `below` (or exactly `want`) that is not a pre-release (unless wanted) and whose
-    tree holds a manifest of this package; tags without one are skipped with a warning."""
+def _tag_previous(r, src, below: Version, tags, want: Version | None = None, yanked=()) -> Previous | None:
+    """The newest release tag below `below` (or exactly `want`) that is not a pre-release (unless wanted), nor of a
+    version the index lists as yanked (`yanked`, unless wanted), and whose tree holds a manifest of this package;
+    tags without one, and yanked ones, are skipped with a warning."""
     from undine.store import pkgsource
     name = src.manifest.name
     for v, tag, commit in tags:
         if want is not None and v != want or want is None and (v.pre or not v < below):
+            continue
+        if want is None and any(v == y for y in yanked):
+            r.warn("semver", f"tag {tag} is of {name} {v}, which the index lists as yanked: skipped")
             continue
         try:
             t = pkgsource.tree(str(src.top), commit, src.subdir, tag)
@@ -225,7 +230,8 @@ def find_previous(r, src, version: Version, want, *, index_url: str, indexes: di
     """(previous, why there is none, the problem that stops the comparison). `want` is given()'s result. Rules:
     --previous none: a first release; --previous VERSION: the index's line of it (yanked too) else its release tag,
     PreviousError when neither has it; by default the index's newest lower version that is not yanked nor a
-    pre-release, else (the index lists none, or cannot be read) the newest lower release tag."""
+    pre-release, else (the index lists none, or cannot be read) the newest lower release tag, never one of a version
+    the index lists as yanked."""
     from undine.store.checkreport import public_url
     if want == "none":
         return None, "--previous none", None
@@ -248,7 +254,7 @@ def find_previous(r, src, version: Version, want, *, index_url: str, indexes: di
     if line is not None:
         got = _index_previous(r, src, line, offline, "index")
         return (got, None, None) if isinstance(got, Previous) else (None, None, got)
-    p = _tag_previous(r, src, version, tags)
+    p = _tag_previous(r, src, version, tags, yanked=[x.vers for x in lines or [] if x.yanked])
     if p is not None:
         return p, None, None
     return None, f"the index and the repository's tags list no version below {version}", None
@@ -263,11 +269,20 @@ def report(r, src, version: Version, tree, *, want, index_url: str, indexes: dic
     smaller than the changes need is a problem, saying the version to use; so are a previous version that cannot be
     read and layouts that cannot be compared. With this version's tree unread (see files) the state is error and no
     second problem is added."""
-    from undine.store import celldiff
     out: dict = {"state": "first", "previous": None, "renames": {}, "actual": None, "required": None, "next": None,
                  "changes": [], "specs": {"state": "not_run", "report": None}, "specs_changed": [], "passed": True}
     if tree is None:
         return out | {"state": "error", "why": "this version's tree could not be read (see files)", "passed": False}
+    # the previous tree is no live tree (no lock or install names it): the store stays locked shared from reading it
+    # through the comparison, so a concurrent gc cannot delete its objects in between
+    with cas.store_lock(shared=True):
+        return _report(r, src, version, tree, out, want=want, index_url=index_url, indexes=indexes, unread=unread,
+                       offline=offline)
+
+
+def _report(r, src, version: Version, tree, out: dict, *, want, index_url: str, indexes: dict, unread: set,
+            offline: bool) -> dict:
+    from undine.store import celldiff
     prev, why, problem = find_previous(r, src, version, want, index_url=index_url, indexes=indexes, unread=unread,
                                        offline=offline)
     if problem is not None:
@@ -351,10 +366,14 @@ def specs_changed(before: dict, after: dict, renames: dict[str, str] | None = No
     return out
 
 
-def _read_report(path: Path) -> dict | None:
+def _read_report(path: Path, nofollow: bool = False) -> dict | None:
+    """The report at `path` (`nofollow`: not through a link as its last part), None when it is no check report."""
+    import os
+
     from undine.store.checkreport import FILE_MAX
     try:
-        with open(path, "rb") as f:
+        fd = os.open(path, os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0))
+        with os.fdopen(fd, "rb") as f:
             data = f.read(FILE_MAX + 1)
     except OSError:
         return None
@@ -377,8 +396,9 @@ def _identity(rep: dict, prev: Previous, name: str) -> str | None:
 
 def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: Path | None) -> dict:
     """The spec part of the field: with the runs done, the results that changed since the previous version's report
-    (--previous-report FILE, else <project>/.undine/check/<name>-<previous>/undine-check.json), one that is for
-    another package, version, commit or tree warned of and not used. Information only."""
+    (--previous-report FILE, else <project>/.undine/check/<name>-<previous>/undine-check.json, which is not read
+    through a link: a clone can carry any), one that is for another package, version, commit or tree warned of and
+    not used. Information only."""
     from undine.store import checkreport
     prev = field.pop("_prev", None)
     if prev is None:
@@ -389,11 +409,17 @@ def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: P
         return field
     name = src.manifest.name
     tries = [(Path(previous_report), "option")] if previous_report is not None else []
-    tries.append((checkreport.default_path(src, prev.version), "local"))
+    try:
+        tries.append((checkreport.check_dir(src, prev.version) / checkreport.FILE, "local"))
+    except checkreport.CheckDirError as e:
+        r.warn("semver", f"the previous version's report is not read: {str(e).partition(': remove it')[0]}")
     for path, source in tries:
+        if source == "local" and path.is_symlink():
+            r.warn("semver", f"the previous report {path} is not used: it is a link")
+            continue
         if not path.is_file():
             continue
-        rep = _read_report(path)
+        rep = _read_report(path, nofollow=source == "local")
         why = "not a check report (JSON, at most FILE_MAX bytes)" if rep is None else _identity(rep, prev, name)
         if why is not None:
             r.warn("semver", f"the previous report {path} is not used: {why}")

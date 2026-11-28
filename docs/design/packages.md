@@ -503,8 +503,10 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
   remote one (an scp-style `git@host:path` too) only when a copy
   exists here (a package with no dependency reaches no index on the network; `pkg index update` fetches one). An index
   line of the name from another repository is never fetched (a warning: the index's name rule decides). When the index
-  lists no lower version, or has no copy (`--offline`, a warning), the newest lower release tag (`v<version>` or
-  `<name>-v<version>`, whichever holds this package's manifest) is taken. `--previous VERSION` names it (the index's
+  lists no such lower version, or has no copy (`--offline`, a warning), the newest lower release tag (`v<version>` or
+  `<name>-v<version>`, whichever holds this package's manifest) is taken, never the tag of a version the index lists as
+  yanked (a warning). The store stays locked shared from reading the previous tree through the comparison, so `store
+  gc` cannot remove its objects meanwhile. `--previous VERSION` names it (the index's
   line, yanked too, else the tag; neither is refused before anything runs), `--previous none` makes a first release.
 - **What is compared**, per cell exported by either version (`[renames]` of the versions after the previous up to this
   one pairing an old cell with its new name), each change with its impact: an exported cell removed or no longer
@@ -519,10 +521,11 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
   patch for 0.0.z; an addition a minor version from 1.0 and a patch before; a fix a patch. After a pre-release any
   higher version will do. A version raised less than the changes need is a problem naming the version to use
   (`next`) and the first changes; an index line or tag that cannot be read, and layouts with no KLayout here, are
-  problems too.
+  problems too; a layout's error names its file as the package does, never the temporary directory it was read in.
 - **Spec results that changed** (with the runs) are compared with the previous version's report: `--previous-report
-  FILE`, else `<project>/.undine/check/<name>-<previous>/undine-check.json`, used only when its name, version, commit
-  and tree are the previous version's (another is a warning). Only each result's status, value and margin are copied.
+  FILE`, else `<project>/.undine/check/<name>-<previous>/undine-check.json` (not read through a link, a warning: a
+  clone can carry one), used only when its name, version, commit and tree are the previous version's (another is a
+  warning). Only each result's status, value and margin are copied.
 
 **The check report.** `check` writes `undine-check.json`: the package name, version, commit and tree hash it ran on,
 the PDK commit (`built_with`) and the tools (as in the lock's `tools`), per cell the DRC and LVS results with the
@@ -1603,10 +1606,14 @@ repository and index local, none touching GitHub):
   `bump_part`, `enough`, `next_version`; `manifest.renames_between`, which `depreview` now calls; `pkg check
   [--previous VERSION|none] [--previous-report FILE]`), see [Publishing](#publishing). Tests: `test_semver.py` (the
   caret rule, the bump), `test_manifest.py` (renames over a range) and `test_pkg_semver.py` (the previous version from
-  the index, the tags, `--previous`; a tree that differs from its line; a check with no dependency fetching no remote
-  index, an scp-style one included; a removed symbol pin or schematic needs a major version, a minor one before 1.0; pins renamed, moved or added; a renamed
-  cell reported as renamed; cells added, removed, unexported; spec results changed; and, with KLayout, a moved layout
-  pin needs a major version, the outline, a new layout pin, an internal cell redrawn, and `layoutpins.cell_pins`
+  the index, the tags, `--previous`; a version the index lists only as yanked never the baseline through its tag;
+  the previous tree read from the line's repository when the publisher's lacks the commit; the dependencies' index
+  copy reused, and their unread index warned of; a tree that differs from its line; a check with no dependency
+  fetching no remote index, an scp-style one included; a removed symbol pin or schematic needs a major version, a minor one before 1.0; pins renamed, moved or added; a renamed
+  cell reported as renamed; cells added, removed, unexported, exported now; a symbol or layout removed or added; spec
+  results changed, a linked previous report not read; and, with KLayout, a moved layout pin needs a major version, the
+  outline (the prBoundary's when drawn), a new layout pin, an internal cell redrawn, a layout that cannot be read (no
+  temporary path in the report), and `layoutpins.cell_pins`
   naming the labels LVS takes).
 - **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** and
   **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**

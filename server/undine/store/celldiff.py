@@ -30,6 +30,7 @@ row: their geometry reaches the exported cells through the layout's content and 
 """
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 from dataclasses import dataclass
@@ -72,8 +73,14 @@ class Side:
         return cells if ex is None else cells & set(ex)
 
     def text(self, path: str) -> str | None:
+        """The file's text; None when the tree has no such file, or its store object cannot be read."""
         e = self.files.get(path)
-        return None if e is None else cas.object_path(e[1]).read_bytes().decode("utf-8", "replace")
+        if e is None:
+            return None
+        try:
+            return cas.object_path(e[1]).read_bytes().decode("utf-8", "replace")
+        except OSError:
+            return None
 
 
 @dataclass
@@ -115,7 +122,8 @@ def _symbol(cell: str, old: str, prev: Side, new: Side) -> list[Change]:
         return [Change(cell, "symbol_added", "symbol", "a symbol was added", "addition")]
     sa, sb = _sym(prev, old), _sym(new, cell)
     if sa is None or sb is None:
-        return [Change(cell, "symbol_changed", "symbol", "the symbol changed (it does not parse)", "breaking")]
+        return [Change(cell, "symbol_changed", "symbol", "the symbol changed (it cannot be read or does not "
+                       "parse)", "breaking")]
     pa = {p.name: p for p in sym_pins(sa)}
     pb = {p.name: p for p in sym_pins(sb)}
     out: list[Change] = []
@@ -175,8 +183,15 @@ class _Library:
                 layoutstore.read(self.dir / "lib", ly)
                 self.layout = ly
             except Exception as e:                  # a file KLayout cannot read, a damaged store object
-                self.error = f"{self.side.version}: its layouts cannot be read ({e})"
+                self.error = f"{self.side.version}: its layouts cannot be read ({self._local(str(e))})"
         return self.layout
+
+    def _local(self, text: str) -> str:
+        """`text` with this library's temporary directory left out (the report is published): a file of it by its
+        name in the package, the directory itself as <layouts>."""
+        for d in sorted({str(self.dir), os.path.realpath(self.dir)}, key=len, reverse=True):
+            text = text.replace(os.path.join(d, "lib") + os.sep, "").replace(d, "<layouts>")
+        return text
 
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)

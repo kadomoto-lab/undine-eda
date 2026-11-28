@@ -491,6 +491,34 @@ Against the previous version it reports **semver changes**: an exported cell rem
 positions or pin layers (it breaks a consumer's placement and routing) needs a major version (minor before 1.0); a new
 cell needs a minor version; another layout change needs at least a patch. A spec result that changed is listed too.
 
+*Implemented (phase 5):* `pkg check` makes the semver report (store/semvercheck.py, store/celldiff.py,
+layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only the built-in profile and KLayout.
+- **The previous version** is the index's newest lower version that is neither yanked nor a pre-release, its tree read
+  from the store when every object is there, else from the publisher's repository when it has the commit (no
+  network), else from the line's repository, and checked against the line's tree (another tree is a problem). The
+  copy of the index the dependencies' solve updated is reused; a local index is fetched, a remote one only when a copy
+  exists here (a package with no dependency reaches no index on the network; `pkg index update` fetches one). An index
+  line of the name from another repository is never fetched (a warning: the index's name rule decides). When the index
+  lists no lower version, or has no copy (`--offline`, a warning), the newest lower release tag (`v<version>` or
+  `<name>-v<version>`, whichever holds this package's manifest) is taken. `--previous VERSION` names it (the index's
+  line, yanked too, else the tag; neither is refused before anything runs), `--previous none` makes a first release.
+- **What is compared**, per cell exported by either version (`[renames]` of the versions after the previous up to this
+  one pairing an old cell with its new name), each change with its impact: an exported cell removed or no longer
+  exported, a symbol pin removed, renamed (another name at its place), moved or added, a symbol template parameter
+  removed, the symbol or the layout removed, the layout's outline (the prBoundary's bounding box, else the drawn
+  shapes', texts left out), a layout pin removed, moved (its shapes) or on other metals, a PDK variant dropped:
+  breaking; a cell renamed through `[renames]`, a new exported cell, a cell exported now, a new symbol, layout or layout
+  pin: an addition; a pin's direction, other symbol or layout edits (the hierarchy's content, so an internal cell
+  redrawn shows on the exported cells placing it), the schematic, intent or netlist file: a fix.
+- **What a change needs** follows cargo's caret: breaking needs a major version from 1.0, a minor one for 0.y and a
+  patch for 0.0.z; an addition a minor version from 1.0 and a patch before; a fix a patch. After a pre-release any
+  higher version will do. A version raised less than the changes need is a problem naming the version to use
+  (`next`) and the first changes; an index line or tag that cannot be read, and layouts with no KLayout here, are
+  problems too.
+- **Spec results that changed** (with the runs) are compared with the previous version's report: `--previous-report
+  FILE`, else `<project>/.undine/check/<name>-<previous>/undine-check.json`, used only when its name, version, commit
+  and tree are the previous version's (another is a warning). Only each result's status, value and margin are copied.
+
 **The check report.** `check` writes `undine-check.json`: the package name, version, commit and tree hash it ran on,
 the PDK commit (`built_with`) and the tools (as in the lock's `tools`), per cell the DRC and LVS results with the
 waivers applied, the spec results, the semver report, the flagged code blocks and RTL, and the job ids of the runs in
@@ -521,7 +549,8 @@ the first part only, and such a report does not pass. See [Phase 5 status](#phas
 
 A cell is known by its name. `[renames]` maps old names to new per version, so an update can say "`comp` is now
 `comparator`" instead of "removed + added", and rewrite the consumer's `C {analog_ip/comp.sym}` references when the
-person agrees (in the changeset the update is). Stable cell ids were considered and not chosen: every cell file would
+person agrees (in the changeset the update is). `manifest.renames_between(m, after, upto)` is the one rule that applies them over a
+range of versions (the update review and `pkg check`'s semver report share it). Stable cell ids were considered and not chosen: every cell file would
 need one, and names are already the identity in schematics, layouts and netlists.
 
 `pkg update` (and the review of an update) reports per exported cell: added / removed / renamed / changed, which
@@ -1547,7 +1576,17 @@ repository and index local, none touching GitHub):
   waived rule passes with its job ids, a second check reuses them, `--timeout` leaves no tool running, an LVS
   mismatch, an extra deck and a missing Magic are problems).
 
-Still to build in phase 5: the semver report (and spec results changed against the previous version), `pkg publish`
+- **The semver report** (store/semvercheck.py, store/celldiff.py, layouts/layoutpins.py; `semver.needed_part`,
+  `bump_part`, `enough`, `next_version`; `manifest.renames_between`, which `depreview` now calls; `pkg check
+  [--previous VERSION|none] [--previous-report FILE]`), see [Publishing](#publishing). Tests: `test_semver.py` (the
+  caret rule, the bump), `test_manifest.py` (renames over a range) and `test_pkg_semver.py` (the previous version from
+  the index, the tags, `--previous`; a tree that differs from its line; a check with no dependency fetching no remote
+  index; a removed symbol pin needs a major version, a minor one before 1.0; pins renamed, moved or added; a renamed
+  cell reported as renamed; cells added, removed, unexported; spec results changed; and, with KLayout, a moved layout
+  pin needs a major version, the outline, a new layout pin, an internal cell redrawn, and `layoutpins.cell_pins`
+  naming the labels LVS takes).
+
+Still to build in phase 5: `pkg publish`
 and `pkg yank`, the index CI (`pkg index check` and its workflow file), the cell-level update report with `[renames]`,
 and refreshed layout copies in `dep_update` (after phase 4).
 
@@ -1576,6 +1615,17 @@ Differences from the text above, and additions:
   libraries cannot be told), with a hint to install it.
 - `parse_line` is stricter about `check`; that is safe while the default index lists no package.
 - `pkg init` writes `commits = [built_with]`, not a compatibility tag: tags come with PDK profiles (phase 6).
+- Semver: a symbol pin moved or added is breaking (Xschem connects wires by position, and a new pin floats in a
+  consumer's netlist), and so is a symbol template parameter removed; a pin renamed is told from removed + added only
+  when the new name sits at the old one's place, and names compare exactly (a case change is a rename). A cell renamed
+  through `[renames]` needs a minor version. Before 1.0 the text's "minor" is cargo's caret: a breaking change needs
+  the minor part for 0.y and the patch part for 0.0.z, an addition a patch. A PDK variant dropped is breaking.
+- A layout pin is a label LVS takes (on a pin label layer, in the cell itself, on its metal), its position the
+  `.pin`-layer shapes under the label, else the drawn metal shapes under it (not the merged net); a label moved within
+  its pin's shapes is a fix. The outline is the prBoundary's when drawn, else the drawn shapes' without texts. A cell
+  placed by name that the package does not hold (a dependency's, a PDK's) is left out of the outline, with one warning.
+- The previous version's spec results come from a local or given report; the index line's linked report is read once
+  `pkg publish` fetches reports. A previous version found by tag has none unless its report is here.
 
 ### Phase 6 status
 

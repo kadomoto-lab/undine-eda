@@ -40,7 +40,12 @@ user or password; build() replaces them, see _path_subs and public_url):
                          margin, worst_at, points_met, runs: [job ids], substitute?, error?}], error?}}},
      "runs": {state: "done" | "not_run" | "incomplete", why?, started, seconds, jobs_dir, new, reused,
               parallel: {layout, simulations}, timeout_s, pdk: {id, commit, state}},
-     "semver": {state, previous, actual, required, changes: [{cell, kind, detail, needs}], specs_changed, passed},
+     "semver": {state: "done" | "first" | "error", why? (first, error), previous: {version, source: index | tag |
+                option, commit, tree, tag, index} | null, renames: {old: new}, actual, required, next (the parts
+                major | minor | patch: raised, needed; the smallest version needed), changes: [{cell, kind, view,
+                detail, impact: fix | addition | breaking, needs, was}] (store/celldiff.py), specs: {state: done |
+                not_run | no_previous_report, report: option | local | null}, specs_changed: [{cell, id, before,
+                after: {status, value, margin} | null}], passed},
      "code": {"blocks": [...], "rtl": [...]},               trust.listing
      "warnings": [{check, cell?, message}], "problems": [{check, cell?, message}], "passed": bool}
 
@@ -50,7 +55,9 @@ check that applies and did not run or failed, a symbol that does not match, DRC 
 an LVS mismatch, a spec not met at some point, not fully measured or not measured, an exported schematic without
 symbol; warnings: a waiver that matched nothing, ERC findings, netlist warnings, pin sides other than the intent's, a
 spec measured with stand-ins, a symbol without schematic, a layout-only export), plus the runs' own (not run,
-incomplete, the PDK modified against the lock, a dependency that cannot be installed). An exported cell whose spec is
+incomplete, the PDK modified against the lock, a dependency that cannot be installed) and the semver report's (a
+version raised less than the changes since the previous version need, a previous version that cannot be read,
+layouts that cannot be compared). An exported cell whose spec is
 not met or not measured is a problem (decided 2026-11-22); a waiver applies to the waived cell's own DRC run only, by
 rule name on every checker of it (a KLayout category, a Magic rule id).
 """
@@ -82,11 +89,11 @@ def file_max() -> int:
         return FILE_MAX
 
 
-def default_path(src) -> Path:
-    """<project>/.undine/check/<name>-<version>/undine-check.json: outside the package's directory, so writing it
-    does not change the tree it describes."""
+def default_path(src, version=None) -> Path:
+    """<project>/.undine/check/<name>-<version>/undine-check.json (`version`: another version's, default the
+    manifest's): outside the package's directory, so writing it does not change the tree it describes."""
     m = src.manifest
-    return src.prj.path / ".undine" / "check" / f"{m.name}-{m.version}" / FILE
+    return src.prj.path / ".undine" / "check" / f"{m.name}-{version or m.version}" / FILE
 
 
 # ------------------------------------------------------------------ the static checks
@@ -130,7 +137,10 @@ def _cells(files: dict) -> dict[str, list[str]]:
     return {c: sorted(v, key=list(order.values()).index) for c, v in sorted(out.items())}
 
 
-def _dependencies(r: _Report, src, index_url: str, offline: bool) -> list[dict]:
+def _dependencies(r: _Report, src, index_url: str, offline: bool, idx: dict | None = None,
+                  unread: set | None = None) -> list[dict]:
+    """The dependency rows, solved from their indexes. `idx` / `unread` (the caller's, so the semver report reads the
+    copies updated here without a second fetch): {URL: index.Index} read in this run, and the URLs that could not be."""
     from undine.pdks import compat
     from undine.pdks.pdk import family_of
     from undine.store import index as ix
@@ -156,8 +166,8 @@ def _dependencies(r: _Report, src, index_url: str, offline: bool) -> list[dict]:
         wants.append(ix.Want(local, d.package, req, url, (f"{m.name} {m.version}",)))
     if not wants:
         return rows
-    idx: dict[str, ix.Index] = {}
-    unread: set[str] = set()
+    idx = {} if idx is None else idx
+    unread = set() if unread is None else unread
     for w in wants:
         if w.index in idx:
             continue
@@ -234,8 +244,10 @@ def _local_names(r: _Report, src, tmp: Path, libs: dict) -> None:
                                          "[exports]: a new version may change them without a major version)")
 
 
-def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: bool) -> dict:
-    """The parts of the report that need no PDK. Writes into the store only (the tree, as a fetch does)."""
+def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: bool, idx: dict | None = None,
+           unread: set | None = None) -> dict:
+    """The parts of the report that need no PDK. Writes into the store only (the tree, as a fetch does). `idx` /
+    `unread`: as _dependencies takes them."""
     from undine.store import pkgsource, spdx, trust
     m = src.manifest
     out: dict = {}
@@ -297,7 +309,7 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
                          "check on the PDK the package names (set-pdk), or change built_with")
     elif pp["variant"] not in m.pdk.variants:
         r.problem("pdk", f"the project's PDK variant {pp['variant']} is not among pdk.variants")
-    out["dependencies"] = _dependencies(r, src, index_url, offline)
+    out["dependencies"] = _dependencies(r, src, index_url, offline, idx, unread)
     libs = src.prj.libraries()
     cells = _cells(files)
     benches = _testbenches(files, cells)
@@ -555,16 +567,25 @@ def judge(r: _Report, cells: dict, ran: bool) -> None:
                               + (f" ({s['error']})" if s.get("error") else ""), c)
 
 
-def build(src, tag: str, commit: str, *, index_url: str, offline: bool = False, runs=None) -> dict:
+def build(src, tag: str, commit: str, *, index_url: str, offline: bool = False, runs=None, previous=None,
+          previous_report: Path | None = None) -> dict:
     """The report for the package `src` at its release `tag` / `commit`. `runs` (pkgcheck.run with its options,
     called as runs(src, tree, cells, problems)) makes the runs; None (`pkg check --no-run`): the symbol and netlist
     checks, DRC, LVS and the specs are not run, so runs.state is not_run and the report does not pass. The problems
-    and warnings of the cells come from judge, after the runs' rows are merged."""
+    and warnings of the cells come from judge, after the runs' rows are merged. The semver field (semvercheck.py,
+    with `previous` as --previous gives it and `previous_report`) is made before the runs, so a --previous no
+    version has is refused (semvercheck.PreviousError) before anything runs; its spec part after them."""
     from undine import tools
+    from undine.store import semvercheck
     r = _Report()
-    s = static(r, src, tag, commit, index_url=index_url, offline=offline)
     m = src.manifest
+    want = semvercheck.given(previous, m.version)
+    idx: dict = {}
+    unread: set = set()
+    s = static(r, src, tag, commit, index_url=index_url, offline=offline, idx=idx, unread=unread)
     tree = s.pop("tree")
+    sv = semvercheck.report(r, src, m.version, tree, want=want, index_url=index_url, indexes=idx, unread=unread,
+                            offline=offline)
     if runs is None:
         r.problem("runs", "DRC, LVS, the symbol and netlist checks and the specs were not run (--no-run): a "
                           "report passes only with them")
@@ -586,7 +607,9 @@ def build(src, tag: str, commit: str, *, index_url: str, offline: bool = False, 
             if row.get("resolved") and w.get("version") and w["version"] != row["resolved"]:
                 r.warn("dependencies", f"{row['name']}: checked with {row['package']} {w['version']}, the index's "
                                        f"newest accepted is {row['resolved']}: a consumer may get {row['resolved']}")
-    judge(r, s["cells"], got.get("state") in ("done", "incomplete"))
+    ran = got.get("state") in ("done", "incomplete")
+    judge(r, s["cells"], ran)
+    sv = semvercheck.add_specs(sv, r, src, s["cells"], ran=ran, previous_report=previous_report)
     report = {
         "format": FORMAT, "kind": KIND, "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "package": {"name": m.name, "version": str(m.version), "repository": m.repository, "subdir": src.subdir,
@@ -596,8 +619,7 @@ def build(src, tag: str, commit: str, *, index_url: str, offline: bool = False, 
                               "jobs_dir": f".undine/check/{m.name}-{m.version}/work/runs"},
         "files": s["files"], "license": s["license"], "dependencies": s["dependencies"], "cells": s["cells"],
         "runs": {k: got[k] for k in RUN_KEYS if k in got},
-        "semver": {"state": "not_run", "previous": None, "actual": None, "required": None, "changes": [],
-                   "specs_changed": [], "passed": False},
+        "semver": sv,
         "code": s["code"], "warnings": r.warnings, "problems": r.problems, "passed": not r.problems,
     }
     private: dict[str, str] = {}                     # an index or git value as written -> as published

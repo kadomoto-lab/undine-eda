@@ -205,12 +205,12 @@ def served(url: str, tag: str) -> str | None:
     return refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
 
 
-def tree(url: str, commit: str, subdir: str | None, want: str) -> Tree:
+def tree(url: str, commit: str, subdir: str | None, want: str, network: bool = True) -> Tree:
     """The package's include set at `commit` of `url` (fetched into its kept repository as a dependency is, `want`
     the tag), read from git's blobs into the store and recorded: the pipeline deps._read_commit runs for a consumer,
-    so this hash is the one a consumer computes."""
+    so this hash is the one a consumer computes. `network` False: only a commit the store keeps (gitsrc.NotKept)."""
     with cas.store_lock(shared=True):
-        gitsrc.fetch(url, None, want, commit)
+        gitsrc.fetch(url, None, want, commit, network=network)
         files = gitsrc.blob_tree(url, commit, subdir, "include")
         h = cas.write_tree(files)
     size = sum(cas.object_path(hx).stat().st_size for _, hx in files.values())

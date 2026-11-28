@@ -25,7 +25,8 @@ Publishing (phase 5; LIBRARY is a project library's directory, or PROJECT/LIBRAR
     pkg check LIBRARY           what a publish requires, into <project>/.undine/check/<name>-<version>/
                                 undine-check.json: the checks that need no PDK, then the symbol check, netlist, DRC
                                 with [checks], LVS and the specs on the tag's tree (pkgcheck.py); --no-run for the
-                                first part only (the report then does not pass)
+                                first part only (the report then does not pass); and the semver report against the
+                                previous version (semvercheck.py: the part the changes need raised)
 
 search, info and outdated read the local copy of each index (fetched once on first use); `pkg index update`, `pkg
 update` and a resolution that finds no version it needs fetch it again."""
@@ -108,6 +109,11 @@ def add_parser(sub) -> None:
                     "inputs")
     ck.add_argument("--index", help="the index the package is for (default: the default index)")
     ck.add_argument("--offline", action="store_true", help="fetch no index and read no remote repository")
+    ck.add_argument("--previous", metavar="VERSION|none", help="the version to compare with (default: the index's "
+                    "newest lower version that is not yanked, else the repository's newest lower release tag); none: a "
+                    "first release")
+    ck.add_argument("--previous-report", metavar="FILE", help="the previous version's undine-check.json, for the "
+                    "spec results that changed (default: <project>/.undine/check/<name>-<previous>/undine-check.json)")
     ck.add_argument("--out", metavar="FILE", help="write the report here (default: <project>/.undine/check/"
                     "<name>-<version>/undine-check.json)")
     ck.add_argument("--json", action="store_true", help="print the report as well")
@@ -549,11 +555,16 @@ def _check(src, args) -> int:
     import sys
     from pathlib import Path
 
-    from undine.store import checkreport, pkgsource
+    from undine.store import checkreport, pkgsource, semvercheck
     from undine.store import index as ix
     m = pkgsource.need_manifest(src)
     tag, commit = pkgsource.at_tag(src)
     url = ix.url_of(args.index, src.prj.meta)
+    try:
+        semvercheck.given(args.previous, m.version)          # refused before anything runs
+    except semvercheck.PreviousError as e:
+        print(f"error: {e}")
+        return 1
     runs = None
     hold = None
     if not args.no_run:
@@ -570,7 +581,12 @@ def _check(src, args) -> int:
         hold = pkgcheck.exclusive(pkgcheck.check_dir_of(src), f"{m.name} {m.version}")
     try:
         with hold if hold is not None else _nothing():
-            report = checkreport.build(src, tag, commit, index_url=url, offline=args.offline, runs=runs)
+            report = checkreport.build(src, tag, commit, index_url=url, offline=args.offline, runs=runs,
+                                       previous=args.previous, previous_report=Path(args.previous_report)
+                                       if args.previous_report else None)
+    except semvercheck.PreviousError as e:
+        print(f"error: {e}")
+        return 1
     except KeyboardInterrupt:
         print("interrupted: the runs were stopped; no report written")
         return 130
@@ -591,6 +607,7 @@ def _check(src, args) -> int:
     flagged = sum(1 for b in code["blocks"] if b["refused"]) + sum(1 for x in code["rtl"] if x["refused"])
     print(f"  code     {len(code['blocks'])} block(s), {len(code['rtl'])} RTL file(s), {flagged} the trust rule "
           "refuses")
+    _semver_lines(report["semver"])
     rs = report["runs"]
     if rs.get("state") != "not_run":
         width = min(24, max((len(c) for c in report["cells"]), default=0))
@@ -604,6 +621,24 @@ def _check(src, args) -> int:
         print(f"! {p['check']}: " + (f"{p['cell']}: " if p.get("cell") else "") + p["message"])
     print(f"wrote {path} (sha256 {sha}): {'passes' if report['passed'] else 'does not pass'}")
     return 0 if report["passed"] else 1
+
+
+def _semver_lines(sv: dict) -> None:
+    """The semver summary: the previous version and the verdict, at most 10 changes, the spec results changed."""
+    prev = sv.get("previous")
+    if prev is None:
+        print(f"  semver   no previous version ({sv.get('why')})")
+        return
+    where = prev["source"] + (f", {prev['tag']}" if prev.get("tag") else "")
+    print(f"  semver   after {prev['version']} ({where}): needs {sv.get('required')}, raises {sv.get('actual')}"
+          + (f" ({sv['why']})" if sv.get("state") == "error" and sv.get("why") else ""))
+    changes = sv.get("changes") or []
+    for c in changes[:10]:
+        print(f"           {c['impact']:<9} {c['cell'] + ': ' if c['cell'] else ''}{c['detail']}")
+    if len(changes) > 10:
+        print(f"           and {len(changes) - 10} more (semver.changes)")
+    if sv.get("specs_changed"):
+        print(f"  specs    {len(sv['specs_changed'])} result(s) changed since {prev['version']}")
 
 
 def _nothing():

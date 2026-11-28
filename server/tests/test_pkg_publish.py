@@ -297,7 +297,8 @@ def test_check_no_run_writes_the_report_under_the_project_bound_to_the_commit_an
     assert (rep["format"], rep["kind"], rep["passed"]) == (1, "undine-check", False)
     assert rep["package"] == {"name": "analog_ip", "version": "1.0.0", "repository": "<repository>",
                               "subdir": "libs/analog_ip", "tag": "v1.0.0", "commit": commit, "tree": tree}
-    assert rep["runs"] == {"state": "not_run", "why": "--no-run"} and rep["semver"]["state"] == "not_run"
+    assert rep["runs"] == {"state": "not_run", "why": "--no-run"}
+    assert (rep["semver"]["state"], rep["semver"]["passed"]) == ("first", True)       # semver needs no run
     assert [p["check"] for p in rep["problems"]] == ["runs"]
     assert rep["pdk"] == {"family": "sky130", "variants": ["sky130A"], "built_with": PDK_COMMIT,
                           "project": PDK_COMMIT}

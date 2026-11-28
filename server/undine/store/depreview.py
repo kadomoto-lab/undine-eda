@@ -126,26 +126,18 @@ def _view(path: str) -> tuple[str, str] | None:
 
 
 def _renames(manifest, old: str | None, new: str | None) -> dict[str, str]:
-    """{old cell: new cell} of the new version's [renames] for the versions after `old` up to `new`."""
+    """{old cell: new cell} of the new version's [renames] for the versions after `old` up to `new`
+    (manifest.renames_between; {} for a version that does not parse)."""
+    from undine.store import manifest as mf
     from undine.store import semver
     if manifest is None or not getattr(manifest, "renames", None):
         return {}
     try:
         lo = semver.Version.parse(old) if old else None
         hi = semver.Version.parse(new) if new else None
+        return mf.renames_between(manifest, lo, hi)
     except (semver.SemverError, ValueError, TypeError):
         return {}
-    out: dict[str, str] = {}
-    for ver, table in sorted(manifest.renames.items(), key=lambda kv: kv[0]):
-        try:
-            if (lo is not None and not lo < ver) or (hi is not None and hi < ver):
-                continue
-        except TypeError:
-            continue
-        for a, b in (table or {}).items():
-            out = {k: (b if v == a else v) for k, v in out.items()}
-            out.setdefault(str(a), str(b))
-    return out
 
 
 def _cells(a: dict[str, str] | None, b: dict[str, str] | None, renames: dict[str, str],

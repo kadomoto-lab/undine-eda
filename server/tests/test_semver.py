@@ -107,3 +107,48 @@ def test_malformed_comma_lists_say_what_to_write(bad, msg):
 def test_other_malformed_requirements_say_what_to_write(bad, msg):
     with pytest.raises(SemverError, match=msg):
         Req.parse(bad)
+
+
+# ------------------------------------------------------------------ release levels (pkg check's semver report)
+
+from undine.store import semver  # noqa: E402
+
+
+def test_needed_part_follows_the_caret_rule():
+    cases = [("1.2.0", "breaking", "major"), ("0.3.1", "breaking", "minor"), ("0.0.3", "breaking", "patch"),
+             ("1.2.0", "addition", "minor"), ("0.3.1", "addition", "patch"), ("0.0.3", "addition", "patch"),
+             ("1.2.0", "fix", "patch"), ("0.3.1", "fix", "patch"), ("2.0.0-rc.1", "breaking", "patch")]
+    for prev, impact, part in cases:
+        assert semver.needed_part(V(prev), impact) == part, (prev, impact)
+    with pytest.raises(ValueError):
+        semver.needed_part(V("1.0.0"), "big")
+
+
+@pytest.mark.parametrize("prev", ["1.0.0", "1.2.3", "3.0.9", "0.1.0", "0.3.1", "0.0.3", "0.0.0"])
+def test_next_version_for_a_breaking_change_leaves_the_caret_range_and_an_addition_stays_in_it(prev):
+    p = V(prev)
+    caret = Req.parse(f"^{prev}")
+    breaking = semver.next_version(p, semver.needed_part(p, "breaking"))
+    assert breaking > p and not caret.matches(breaking)
+    addition = semver.next_version(p, semver.needed_part(p, "addition"))
+    assert addition > p
+    if p.major or p.minor:
+        assert caret.matches(addition)
+    else:                                      # 0.0.z: ^0.0.z is =0.0.z, so every release leaves it, a patch too
+        assert not caret.matches(addition) and semver.needed_part(p, "fix") == "patch"
+
+
+def test_bump_part_names_the_part_raised():
+    p = V("1.2.0")
+    for new, part in (("2.0.0", "major"), ("1.3.0", "minor"), ("1.2.1", "patch"), ("1.2.0", None), ("1.1.9", None),
+                      ("2.0.0-rc.1", "major")):
+        assert semver.bump_part(p, V(new)) == part, new
+    assert semver.bump_part(V("2.0.0-rc.1"), V("2.0.0")) == "patch"
+    assert semver.enough(p, V("2.0.0"), "major") and not semver.enough(p, V("1.3.0"), "major")
+    assert semver.enough(p, V("1.3.0"), "minor") and not semver.enough(p, V("1.2.1"), "minor")
+    assert semver.enough(p, V("1.2.1"), "patch") and not semver.enough(p, V("1.2.0"), "patch")
+    assert semver.enough(V("2.0.0-rc.1"), V("2.0.0"), "major")         # a pre-release promised nothing
+    assert str(semver.next_version(V("1.2.3"), "major")) == "2.0.0"
+    assert str(semver.next_version(V("1.2.3"), "minor")) == "1.3.0"
+    assert str(semver.next_version(V("1.2.3"), "patch")) == "1.2.4"
+    assert str(semver.next_version(V("2.0.0-rc.1"), "patch")) == "2.0.0"

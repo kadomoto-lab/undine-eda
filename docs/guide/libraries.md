@@ -584,10 +584,27 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   (`symbol ok  netlist ok  drc ok (klayout 0, magic 0; 1 waived)  lvs match  specs 2/2 met`) and exits 0 when the
   report passes.
 - **`pkg check --no-run`** makes the first part only, on a machine without the PDK; such a report never passes.
+- **The semver report** (with `--no-run` too: it needs no PDK) compares the exported cells with the previous version:
+  the index's newest lower version that is not yanked, else the repository's newest lower release tag. Removing or
+  unexporting an exported cell, removing, renaming, moving or adding a symbol pin, removing a symbol parameter, and
+  changing a layout's outline or a layout pin's shapes or metal are breaking: they need a major version (from 1.0; at
+  0.y the minor part, at 0.0.z the patch part). A new exported cell, layout pin or view, and a cell renamed through
+  `[renames]`, need a minor version (a patch before 1.0); other edits a patch. A version raised too little fails the
+  check, and the problem names the version to use (`semver.next`): `1.0.1 after 1.0.0 (index) raises the patch part,
+  but the changes need a major version (2.0.0): inv: symbol pin y removed: ...`. To rename a cell, say so in the new
+  version's manifest, and consumers' updates show it as renamed:
+
+  ```toml
+  [renames]
+  "1.1.0" = { comp = "comparator" }
+  ```
+
+  `--previous VERSION` compares with that version instead (`--previous none`: a first release). With the runs, the
+  spec results that changed since are listed from the previous version's report in the project
+  (`.undine/check/<name>-<previous>/`), or the one `--previous-report FILE` gives.
 - **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute.
 
-`pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking) and the semver report against
-the previous version come later; nothing is published yet, and there is no button for it in the browser.
+`pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking) come later; nothing is published yet, and there is no button for it in the browser.
 
 ## undine.lock
 

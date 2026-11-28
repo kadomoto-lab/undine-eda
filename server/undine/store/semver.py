@@ -159,3 +159,55 @@ def _caret_hi(lo: Version, given: int) -> Version:
 
 def _tilde_hi(lo: Version, given: int) -> Version:
     return Version(lo.major, lo.minor + 1, 0)
+
+
+# ------------------------------------------------------------------ release levels (pkg check's semver report)
+
+PARTS = ("patch", "minor", "major")              # rank order
+IMPACTS = ("fix", "addition", "breaking")
+
+
+def needed_part(prev: Version, impact: str) -> str:
+    """The part a release after `prev` must raise for a change of `impact`, by cargo's caret rule: breaking -> major
+    from 1.0, minor for 0.y (y > 0), patch for 0.0.z (^0.0.3 already means =0.0.3, so every release leaves it);
+    addition -> minor from 1.0, patch before; fix -> patch. After a pre-release `prev`, patch (a pre-release promises
+    nothing)."""
+    if impact not in IMPACTS:
+        raise ValueError(f"impact {impact!r} is not one of {', '.join(IMPACTS)}")
+    if prev.pre or impact == "fix":
+        return "patch"
+    if impact == "addition":
+        return "minor" if prev.major > 0 else "patch"
+    return "major" if prev.major > 0 else "minor" if prev.minor > 0 else "patch"
+
+
+def bump_part(prev: Version, new: Version) -> str | None:
+    """Which part `new` raised over `prev`: major, minor or patch by the release triple; patch also when only the
+    pre-release moved (2.0.0-rc.1 -> 2.0.0); None when new is not above prev."""
+    if not new > prev:
+        return None
+    if new.major != prev.major:
+        return "major"
+    if new.minor != prev.minor:
+        return "minor"
+    return "patch"
+
+
+def enough(prev: Version, new: Version, part: str) -> bool:
+    """Whether `new` is above `prev` and raises at least `part` (any version above a pre-release `prev` does)."""
+    got = bump_part(prev, new)
+    if got is None:
+        return False
+    return bool(prev.pre) or PARTS.index(got) >= PARTS.index(part)
+
+
+def next_version(prev: Version, part: str) -> Version:
+    """The smallest release raising `part` over `prev`: 1.2.3 major -> 2.0.0, minor -> 1.3.0, patch -> 1.2.4; after a
+    pre-release, patch is its release (2.0.0-rc.1 -> 2.0.0)."""
+    if part == "major":
+        return Version(prev.major + 1, 0, 0)
+    if part == "minor":
+        return Version(prev.major, prev.minor + 1, 0)
+    if prev.pre:
+        return Version(prev.major, prev.minor, prev.patch)
+    return Version(prev.major, prev.minor, prev.patch + 1)

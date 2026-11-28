@@ -233,7 +233,51 @@ class Result:
 
 
 def _local(url: str) -> bool:
-    return url.startswith(("/", "~", ".", "file:"))
+    return url.startswith(("/", "~", ".", "file:")) or re.match(r"^[A-Za-z]:[\\/]", url) is not None
+
+
+_SCP_USER = re.compile(r"^([^@/:]+)@[^/:]+:")
+
+
+def _userinfo(url: str) -> bool:
+    """`url` carries a user or a password a public line must not: https://user:token@host/..., ssh://me@host/...,
+    me@host:path. The `git` user without a password (git@github.com:..., ssh://git@host/...) is everyone's, not one."""
+    if "://" in url:
+        try:
+            u = urllib.parse.urlsplit(url)
+            user, password = u.username, u.password
+        except ValueError:
+            return "@" in url.split("://", 1)[1].split("/", 1)[0]
+        return password is not None or user not in (None, "git")
+    m = _SCP_USER.match(url)
+    return m is not None and m.group(1) != "git"
+
+
+def _unpublishable(url: str, index_url: str) -> str | None:
+    """Why `url` cannot stand in a line of the index at `index_url`, else None: a local path (when the index is not
+    one: its consumers are elsewhere) or a user or password (the line, the branch and the pull request are public)."""
+    if _local(url) and not _local(index_url):
+        return "is a local path"
+    if _userinfo(url):
+        return "holds a user or password"
+    return None
+
+
+def check_public(src, m, index_url: str, nick: str) -> None:
+    """Refused (PublishError) when the line would carry a URL its readers cannot use or must not see:
+    package.repository or a dependency's index (as the line writes it) that is a local path for a remote index, or
+    that holds a user or password. Checked before anything is written, pkg check's report included."""
+    where = f"{src.where}: {mf.MANIFEST}"
+    for field_, url in [("package.repository", m.repository)] + [
+            (f"dependencies.{local}.index", ix.url_of(d.index, src.prj.meta))
+            for local, d in m.dependencies.items() if not isinstance(d, mf.GitDep) and d.index]:
+        if url == index_url:                                # the line writes no index for this index's packages
+            continue
+        why = _unpublishable(url, index_url)
+        if why is not None:
+            raise PublishError(f"{where}: {field_} {why} ({checkreport.public_url(url, url)}): the line "
+                               f"{nick} lists is public and its consumers fetch from it: give the public URL "
+                               "(no user or password; a token goes in git's credential helper)")
 
 
 def _sha(data: bytes) -> str:
@@ -776,6 +820,7 @@ def prepare_publish(src, *, index: str | None, check_file: Path | None, check_ur
     if _local(m.repository) and not _local(index_url):
         raise PublishError(f"{src.where}: package.repository is a local path ({m.repository}): consumers of {nick} "
                            f"({index_url}) cannot fetch it: give the git URL they fetch from")
+    check_public(src, m, index_url, nick)
     got = pkgsource.served(m.repository, tag)
     if got != commit:
         raise PublishError(f"{src.where}: {m.repository} does not serve {tag} at {commit[:12]}"

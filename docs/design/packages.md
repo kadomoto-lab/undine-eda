@@ -1596,7 +1596,11 @@ repository and index local, none touching GitHub):
 - **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** and
   **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**
   (store/publish.py; `index.append_line`, `index.name_problem` and `Index.raw`; `checkreport.summary`). Every read and
-  check comes before the first write, so a refusal changes nothing anywhere: the repository URL serves the tag at HEAD
+  check comes before the first write, so a refusal changes nothing anywhere: the URLs the line writes, `package.repository`
+  and each dependency's index that is not this one (a nickname as project.json or config.toml gives it), neither a
+  local path (unless the index is one too) nor holding a user or password (`https://user:token@...`, `ssh://me@...`,
+  `me@host:path`; the `git` user is everyone's), since the line, the branch and the pull request are public (the
+  refusal names the field and prints the URL without its password); the repository URL serves the tag at HEAD
   (`git ls-remote`, which is what proves it: the tree is then read through the store's kept repository of that URL,
   which fetches nothing when it has the commit already) and the tree read from that URL with the manifest's files
   checked; the index fetched again (an empty repository, or a `config.json` without a format, is refused, saying what

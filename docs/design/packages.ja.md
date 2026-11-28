@@ -1509,7 +1509,11 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
 - **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** と
   **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**
   (store/publish.py。`index.append_line`、`index.name_problem`、`Index.raw`。`checkreport.summary`)。読むことと確かめる
-  ことはすべて最初の書き込みの前に行うので、拒否してもどこも変わりません: リポジトリの URL が HEAD でタグを渡すこと
+  ことはすべて最初の書き込みの前に行うので、拒否してもどこも変わりません: 行が書く URL、`package.repository` と、この index
+  でない各依存の index(project.json や config.toml の愛称ならその URL)が、ローカルのパスでない(index もローカルなら
+  よい)ことと、ユーザーやパスワードを含まない(`https://user:token@...`、`ssh://me@...`、`me@host:path`。`git` ユーザーは
+  誰のものでもないのでよい)こと。行もブランチもプルリクエストも公開されるからです(拒否はその項目を示し、URL はパスワードを
+  除いて表示する)。リポジトリの URL が HEAD でタグを渡すこと
   (`git ls-remote`。これが証拠です。木はその後、その URL についてストアが持つリポジトリから読み、そこにすでに commit が
   あれば何も取得しない)、その URL から読んだ木と manifest のファイルの確認。index の取得し直し(空のリポジトリや、形式のない
   `config.json` のものは、index にまず要るものを示して拒否する。それ以外の失敗、新しい形式やネットワークは、index の読み込みが

@@ -385,6 +385,41 @@ def test_publish_refuses_a_local_repository_for_a_remote_index_and_an_index_with
     assert g.runs == 0 and g.gh.writes() == []
 
 
+@pytest.mark.parametrize("field,raw,shown,why", [
+    ("dependencies.tech.index", "LOCAL", "LOCAL", "is a local path"),
+    ("dependencies.tech.index", "https://me:ghp_s3cret@git.lab.invalid/idx.git", "https://git.lab.invalid/idx.git",
+     "holds a user or password"),
+    ("package.repository", "https://me:ghp_s3cret@github.com/me/analog_ip.git", "https://github.com/me/analog_ip.git",
+     "holds a user or password"),
+    ("package.repository", "me@git.lab.invalid:me/analog_ip.git", "me@git.lab.invalid:me/analog_ip.git",
+     "holds a user or password")])
+def test_publish_refuses_a_local_or_credentialed_url_in_the_line_before_any_write(tmp_path, monkeypatch, capsys,
+                                                                                 field, raw, shown, why):
+    g = Gw(tmp_path, monkeypatch)
+    if raw == "LOCAL":
+        raw = shown = str(tmp_path / "lab-index")
+    if field == "package.repository":
+        g.release(_basic(repository=raw))
+    else:
+        g.prj.meta["indexes"] = {"lab": raw}
+        g.prj.save()
+        g.release(_basic(repository=PKG_GH, more='[dependencies]\ntech = { version = "^1", index = "lab" }\n'))
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    out = capsys.readouterr().out
+    assert f"error: p/analog_ip: undine-package.toml: {field} {why} ({shown}): the line undine lists is public" in out, out
+    assert "ghp_s3cret" not in out
+    assert g.runs == 0 and g.gh.log() == [] and _branches(g.w.index) == "" and not g.report().exists()
+
+
+def test_publish_writes_a_dependency_of_a_public_index_and_the_git_user_as_they_are():
+    assert publish._unpublishable("git@github.com:me/x.git", INDEX_GH) is None
+    assert publish._unpublishable("ssh://git@github.com/me/x.git", INDEX_GH) is None
+    assert publish._unpublishable("https://github.com/acme/idx.git", INDEX_GH) is None
+    assert publish._unpublishable("/srv/idx", "/srv/main-index") is None           # a local index's own consumers
+    assert publish._unpublishable("ssh://me@host/x.git", INDEX_GH) == "holds a user or password"
+    assert publish._unpublishable("https://tok@host/x.git", "/srv/main-index") == "holds a user or password"
+
+
 def test_publish_refuses_without_a_git_identity(tmp_path, monkeypatch, capsys):
     g = Gw(tmp_path, monkeypatch, identity=False)
     g.release()

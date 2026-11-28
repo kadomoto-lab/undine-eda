@@ -693,7 +693,10 @@ def _check(src, args) -> int:
     except KeyboardInterrupt:
         print("interrupted: the runs were stopped; no report written")
         return 130
-    path = Path(args.out) if args.out else checkreport.default_path(src)
+    if args.out:
+        path = Path(args.out)
+    else:                                                # a link on the way to it is refused, nothing written
+        path = checkreport.check_dir(src) / checkreport.FILE
     sha = checkreport.write(path, report)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))

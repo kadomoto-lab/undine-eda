@@ -1146,7 +1146,7 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   (`shallow.lock`, `packed-refs.lock`, `refs/**/*.lock`) is removed before the next fetch into it, under that
   repository's exclusive flock, which every writer of it holds. A project's `.undine` and `.undine/deps` must be real
   directories: a symbolic link there is refused before any dependency operation lists, locks, stages or removes
-  anything.
+  anything. So must `.undine/check` and the directories `pkg check` writes below it.
 
 ## Phases
 
@@ -1583,17 +1583,20 @@ repository and index local, none touching GitHub):
   specs fail, with the `lib trust` hint). `--timeout` (`UNDINE_PKG_CHECK_TIMEOUT`, default 6 h) is the
   whole run's: past it what runs is cancelled and `runs.state` is `incomplete`, a problem. Ctrl-C stops the jobs
   (`Jobs.shutdown(stop_jobs=True)`) and writes no report (exit 130); a second check of one version is refused while
-  one runs (a lock on the check directory). The runner returns rows only; `checkreport.judge` turns every cell's rows
+  one runs (a lock on the check directory). `.undine`, `.undine/check`, the version's directory, `work/` and `runs/`
+  must be real directories of the project (`checkreport.check_dir`), and the lock file is not followed: a symbolic link
+  there is refused before anything is made, locked, listed, removed or written, with nothing changed. `--timeout` and
+  Ctrl-C return once every cancelled process has ended. The runner returns rows only; `checkreport.judge` turns every cell's rows
   into problems and warnings, so a runner (or a test's fake) cannot make a failing row pass. `verify.drc_counts` gives
   every category of a KLayout report, zeros included, to tell a waiver naming no rule of the deck from one with no
   hits. A message is scrubbed of the machine's paths before it is cut to its length, so a cut never leaves part of a
   path. Tests: `test_pkg_publish.py` (the passing rule on a fake runner's rows, waivers on both checkers, a spec failing
   at one corner, the scratch project made of the tag's tree, the dependency versions the project locks installed with
   no fetch, also with a dependency's dependency the project declares directly, a package named `runs`, one check at a
-  time, Ctrl-C, the trust gate's refusal as a row's error and as one testbench's specs' error, the store and PDK paths
+  time, a link where the check writes refused with its target untouched, Ctrl-C, the trust gate's refusal as a row's error and as one testbench's specs' error, the store and PDK paths
   scrubbed, also from a cut message, a generated layout with a schematic checked as any cell, a spec naming a cell
   with a symbol or of another library, the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
-  waived rule passes with its job ids, a second check reuses them, `--timeout` leaves no tool running, an LVS
+  waived rule passes with its job ids, a second check reuses them, `--timeout` cancels a job and leaves no tool running when it returns, an LVS
   mismatch, an extra deck and a missing Magic are problems).
 
 - **The semver report** (store/semvercheck.py, store/celldiff.py, layouts/layoutpins.py; `semver.needed_part`,

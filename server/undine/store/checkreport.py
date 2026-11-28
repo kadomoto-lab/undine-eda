@@ -70,11 +70,13 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path
 
 from undine.store import cas, gitsrc
+from undine.store.pkgsource import PackageSourceError
 from undine.store import manifest as mf
 
 FORMAT = 1
@@ -96,6 +98,42 @@ def default_path(src, version=None) -> Path:
     manifest's): outside the package's directory, so writing it does not change the tree it describes."""
     m = src.manifest
     return src.prj.path / ".undine" / "check" / f"{m.name}-{version or m.version}" / FILE
+
+
+class CheckDirError(PackageSourceError):
+    """A directory pkg check writes in (.undine, .undine/check, <name>-<version>, work, runs) is a link or not a
+    directory: nothing was changed."""
+
+
+def real_dir(project_path: Path, *parts: str) -> Path:
+    """project_path/<parts...> once each of its directories from project_path on is a real directory inside the
+    project, or absent (then the rest is too). A clone can carry any as a symbolic link (git checks a link out as a
+    link): followed, pkg check would empty and fill, and write its report and lock in, the directory it points to.
+    Checked before anything there is made, listed, locked, removed or written (as deps._deps_root does .undine/deps).
+    Raises CheckDirError."""
+    project_path = Path(project_path)
+    p = project_path
+    for part in parts:
+        p = p / part
+        try:
+            st = p.lstat()
+        except FileNotFoundError:
+            break
+        if not stat.S_ISDIR(st.st_mode):
+            raise CheckDirError(f"{p.relative_to(project_path).as_posix()} is a link or not a directory: remove it "
+                                "(Undine makes it again) and run pkg check again; nothing was changed")
+        want = os.path.join(os.path.realpath(project_path), *p.relative_to(project_path).parts)
+        if os.path.realpath(p) != want:
+            raise CheckDirError(f"{p.relative_to(project_path).as_posix()} is not inside the project "
+                                f"({os.path.realpath(p)}): remove it and run pkg check again; nothing was changed")
+    return project_path.joinpath(*parts)
+
+
+def check_dir(src, version=None, *more: str) -> Path:
+    """default_path's directory (or a directory `more` below it), refused when it, or a directory on the way to it from
+    the project, is a link (real_dir)."""
+    rel = default_path(src, version).parent.relative_to(src.prj.path)
+    return real_dir(src.prj.path, *rel.parts, *more)
 
 
 # ------------------------------------------------------------------ the static checks

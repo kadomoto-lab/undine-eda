@@ -108,7 +108,7 @@ class Scratch:
 def check_dir_of(src) -> Path:
     """<project>/.undine/check/<name>-<version>/: the report's directory, the scratch project's root."""
     from undine.store import checkreport
-    return checkreport.default_path(src).parent
+    return checkreport.check_dir(src)                    # refused when it, or the way to it, is a link
 
 
 def jobs_dir_of(src) -> str:
@@ -124,7 +124,13 @@ def exclusive(check_dir: Path, label: str):
     import fcntl
     check_dir = Path(check_dir)
     check_dir.mkdir(parents=True, exist_ok=True)
-    f = open(check_dir / LOCKFILE, "a")
+    try:                                                 # a link there is not followed (ELOOP)
+        fd = os.open(check_dir / LOCKFILE, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+                     0o644)
+    except OSError as e:
+        raise PkgCheckBusy(f"{check_dir / LOCKFILE} cannot be opened ({e.strerror}): remove it if it is a link, and "
+                           "run pkg check again") from None
+    f = os.fdopen(fd, "a")
     try:
         try:
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -241,7 +247,14 @@ def scratch(src, tree, check_dir: Path, *, offline: bool, index_url: str | None 
     from undine.store import deps, gitsrc
     from undine.store import index as ix
     from undine.store.project import FORMAT, Project
+    from undine.store import checkreport
     m = src.manifest
+    try:                                                 # a link at work/ or runs/: refused before anything is listed
+        checkreport.check_dir(src, None, WORK, "runs")
+    except checkreport.CheckDirError as e:
+        raise ScratchError("runs", str(e)) from None
+    if Path(check_dir) != check_dir_of(src):
+        raise ScratchError("runs", f"{check_dir} is not the check directory of {m.name} {m.version}")
     work = Path(check_dir) / WORK
     work.mkdir(parents=True, exist_ok=True)
     for p in work.iterdir():
@@ -902,6 +915,19 @@ def run(src, tree, cells: dict, static_problems: list[dict], opts: Options) -> d
         _SUBS.reset(token)
 
 
+def _halted(jobs) -> None:
+    """Returns once every process a cancel is stopping (Jobs.halting: each in a thread of its own, SIGTERM, then
+    SIGKILL) is gone, so that no KLayout, Magic or ngspice of the run outlives pkg check's return; at most three
+    sim.STOP_GRACE_S (stop's own bound, twice, and a margin)."""
+    from undine.simulation import sim
+    end = time.monotonic() + 3 * sim.STOP_GRACE_S
+    while time.monotonic() < end:
+        with jobs.lock:
+            if not jobs.halting:
+                return
+        time.sleep(0.05)
+
+
 def _run(src, tree, cells: dict, static_problems: list[dict], opts: Options, t0: float) -> dict:
     m = src.manifest
     base = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)), "jobs_dir": jobs_dir_of(src),
@@ -947,6 +973,7 @@ def _run(src, tree, cells: dict, static_problems: list[dict], opts: Options, t0:
     finally:
         if r is not None:
             r.srv.jobs.shutdown(stop_jobs=True)
+            _halted(r.srv.jobs)
     state = "incomplete" if r.late else "done"
     return {**base, "state": state,
             **({"why": f"pkg check --timeout ({opts.timeout_s:g} s) was reached: "

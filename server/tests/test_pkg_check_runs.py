@@ -6,7 +6,6 @@ missing Magic are problems. Every repository is local; skipped without KLayout, 
 import argparse
 import json
 import sys
-import time
 from pathlib import Path
 
 import klayout.db as kdb
@@ -197,10 +196,10 @@ def test_a_clean_package_passes_with_its_jobs_and_a_waived_rule_and_a_second_che
     assert _cli(store, "check", str(d), "--fresh", "--timeout", "1") == 1
     cut = _report(prj)
     assert cut["runs"]["state"] == "incomplete" and any(p["check"] == "runs" for p in cut["problems"])
-    t0 = time.time()
-    while _tool_processes(runs) and time.time() - t0 < 30:
-        time.sleep(0.5)
-    assert not _tool_processes(runs)
+    assert not _tool_processes(runs)                 # at once: pkg check returns once the cancels have stopped them
+    cancelled = [p.parent.name for p in runs.glob("*/status.json")
+                 if json.loads(p.read_text()).get("state") == "cancelled"]
+    assert cancelled, [json.loads(p.read_text()).get("state") for p in runs.glob("*/status.json")]
 
 
 def test_an_lvs_mismatch_an_extra_deck_and_no_magic_are_problems(tmp_path, monkeypatch, capsys):

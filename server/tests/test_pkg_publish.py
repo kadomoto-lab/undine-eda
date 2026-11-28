@@ -795,6 +795,62 @@ def test_two_checks_of_one_package_at_once_the_second_is_refused(tmp_path, monke
     assert _cli(store, "check", str(d), "--offline") == 0
 
 
+def _victim(tmp_path: Path) -> Path:
+    v = tmp_path / "victim"
+    (v / "important").mkdir(parents=True)
+    (v / "important" / "f").write_text("keep")
+    (v / "runs.txt").write_text("keep")
+    return v
+
+
+def _untouched(v: Path) -> bool:
+    return sorted(p.relative_to(v).as_posix() for p in v.rglob("*")) == ["important", "important/f", "runs.txt"]
+
+
+def test_a_link_where_pkg_check_writes_is_refused_and_what_it_points_to_is_untouched(tmp_path, monkeypatch, capsys):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    commit = _release(prj, tag="v1.0.0")
+    monkeypatch.setattr(pkgcheck, "run", _runner(_clean))
+    v = _victim(tmp_path)
+    undine = prj.path / ".undine"
+    undine.mkdir(exist_ok=True)
+    # .undine/check, then the version's directory, a link: refused before the lock, the runs or the report
+    for link in (undine / "check", undine / "check" / "analog_ip-1.0.0"):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(v, target_is_directory=True)
+        for argv in (("--offline",), ("--offline", "--no-run")):
+            assert _cli(store, "check", str(d), *argv) == 1
+            out = capsys.readouterr().out
+            assert f"error: {link.relative_to(prj.path).as_posix()} is a link or not a directory" in out, out
+            assert "nothing was changed" in out and _untouched(v)
+        link.unlink()
+    # work/ a link: the scratch lists and removes nothing in it
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+    check = pkgcheck.check_dir_of(src)
+    check.mkdir(parents=True)
+    (check / "work").symlink_to(v, target_is_directory=True)
+    with pytest.raises(pkgcheck.ScratchError) as e:
+        pkgcheck.scratch(src, tree, check, offline=True)
+    assert e.value.check == "runs" and ".undine/check/analog_ip-1.0.0/work is a link" in str(e.value)
+    assert _untouched(v)
+    (check / "work").unlink()
+    (check / "work").mkdir()
+    (check / "work" / "runs").symlink_to(v, target_is_directory=True)
+    with pytest.raises(pkgcheck.ScratchError):
+        pkgcheck.scratch(src, tree, check, offline=True)
+    assert _untouched(v)
+    (check / "work" / "runs").unlink()
+    # the lock file a link: not followed
+    (check / pkgcheck.LOCKFILE).symlink_to(v / "lockfile")
+    assert _cli(store, "check", str(d), "--offline") == 1
+    assert "cannot be opened" in capsys.readouterr().out and _untouched(v)
+    (check / pkgcheck.LOCKFILE).unlink()
+    assert _cli(store, "check", str(d), "--offline") == 0 and _untouched(v)
+
+
 def test_the_scratch_project_is_the_tree_at_the_tag_not_the_working_copy(tmp_path):
     from undine.checks import pkgcheck
     store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "unit.sch": _sch(), "notes.txt": "n",

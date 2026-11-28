@@ -16,7 +16,6 @@ of this name from another repository is never fetched: the index's name rule dec
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -201,7 +200,7 @@ def _index(r, url: str, indexes: dict, unread: set, offline: bool):
     except ix.IndexReadError as e:
         r.warn("semver", f"{e}{fallback}")
         return None
-    local = not re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", url) or url.startswith("file:")
+    local = url.startswith(("/", "~", ".", "file:"))     # an scp-style git@host:path is remote
     if offline:
         if not i.fetched():
             r.warn("semver", f"the index {pub} has no local copy (--offline){fallback}")

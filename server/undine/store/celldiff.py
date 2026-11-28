@@ -20,8 +20,9 @@ Kinds (one row each) and their impact:
       / _layer                                 on other metals
     layout_pin_added                           a new pin label                                        addition
     layout_changed                             other layout edits (the hierarchy's content)          fix
-    schematic_changed, intent_changed,         the bytes differ                                       fix
-      netlist_changed
+    schematic_removed                          the .sch gone: a consumer can no longer netlist it    breaking
+    schematic_changed, intent_changed,         the bytes differ, the file added; an intent or netlist  fix
+      netlist_changed                            file gone (netlisting reads the .sch again)
     pdk_variant_removed (cell "")              a variant of [pdk] variants dropped                    breaking
 
 A cell renamed through [renames] is compared with its old self for every row below `renamed`. Internal cells get no
@@ -237,12 +238,18 @@ def _boxes(bs) -> str:
 
 
 def _text_views(cell: str, old: str, prev: Side, new: Side) -> list[Change]:
+    """The schematic, intent and netlist rows: a fix, but the schematic removed, which is breaking (the netlister
+    reads the cell's subcircuit from it, so a consumer placing the cell can no longer netlist or simulate it)."""
     out = []
     for view, suf, kind in _TEXT_VIEWS:
         a, b = prev.files.get(f"{old}{suf}"), new.files.get(f"{cell}{suf}")
         if (a or b) and (a or (None, None))[1] != (b or (None, None))[1]:
             what = "added" if a is None else "removed" if b is None else "changed"
-            out.append(Change(cell, kind, view, f"the {view} {what}", "fix"))
+            if view == "schematic" and what == "removed":
+                out.append(Change(cell, "schematic_removed", view, "the schematic removed: placing the cell no "
+                                  "longer netlists or simulates", "breaking"))
+            else:
+                out.append(Change(cell, kind, view, f"the {view} {what}", "fix"))
     return out
 
 

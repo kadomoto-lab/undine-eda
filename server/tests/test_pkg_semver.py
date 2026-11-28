@@ -108,6 +108,22 @@ def test_a_check_without_dependencies_fetches_no_remote_index(tmp_path, monkeypa
     assert [p["check"] for p in rep["problems"]] == ["runs"]
 
 
+def test_an_scp_style_index_with_no_copy_is_remote_and_not_fetched(tmp_path, monkeypatch):
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1")
+
+    def no_fetch(self):
+        raise AssertionError(f"fetched {self.url}")
+    monkeypatch.setattr(ix.Index, "update", no_fetch)
+    monkeypatch.setenv("GIT_SSH_COMMAND", "false")
+    assert _cli(store, "check", str(d), "--no-run", "--index", "git@example.invalid:acme/undine-index.git") == 1
+    rep = _report_of(prj, version="1.0.1")
+    assert rep["semver"]["previous"]["source"] == "tag" and rep["semver"]["passed"] is True
+    assert any(w["message"].startswith("the index git@example.invalid:acme/undine-index.git has no local copy here")
+               for w in rep["warnings"] if w["check"] == "semver")
+
+
 def _line(prj, version: str, commit: str, **more) -> dict:
     with cas.store_lock(shared=True):
         gitsrc.fetch(str(prj.path), None, commit, commit)
@@ -355,6 +371,18 @@ def test_an_exported_cell_removed_or_unexported_needs_a_major_version(tmp_path):
     _version(prj, d, "1.0.2", {"buf.sym": _sym(("a", 0, 0)), "buf.sch": _sch()}, exports=("inv",))
     sv = _check(store, prj, d, "1.0.2", "--previous", "1.0.0")["semver"]
     assert _kinds(sv) == [("buf", "unexported", "major")] and sv["passed"] is False
+
+
+def test_an_exported_cell_whose_schematic_is_removed_needs_a_major_version(tmp_path):
+    store, prj, d = _lib(tmp_path)
+    _version(prj, d, "1.0.0")
+    _version(prj, d, "1.0.1", gone=("inv.sch",))
+    sv = _check(store, prj, d, "1.0.1")["semver"]
+    assert [(c["kind"], c["view"], c["impact"], c["needs"]) for c in sv["changes"]] == [
+        ("schematic_removed", "schematic", "breaking", "major")]
+    assert sv["passed"] is False
+    _version(prj, d, "2.0.0", {"inv.sch": _sch()})                       # added back: a fix
+    assert _kinds(_check(store, prj, d, "2.0.0")["semver"]) == [("inv", "schematic_changed", "patch")]
 
 
 def test_a_pdk_variant_dropped_is_breaking(tmp_path):

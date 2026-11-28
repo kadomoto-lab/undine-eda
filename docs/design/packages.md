@@ -496,7 +496,8 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
 - **The previous version** is the index's newest lower version that is neither yanked nor a pre-release, its tree read
   from the store when every object is there, else from the publisher's repository when it has the commit (no
   network), else from the line's repository, and checked against the line's tree (another tree is a problem). The
-  copy of the index the dependencies' solve updated is reused; a local index is fetched, a remote one only when a copy
+  copy of the index the dependencies' solve updated is reused; a local index (a path or a `file:` URL) is fetched, a
+  remote one (an scp-style `git@host:path` too) only when a copy
   exists here (a package with no dependency reaches no index on the network; `pkg index update` fetches one). An index
   line of the name from another repository is never fetched (a warning: the index's name rule decides). When the index
   lists no lower version, or has no copy (`--offline`, a warning), the newest lower release tag (`v<version>` or
@@ -505,11 +506,12 @@ layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only 
 - **What is compared**, per cell exported by either version (`[renames]` of the versions after the previous up to this
   one pairing an old cell with its new name), each change with its impact: an exported cell removed or no longer
   exported, a symbol pin removed, renamed (another name at its place), moved or added, a symbol template parameter
-  removed, the symbol or the layout removed, the layout's outline (the prBoundary's bounding box, else the drawn
+  removed, the symbol, the schematic or the layout removed, the layout's outline (the prBoundary's bounding box, else the drawn
   shapes', texts left out), a layout pin removed, moved (its shapes) or on other metals, a PDK variant dropped:
   breaking; a cell renamed through `[renames]`, a new exported cell, a cell exported now, a new symbol, layout or layout
   pin: an addition; a pin's direction, other symbol or layout edits (the hierarchy's content, so an internal cell
-  redrawn shows on the exported cells placing it), the schematic, intent or netlist file: a fix.
+  redrawn shows on the exported cells placing it), the schematic, intent or netlist file changed or added, the intent
+  or netlist file removed (netlisting reads the schematic again): a fix.
 - **What a change needs** follows cargo's caret: breaking needs a major version from 1.0, a minor one for 0.y and a
   patch for 0.0.z; an addition a minor version from 1.0 and a patch before; a fix a patch. After a pre-release any
   higher version will do. A version raised less than the changes need is a problem naming the version to use
@@ -1581,7 +1583,7 @@ repository and index local, none touching GitHub):
   [--previous VERSION|none] [--previous-report FILE]`), see [Publishing](#publishing). Tests: `test_semver.py` (the
   caret rule, the bump), `test_manifest.py` (renames over a range) and `test_pkg_semver.py` (the previous version from
   the index, the tags, `--previous`; a tree that differs from its line; a check with no dependency fetching no remote
-  index; a removed symbol pin needs a major version, a minor one before 1.0; pins renamed, moved or added; a renamed
+  index, an scp-style one included; a removed symbol pin or schematic needs a major version, a minor one before 1.0; pins renamed, moved or added; a renamed
   cell reported as renamed; cells added, removed, unexported; spec results changed; and, with KLayout, a moved layout
   pin needs a major version, the outline, a new layout pin, an internal cell redrawn, and `layoutpins.cell_pins`
   naming the labels LVS takes).

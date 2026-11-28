@@ -221,7 +221,7 @@ def _index_license(e: dict) -> str | None:
 
 
 @contextlib.contextmanager
-def _tree_dir(prj, name: str, e: dict):
+def tree_dir(prj, name: str, e: dict):
     """A directory holding exactly the lock entry's files, to read (manifest, code listing): linked from the store's
     objects into a temporary directory, so the review describes the tree the operation locked whatever the working
     copy installs since; else the working copy's install when it is that tree; else None."""
@@ -255,6 +255,9 @@ def _tree_dir(prj, name: str, e: dict):
     yield deps.dep_dir(prj.path, name) if here else None
 
 
+_tree_dir = tree_dir
+
+
 def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, str] | None = None) -> list[str]:
     """deps._used_by, reading a library's layout only when a layout cell of the package changed (a schematic is read
     as text; a layout is the whole file). `renames`: the cells the update renamed (celldiff.effective)."""
@@ -278,10 +281,10 @@ def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, s
                 out.append(f"{lname}/{sch.stem} (schematic) places "
                            f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         if layouts:
+            from undine.layouts import refresh
             own = set(lib.layout_cells()[0])
-            for c in sorted(layouts & own):
-                out.append(f"{lname}/{c} (layout) is a copy of {name}/{c}: not updated, place it again to take the "
-                           "new version")
+            for c, there in refresh.copies_by_origin(prj.path / "history" / f"{lname}.jsonl", [name], layouts, own):
+                out.append(f"{lname}/{c} (layout) is a copy of {name}/{there}")   # the row's `refresh` says how it went
     return out
 
 

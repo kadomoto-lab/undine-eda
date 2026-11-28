@@ -2585,13 +2585,17 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         preview = "~" in project
         request = _dep_request(req.action, _dep_args(req), project.split("~")[1] if preview else None, not preview,
                                req.reason, req.title, req.rewrite_refs)
+        refreshed: dict = {}                     # the update's refresh of layout copies (top level of the answer)
 
         def run(real: str, cid: str):
             if req.action == "pdk":
                 r = changesets.pdk_set(real, cid, req.pdk, actor, req.reason)
                 return {"from": r["old"], "to": r["new"], "created": r["created"]}
-            return changesets.dep_op(real, cid, req.action, _dep_args(req), actor, req.reason,
-                                     local_roots=srv.dep_roots, hosts=srv.dep_hosts, allow=allow)["result"]
+            out = changesets.dep_op(real, cid, req.action, _dep_args(req), actor, req.reason,
+                                    local_roots=srv.dep_roots, hosts=srv.dep_hosts, allow=allow)
+            if out.get("refresh") is not None:
+                refreshed["refresh"] = out["refresh"]
+            return out["result"]
 
         def check(prj) -> None:
             """What the request alone shows wrong, refused before a changeset is opened: opening one may make the
@@ -2632,7 +2636,8 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                 check(srv.project(project))
                 if preview:
                     cid = project.split("~")[1]
-                    return {"changeset": cid, "status": "open", "result": run(real, cid)}
+                    result = run(real, cid)
+                    return {"changeset": cid, "status": "open", "result": result, **refreshed}
                 title = req.title or (f"Set the PDK to {req.pdk}" if req.action == "pdk" else
                                       f"{req.action.capitalize()} {req.name}")
                 meta = changesets.create(real, title, req.reason, actor)
@@ -2657,8 +2662,12 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                 err = _err(e)
                 err.extra = {**(getattr(err, "extra", None) or {}), "changeset": cid}
                 raise err
+            rf = refreshed.get("refresh") or {}
+            if not extra.get("kept_open") and (rf.get("failed") or rf.get("skipped") or rf.get("copies_more")
+                                               or any(c.get("do") == "kept" for c in rf.get("copies") or [])):
+                extra["kept_open"] = "layout_copies"     # copies left as they were: for the person to review
             if extra.get("kept_open"):
-                return {"changeset": cid, "status": "open", "result": result, **extra,
+                return {"changeset": cid, "status": "open", "result": result, **extra, **refreshed,
                         **{k: meta.get(k) for k in ("git_setup", "first_commit", "first_commit_note")}}
         try:
             applied = changesets.apply(real, cid, actor).get("applied") or {}
@@ -2666,7 +2675,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             err = _err(e)
             err.extra = {**(getattr(err, "extra", None) or {}), "changeset": cid}
             raise err
-        return {"changeset": cid, "status": "applied", "result": result, **extra,
+        return {"changeset": cid, "status": "applied", "result": result, **extra, **refreshed,
                 **{k: meta.get(k) for k in ("git_setup", "first_commit", "first_commit_note")},
                 **{k: applied[k] for k in ("deps", "deps_warning", "deps_dropped", "deps_pending")
                    if applied.get(k) is not None}}
@@ -2679,9 +2688,12 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         from the store. An update also returns `report` (its review's cell report: packages with their cells,
         renamed, used_by); when the project's schematics place cells it renamed, `rewrite_refs: true` rewrites them
         first (`rewritten`, `left`), else the changeset is not adopted: {status: "open", kept_open: "renamed_refs",
-        deps_renames} for the person to review it and rewrite them there. Returns {changeset, status: "applied",
+        deps_renames} for the person to review it and rewrite them there. An update refreshes the project's layout
+        copies of the old version in the changeset (Changesets._refresh_copies; `refresh` in the answer), so the
+        adopt merges those cells too; when it kept a copy (edited, held ...) or could not refresh one, the changeset
+        is not adopted: {status: "open", kept_open: "layout_copies", refresh}. Returns {changeset, status: "applied",
         result: what the direct route returns (/deps,
-        /deps/{name}/update, /deps/{name}/remove, /pdk), deps?: the install's rows, deps_warning?, deps_dropped?,
+        /deps/{name}/update, /deps/{name}/remove, /pdk), refresh?, deps?: the install's rows, deps_warning?, deps_dropped?,
         deps_pending? (another operation held the dependencies: `lib sync` installs them), git_setup, first_commit,
         first_commit_note (as the changeset's open answers them)}. What the request alone shows wrong (no git nor
         package, an unknown PDK, a name that is no dependency, a fetch from a remote no person confirmed: 409
@@ -3985,7 +3997,9 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
     def changeset_dep(project: str, cid: str, req: ChangesetDep, x_undine_actor: str = Header("user")):
         """A dependency operation in the changeset's working copy (Changesets.dep_op): `action` add (as POST /deps),
         update (as /deps/{name}/update) or remove, recorded in its project log; the changeset's baseline is refused
-        (403). Returns {changeset, op: {gseq, opid} (null: nothing changed), result: what the /deps route returns,
+        (403). Returns {changeset, op: {gseq, opid, end} (null: nothing changed; `end`, the operation's last gseq
+        with the refresh of layout copies after an update, is the point a restore goes back to), result: what the
+        /deps route returns, refresh? (an update: the layout copies refreshed and kept, Changesets._refresh_copies),
         status: the working copy's deps status}; refusals as the /deps routes' (409 resolution_refused, busy,
         needs_fetch with the plan whose request names this changeset ...)."""
         try:
@@ -4371,8 +4385,9 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             src = srv.db(project, req.lib) if req.lib != lib else db
             with db.recording("place_from", {"cell": cell, **req.model_dump(exclude={"reason"})}, x_undine_actor,
                               req.reason, srv.changeset_of(project)):
-                if src is not db:
-                    db.copy_cell_from(src.layout, req.cell, req.lib)
+                if src is not db:      # its origin with the version it is a copy of (an update refreshes it)
+                    db.copy_cell_from(src.layout, req.cell, req.lib,
+                                      origin=deps.copy_origin(srv.project(project), req.lib))
                 res = db.place(cell, req.cell, req.x, req.y, req.rot, req.mirror)
             return _json({"version": db.version, "dirty": db.dirty, "result": res, "undo": db.can_undo_redo()})
         except Exception as e:

@@ -246,9 +246,24 @@ all there is to show until it is fetched); on the other listings the waiting ope
 the list. **By file** shows `project.json` and `undine.lock` with the same entry-by-entry diff.
 The row is the review made right after the operation, from what it locked, and the evidence keeps it, so an adopted
 proposal's review still shows it after its working copy is gone. Package text (paths, cell names, code, licences) is shown as its authors wrote it, with control
-characters taken out and cut; to an agent reading the same review (`get_changeset`'s `dependencies`) it is data. Not
-built yet: an update does not refresh the layout copies of the package's cells that your layouts already hold; such a
-copy is listed among the cells that use it, and placing the cell again takes the new version.
+characters taken out and cut; to an agent reading the same review (`get_changeset`'s `dependencies`) it is data.
+
+**Updating refreshes layout copies.** Placing a package's cell in a layout copies its layout (and the cells under it)
+into your library; placing it again keeps that copy. So an update in a proposal also refreshes the copies of the old
+version: each copy whose content (with the cells under it) is still the old version's is replaced in the working copy
+by the new version's cell under the same name, its subcells with it (an unedited subcell copy in place, a cell of
+yours of the same name with other content kept, the new one brought in as `name$1`). A copy is not replaced, and is
+listed with why, when you edited it since (*edited*; *differs* for a copy made before Undine recorded the version it
+came from; *copied from ip@0.9.0* for one of another version), when an edited copy places it (*held*: replacing it
+would change the edited one), when the new version has no cell of that name (*removed*, or *renamed* with the new
+name to place), or when the store no longer has the old version's files to compare with. The row's **Layout copies
+of the old version** lists them, the kept ones first, and the refreshed ones with the cells above them: those cells'
+layout changed, so their DRC and LVS are required in the proposal and an earlier run is outdated. Copies nothing
+places any more are named (`delete_unused_cells` removes them). The refresh is part of the update's step: **Restore
+to here** before it takes both back; Undo does not take a refresh back on its own. A copied cell keeps its own meta
+information (a PCell variant's parameters), only its shapes and instances are refreshed. `lib update` and `pkg update`
+on the command line change the project directly and refresh nothing: their report names the copies (*not refreshed
+by this command*); update in a proposal, or with the browser's **Update**, to refresh them.
 
 An update's report lists, per package, each cell it renamed (by the package's `[renames]`; *no view changed* when
 only the name did), changed (the views that differ, a symbol's pins), added or removed, with the schematics that place
@@ -264,7 +279,10 @@ names the old cell, or a layout copy of it, is listed for you to fix.
 The library browser's **Add**, **Update** and **Remove**, and the PDK badge's move to another PDK, each make such an
 operation in a small proposal of their own (titled `Add analog_ip`, ...) and adopt it in one click, so a person's change
 takes the same path as an agent's. When the design refuses the adopt (a conflict), the proposal stays open: the
-browser says so and offers to review it.
+browser says so and offers to review it. An **Update** refreshes the project's layout copies (above), so its adopt
+merges those cells too: an edit of a copy in the project since (saved or not) is a conflict, and the proposal stays
+open. An update that keeps a copy as it was (edited, held ...) or cannot refresh one is not adopted either: the
+browser offers to review it, and the proposal lists the copies and why.
 
 `POST /api/p/<project>/changesets/<id>/deps` with `{"action": "add", "name": ..., "git": ...}` (or `update`, `remove`),
 `POST .../pdk` with `{"pdk": ...}`, and the browser's one-click `POST /api/p/<project>/deps/changeset`

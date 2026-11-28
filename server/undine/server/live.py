@@ -93,6 +93,18 @@ def operation(turn: str | None = None, opid: str | None = None):
         _op.reset(tok)
 
 
+@contextmanager
+def operation_or_current(turn: str | None = None):
+    """The operation the calls run in already (an agent's tool call, a fetch's replay), else a new one (operation);
+    yields the list of the `gseq`s its records got."""
+    cur = _op.get()
+    if cur is not None:
+        yield cur["committed"]
+        return
+    with operation(turn) as committed:
+        yield committed
+
+
 @dataclass
 class Lease:
     owner: str

@@ -5,7 +5,7 @@
 // fetch has its Fetch button here. Everything that came from a package is shown as text (the server took control
 // characters out and cut it): data written by others.
 import { AlertTriangle, Download, RefreshCw, ShieldCheck } from "lucide-react";
-import type { DepRenames, DepReviewCell, DepReviewCode, DepReviewPackage, DepReviewRow, DepSpecResult, PendingDep } from "../api";
+import type { DepRefresh, DepRenames, DepReviewCell, DepReviewCode, DepReviewPackage, DepReviewRow, DepSpecResult, PendingDep } from "../api";
 import { sizeText } from "../FetchConfirmDialog";
 import { t, useI18n } from "../i18n";
 import { DepDiffView } from "./gitViews";
@@ -121,6 +121,31 @@ export function DepRenamesView({ r, open, busy, onRewrite }: {
       {!!r.refs_more && <div className="small dim">{t("review:deps.more", { count: r.refs_more })}</div>}
       {r.unknown.map((u) => <div key={`${u.dep}/${u.from}`} className="small warn">{u.dep}/{u.from}.sym → {u.to}: {u.why}</div>)}
       {r.other.map((o, i) => <div key={`o${i}`} className="small dim">{o.lib}/{o.cell} ({o.where}): {o.text}</div>)}
+    </div>
+  );
+}
+
+/** An update's layout copies of the old version: those kept as they were first, with why (the person's to look at),
+ * then those refreshed, with the cells above them whose checks run again. */
+function LayoutCopies({ f }: { f: DepRefresh }) {
+  useI18n();
+  if (!f.copies.length && !f.failed.length && !f.skipped) return null;
+  return (
+    <div className="small" data-testid="dep-copies">
+      <div className="dim">{t("review:deps.copies")}</div>
+      {f.copies.map((c) => (
+        <div key={`${c.lib}/${c.cell}`} className={c.do === "kept" ? "warn" : undefined}>
+          <span className="mono">{c.lib}/{c.cell}</span>{" "}
+          {c.do === "kept" ? t("review:deps.copyKept") : t("review:deps.copyRefreshed", { to: c.to })}
+          {c.text && <div className="dim">{c.text}</div>}
+          {!!c.placed_by?.length && <div className="dim">{t("review:deps.copyPlacedBy", { cells: c.placed_by.join(", ") })}</div>}
+          {!!c.added?.length && <div className="dim">{t("review:deps.copyAdded", { cells: c.added.join(", ") })}</div>}
+        </div>
+      ))}
+      {!!f.copies_more && <div className="dim">{t("review:deps.more", { count: f.copies_more })}</div>}
+      {!!f.unused.length && <div className="dim">{t("review:deps.copiesUnused", { cells: f.unused.map((u) => `${u.lib}/${u.cell}`).join(", ") })}</div>}
+      {f.failed.map((x, i) => <div key={i} className="warn">{t("review:deps.copiesFailed", { text: `${x.lib ? `${x.lib}: ` : ""}${x.error}` })}</div>)}
+      {f.skipped && <div className="warn">{f.skipped}</div>}
     </div>
   );
 }
@@ -246,6 +271,7 @@ function DepRow({ r, pending, onFetch, busy, status }: {
           {!!r.used_by_more && <div className="dim">{t("review:deps.more", { count: r.used_by_more })}</div>}
         </div>
       )}
+      {r.refresh && <LayoutCopies f={r.refresh} />}
       {!!r.code?.length && <>
         <div className="small dim">{t("review:deps.code.title")}</div>
         {r.code.map((c) => <CodeList key={c.name} c={c} />)}

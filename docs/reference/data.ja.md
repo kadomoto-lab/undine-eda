@@ -364,6 +364,19 @@ Undo は `merge` の記録で止まります。[ライブ changeset](../design/l
 ["ip/comp.sym", "ip/comparator.sym"]}}]}`。changeset の中では、1 回の書き換えの記録は同じ `opid` を持ちます。コマンドラインからは
 `changeset` が null です。元に戻すは回路図 1 つ分の記録を戻します。
 
+ほかのライブラリからコピーしたレイアウトのセル(パッケージのセルを配置したとき)は、作ったセルごとの `{"k": "c", "do": "add",
+"cell", "src", "sha"}` の効果で、`src` はコピー元を示します: 依存関係なら `{"lib": "ip", "package": "ip@1.0.0", "tree":
+"sha256:...", "commit": "<40 桁の 16 進>"}`(ロックのエントリが固定するもの。エントリにあるものだけ。プロジェクトのライブラリは
+`{"lib": name}` だけ)、コピーが別の名前(`unit$1`)なら `"cell": "unit"` も付きます。changeset の中の依存関係の更新は古いバージョンの
+コピーを新しくします([changeset](../guide/changesets.ja.md#reviewing-a-dependency-change)を参照): 使う側のライブラリのログに、
+持ち込んだセルの記録 1 つと、置き換えたセルごとの記録 `{"op": "dep_update", "args": {"name", "dep", "from", "to", "refresh": true,
+"cell", "placed_by": [その上のセル], "src": 新しいコピー元}, "cell", "view": "layout", "effects": [図形とインスタンスを除き、新しい
+バージョンのものを入れる]}`、続けてレイアウトの `save` を、依存関係の記録と同じ操作(`opid`)で書きます。元に戻すはこの記録も、
+そのセルでそれより前のものも戻しません。結果はプロジェクトログのメモ `{"op": "dep_refresh", "args": {"name"}, "of": <更新の記録の
+gseq>, "refresh": {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, added?}], copies_more,
+unchanged, unused, failed, skipped?}, "effects": null}` で、復元、元に戻す、採用はこれを変更として読みません。閉じた changeset の
+証拠はそれをマニフェストの `refresh`(更新の gseq で引く)に残します。
+
 <a id="job-provenance"></a>
 ## ジョブの来歴
 

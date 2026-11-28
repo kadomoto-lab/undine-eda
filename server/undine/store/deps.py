@@ -2206,6 +2206,20 @@ def _renamed(old: Path, new: Path, name: str) -> dict[str, str]:
     return celldiff.effective(ren, cells(old), cells(new)) if ren else {}
 
 
+def copy_origin(prj, name: str) -> dict:
+    """The `src` a layout copy of library `name`'s cell records (LayoutDB.copy_cell_from's origin; layouts/refresh.py):
+    {"lib": name}, and for a dependency what its lock entry pins ("package": "<package>@<version>", "tree", "commit",
+    each when the entry has it), so an update knows the copy's version. A lock that cannot be read: {"lib": name}."""
+    from undine.layouts import refresh
+    from undine.store import resolve
+    try:
+        g = resolve.lock_graph(read_lock(prj.path) or {})
+    except Exception:
+        return {"lib": name}
+    id = g.direct.get(name) or next((i for i in g.entries if name in g.names_of(i)), None)
+    return {"lib": name, **(refresh.version_id(g.entries[id]) if id is not None else {})}
+
+
 def _used_by_all(prj, name: str, changes: dict, moved: list[dict], renames: dict[str, str] | None = None,
                  moved_renames: list[dict[str, str]] | None = None) -> list[str]:
     """_used_by for the dependency itself (`renames`: the cells its update renamed) and for every local name of each
@@ -3417,8 +3431,11 @@ def _diff_files(old: Path, new: Path) -> dict[str, list[str]]:
 
 def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, str] | None = None) -> list[str]:
     """Cells of the project's own libraries that use a changed cell: schematics placing its symbol, and layout cells
-    of the same name (copied into the library when placed, so they keep the old geometry until replaced). `renames`:
-    the cells the update renamed (celldiff.effective), named "comp (renamed comparator)"."""
+    of the same name (copied into the library when placed, so they keep the old geometry: an update in a changeset
+    refreshes them, Changesets._refresh_copies, this command does not). `renames`:
+    the cells the update renamed (celldiff.effective), named "comp (renamed comparator)". A layout copy is found by
+    the origin its library's log records (layouts/refresh.py, copies_by_origin: unit$1 copied from unit too)."""
+    from undine.layouts import refresh
     from undine.store import celldiff
     renames = renames or {}
     changed = {Path(f).stem: Path(f).suffix for f in changes["modified"] + changes["removed"]}
@@ -3434,6 +3451,8 @@ def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, s
                 out.append(f"{lname}/{sch.stem} (schematic) places "
                            f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         own = set(lib.layout_cells()[0]) if lib.path.is_dir() else set()
-        for c in sorted(c for c, ext in changed.items() if ext == ".oas" and c in own):
-            out.append(f"{lname}/{c} (layout) is a copy of {name}/{c}: not updated, place it again to take the new version")
+        layouts = {c for c, ext in changed.items() if ext == ".oas"}
+        for c, there in refresh.copies_by_origin(prj.path / "history" / f"{lname}.jsonl", [name], layouts, own):
+            out.append(f"{lname}/{c} (layout) is a copy of {name}/{there}: not refreshed by this command; update "
+                       f"{name} in a changeset (the browser's Update does) to refresh it")
     return out

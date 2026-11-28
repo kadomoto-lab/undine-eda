@@ -997,6 +997,23 @@ describe("the review of a dependency change", () => {
     expect(p.toast).toHaveBeenCalled();
   });
 
+  it("lists the layout copies an update kept first, with why, then those it refreshed", async () => {
+    const update: DepReviewRow = { ...added, gseq: 3, op: "dep_update", action: "update", refresh: {
+      copies: [{ lib: "l", cell: "amp", dep: "ip", from: "ip@1.0.0", to: "ip@1.1.0", do: "kept", why: "edited",
+        text: "l/amp was edited since it was copied from ip@1.0.0: not replaced" },
+      { lib: "l", cell: "comp", dep: "ip", from: "ip@1.0.0", to: "ip@1.1.0", do: "refreshed", placed_by: ["top"], added: ["unit$1"] }],
+      copies_more: 0, unchanged: 0, unused: [{ lib: "l", cell: "via" }], failed: [] } };
+    await open({ ...rec, deps: [update] });
+    const box = within(screen.getAllByTestId("dep-row")[0]).getByTestId("dep-copies");
+    expect(box.textContent).toContain(t("review:deps.copies"));
+    expect(box.textContent).toContain("l/amp was edited since it was copied from ip@1.0.0");
+    expect(box.textContent).toContain(t("review:deps.copyRefreshed", { to: "ip@1.1.0" }));
+    expect(box.textContent).toContain(t("review:deps.copyPlacedBy", { cells: "top" }));
+    expect(box.textContent).toContain(t("review:deps.copyAdded", { cells: "unit$1" }));
+    expect(box.textContent).toContain("l/via");
+    expect(box.textContent!.indexOf("l/amp")).toBeLessThan(box.textContent!.indexOf("l/comp"));
+  });
+
   it("gives an agent's operation waiting for a fetch its Fetch button in its row", async () => {
     const fetchRow = { url: "https://git.example.org/amp.git", rev: null, commit: "c".repeat(40), subdir: null, tree: null,
       size: 4096, license: "MIT", package: "amp", version: "1.0.0", host: "git.example.org", allowed: true };

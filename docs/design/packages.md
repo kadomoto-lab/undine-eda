@@ -572,8 +572,8 @@ else, the file written as Undine writes a schematic. Each schematic gets one `re
 (`args: {dep, renames, version}`), all one operation; Undo takes one schematic's rewrite back. Not rewritten: dependency
 libraries' schematics, embedded symbols, symbols, intents and layouts. A rename to a cell the package lacks is listed
 (`unknown`), and, beside a reference found, an intent naming the old cell or a layout copy of it (a layout cell of
-that name in a library placing it) is listed (`other`) for the person. Layout copies of
-a renamed cell are the refresh's (below), not built yet. "The results that become outdated" are the checks' freshness,
+that name in a library placing it) is listed (`other`) for the person. A layout copy of
+a renamed cell is the refresh's (below), which lists it (`renamed`) rather than renaming it. "The results that become outdated" are the checks' freshness,
 as for any change (phase 4 evidence).
 
 **Refreshing layout copies.** Placing a package cell copies its layout into the consumer, and placing or syncing it
@@ -584,6 +584,30 @@ has edited since (its content no longer equals the old version's cell) is not re
 The review shows each refresh as a layout diff; the DRC and LVS of the consumer cells that place it are outdated
 (their layout hash changed) and are re-run in the changeset. Without this, the schematic and the LVS reference would
 come from the new version while the layout kept the old geometry.
+
+*Implemented (phase 5; layouts/refresh.py, LayoutDB.refresh_copies, Changesets._refresh_copies, deps.copy_origin,
+the review's Layout copies list in web/src/panels/DepReview.tsx):* placing a dependency's cell (the place-from route,
+the agents' placement) records the copy's origin, `src: {"lib", "package"?, "tree"?, "commit"?}` from the lock entry
+(deps.copy_origin), on each cell it brings in, with `"cell"` the source's name when the copy has another (`unit$1` of
+`unit`). After a changeset's `dep_update` (the person's, an agent's, a fetch's replay) the refresh runs for each lock
+entry the update moved: the two versions' layout cells read from the store's trees (depreview.tree_dir), and in each
+of the working copy's own libraries the copies found by their origin (refresh.origins over the log's records in
+effect, the floor's too; a cell with no origin record named as an old cell counts, as a copy made before origins were
+recorded; one made empty, a PCell variant or a standard cell never does). The match is by content with the cells under
+it (`tree_content`), not the recorded flat `sha` (which names children by their consumer names, so a subcell copied as
+`via$1` or edited inside would be missed): a copy equal to the new version's cell is unchanged, one equal to the old
+version's is replaced, any other is kept, `edited` when its origin is the old version, `other_version` when another,
+`differs` when none is recorded. Each copied cell is refreshed in place, children first, so an unedited subcell copy
+keeps its name (and a `$n` copy whose origin names the source cell is refreshed too, never orphaned); `name$1` is made
+only for a subcell whose consumer cell of that name is not refreshed. An unedited copy that a kept copy places is
+`held` (replacing it would change the kept one). A cell the new version lacks is kept, `renamed` (with the name to
+place) when `[renames]` says so, else `removed`; without the old tree in the store every copy is `no_old_tree`. The
+replacement is import_cells' (each old shape and instance out, the new ones in), recorded as `op: dep_update` layout
+records in the update's operation, `args.refresh` with `placed_by`, the cells above it, which `_changed_cells` counts
+as changed layouts, so their DRC and LVS slots are required, and `src`, the new origin, which the next update reads.
+The note `dep_refresh` in the project log keeps the outcome for the review row's `refresh` (the evidence's manifest
+copies it, `refresh`). A copy keeps its own meta information: effects have no meta kind, so a restore could not take
+a change of it back.
 
 ## PCell variants and PDK versions
 
@@ -690,7 +714,8 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   operations back newest first (project.json key by key, undine.lock as it was), records that as one `restore` record
   of the project log and installs from the store (an offline sync of the working copy); while an operation of the
   changeset still fetches, a restore is Busy rather than waiting (the operation waits for the changesets' lock that
-  the restore holds). `dep_update`'s refresh of layout copies is not built yet.
+  the restore holds). `dep_update` refreshes layout copies in the same operation (*Implemented (phase 5)* in
+  [Cells across versions](#cells-across-versions)).
 - The review shows the lock diff, the update report above, licences, the download size, and the package's code blocks
   and RTL files (see [Security](#security)).
   *Implemented (phase 4, store/depreview.py; Changesets.get's `deps`; the review's Dependencies section,
@@ -755,7 +780,7 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   (`dependencies`: counts with what it leaves out, the first refused findings, a trust note in words) with the DATA
   rule. The Files tab's `other` entries for `project.json` and `undine.lock` carry `deps`, their `depmerge.diff`
   (history.diff, so History's diff of a commit has it too). Not built: outdated results (the checks' freshness says
-  those), and `dep_update`'s refresh of layout copies (the phase 5 row). *Phase 5:* the update report's cells, renames
+  those). *Phase 5:* `dep_update`'s refresh of layout copies (the row's `refresh`), the update report's cells, renames
   and spec results, and `deps_renames` in the changeset's GET, are in [Cells across versions](#cells-across-versions).
 - **Adopting** merges `project.json` (`libraries`, `indexes`, `pdk`) and `undine.lock` entry by entry, then resolves
   again; when the merged requirements do not resolve, or the merged lock does not satisfy them, the adopt is refused
@@ -1539,8 +1564,7 @@ the jobs' trust rule, a PDK model include not refused), and the web tests `Chang
 `gitItems.test.ts`.
 
 Phase 4 is done. `dep_update`'s refresh of layout copies, in [Cells across versions](#cells-across-versions),
-is the phase 5 row's ("refreshed layout copies"): an update still leaves a copied cell's old geometry, which the review
-lists among the cells that use it.
+is the phase 5 row's ("refreshed layout copies"), built in phase 5.
 
 ### Phase 5 status
 
@@ -1614,11 +1638,21 @@ repository and index local, none touching GitHub):
   the one-click update kept open or rewritten, rewritten when it moved a package it brought too, kept open when its
   review failed, a review made again once its report is stored and showing that report's spec results), the agent's in
   `test_pkg_agents.py` and the web's in `ChangesPanel.test.tsx`.
+- **Refreshed layout copies in `dep_update`** (layouts/refresh.py, `LayoutDB.refresh_copies`, `Changesets._refresh_copies`,
+  `deps.copy_origin`, the review row's `refresh` and Layout copies list, the one-click update's `kept_open:
+  "layout_copies"`, the agent's `layout_copies`). See [Cells across versions](#cells-across-versions). The required tests
+  are `test_pkg_refresh.py::test_update_refreshes_the_copy_and_outdates_lvs` and
+  `::test_edited_copy_is_listed_not_replaced`; more there (the origin recorded at placement, two updates following
+  the origin and refreshing a `$1` copy in place, copies from before origins, a cell of its own, restore, no undo of a
+  refresh, a refresh after a restore in the gap changing nothing, removed, renamed and unused copies, the old tree
+  missing, a failed library listed with the update standing, the command line's update refreshing nothing, an agent's
+  update, the one-click update adopted, kept open, and refused on a project edit of the copy, the plan's rules) and
+  in `ChangesPanel.test.tsx`.
 
 Still to build in phase 5: running the symbol and netlist checks, DRC with waivers and LVS in `pkg check` (KLayout,
 with a server that owns no job root), spec results and the semver report, `pkg publish` and `pkg yank`, the index CI
-(`pkg index check` and its workflow file), and refreshed layout copies in `dep_update` (after phase 4). The refresh
-also has to rename a layout copy of a renamed cell; until it does, the rewrite lists such a copy (`other`).
+(`pkg index check` and its workflow file). A layout copy of a renamed cell is not renamed: the refresh keeps it
+(`renamed`, naming the cell to place) and the rewrite lists it (`other`).
 
 Differences from the text above, and additions:
 
@@ -1643,6 +1677,22 @@ Differences from the text above, and additions:
   name the lock places, a package another one brought in (no project.json entry) too.
 - A cell row's `placed_by` and the review's `used_by` are those at the review's time, like every kept review. The live
   references are `deps_renames`, read at each GET when an operation renamed cells.
+- The refresh of layout copies runs after the update's record, not with it: `_DepGuard` lets its locks go before
+  KLayout reads any layout. It then holds the changesets' lock (as a restore does, so a restore, an adopt or a discard
+  waits) and checks again that the changeset is open and the update still the last dependency record in effect with
+  the working copy's lock as it left it; else it changes nothing (`skipped`). The update and the refresh are one
+  operation (`live.operation_or_current`): the operation's `op.end` is a checkpoint, the record's `op.gseq` alone is
+  not (`replaced_by` and the review files stay keyed by the record's gseq, the `dep_refresh` note by it too). A failed
+  refresh never fails the update: each library is listed in `failed`.
+- A refresh record is no undo step: Undo stops at it in that cell (the lock moved with it, and the review's list
+  would no longer be true); a restore takes it back with the update.
+- The browser's one-click Update adopts at once, so it keeps the changeset open (`kept_open: "layout_copies"`) when
+  a copy was kept, a library failed or the refresh was skipped. Its adopt now merges layout cells too: an edit of a
+  copy in the project since the changeset opened is a merge conflict (409, the changeset kept open).
+- Only `dep_update` refreshes (a fetch's replay of an agent's update too), not `dep_add`, `dep_remove` or `pdk_set`.
+  `lib update` and `pkg update` change the project directly and refresh nothing; `used_by` finds copies by their
+  origin (refresh.copies_by_origin: a `$1` copy too) and says *not refreshed by this command*.
+- A refreshed copy's own meta information (a PCell variant's parameters) is not refreshed.
 - Each schematic's rewrite is its own record, so Undo takes one file back. A symbol group (one Undo for all) needs a
   symbol as its source, and a rewrite has none.
 - The CLI writes the project's schematics and logs itself (`renamerefs.apply_direct`, the editors and logs held as a

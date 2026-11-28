@@ -3097,7 +3097,8 @@ def _bring_child(c: ToolCtx, db, lib: str, child: str, child_lib: str | None) ->
         if std:
             db.add_stdcell(child)
             return {"from": where}
-        renamed = db.copy_cell_from(src, child, child_lib)
+        renamed = db.copy_cell_from(src, child, child_lib,
+                                    origin=deps.copy_origin(c.srv.project(c.work), child_lib))
         return {"from": where, **({"renamed": renamed} if renamed else {})}
     if have is not None:
         return {"from": lib}
@@ -4250,6 +4251,13 @@ def _dep_review_public(r: dict) -> dict:
         out["used_by"] = r["used_by"][:DEP_ROWS]
         if (more := len(r["used_by"]) - DEP_ROWS + (r.get("used_by_more") or 0)) > 0:
             out["used_by_more"] = more
+    if (rf := r.get("refresh")):                # the layout copies of the old version, kept ones first
+        out["layout_copies"] = [{k: x[k] for k in ("lib", "cell", "do", "why", "text") if x.get(k) is not None}
+                                for x in (rf.get("copies") or [])[:DEP_ROWS]]
+        if (more := len(rf.get("copies") or []) - DEP_ROWS + (rf.get("copies_more") or 0)) > 0:
+            out["layout_copies_more"] = more
+        if rf.get("failed"):
+            out["layout_copies_failed"] = rf["failed"][:DEP_ROWS]
     if r.get("code"):
         out["code"] = [{**{k: c[k] for k in ("name", "key", "trust", "blocks_total", "blocks_refused", "rtl_total",
                                              "rtl_refused", "error") if c.get(k) is not None},
@@ -4346,6 +4354,15 @@ def propose_dependency(c: ToolCtx, a: dict):
     renamed = _renamed_refs(c) if action == "update" else []
     hint = ({"renamed_refs": len(renamed), "next": "your schematics place cells this update renamed: "
              "rewrite_renamed_references(reason=...) rewrites them"} if renamed else {})
+    rf = out.get("refresh")
+    if rf:                                   # the layout copies of the old version: refreshed, or kept and why
+        kept = [x for x in rf.get("copies") or [] if x.get("do") == "kept"]
+        hint["layout_copies"] = {
+            "refreshed": sum(1 for x in rf.get("copies") or [] if x.get("do") == "refreshed"),
+            "kept": [{k: x.get(k) for k in ("lib", "cell", "why")} for x in kept[:5]],
+            "kept_count": len(kept) + (rf.get("copies_more") or 0), "failed": len(rf.get("failed") or []),
+            "note": "the layout copies of the old version this update refreshed in your working copy (run_checks on "
+                    "the cells placing them), and those it kept as they were (get_changeset lists each with why)"}
     return {"state": "installed", "name": args["name"], **replaced, **hint,
             "result": {k: res.get(k) for k in ("package", "version", "commit", "cells", "public_cells",
                                                "internal_cells", "changed", "used_by", "removed_packages", "kept")

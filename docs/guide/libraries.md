@@ -43,7 +43,10 @@ directly.
   `[renames]`), changed (which views; a symbol's pins added, removed or moved), added or removed, with the cells of
   the project that place it. Simulation and LVS results of those cells become
   [outdated](verification.md#outdated-results), since their netlists change. Layout cells are copied into the
-  project's library when placed, so they keep the old geometry until placed again; the report names them. When the
+  project's library when placed (placing again keeps the copy). The browser's **Update**, and an update in a
+  proposal, refreshes the copies you did not edit to the new version and lists those it kept
+  ([Changesets](changesets.md#reviewing-a-dependency-change)); `lib update` and `pkg update` on the command line
+  refresh nothing, and their report names the copies (*not refreshed by this command*). When the
   update renames a cell your schematics place, tick **Rewrite references to renamed cells** in the Update dialog: the
   instances then take the new symbol before the change is adopted. Left unticked, the change stays open as a proposal,
   and its review's **Rewrite references** does it ([Changesets](changesets.md)).
@@ -399,7 +402,8 @@ cell and both sides: `comparator: analog_ip 1.2.0 and sar_common 1.3.1`.
   dependency's cell, and netlisting a testbench that places both is refused, naming both
   ([troubleshooting](../troubleshooting.md#two-cells-named-inv-are-netlisted-ainv-and-binv-and-they-differ)).
 - Only **logic cells** count for the project: a cell with a `.sch`, `.sym`, `.sv` or `.v`. A layout copy of a
-  placed cell (an `.oas` alone, which placing a package's cell makes in your library) is not a clash.
+  placed cell (an `.oas` alone, which placing a package's cell makes in your library) is not a clash; an update in a
+  proposal refreshes it ([Changesets](changesets.md#reviewing-a-dependency-change)).
 - A package's own layout-only cells (copies of cells it places, subcells) clash only with a logic cell of a package
   it does not depend on.
 - One package under two local names is one package, not a clash.

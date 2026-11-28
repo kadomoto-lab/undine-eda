@@ -434,6 +434,10 @@ class OpLog:
                     continue  # a torn last line must not make the history unreadable
         return out
 
+    def history(self) -> list[dict]:
+        """Every record, the floor's too: who brought a layout cell in, whenever (layouts/refresh.py, origins)."""
+        return self._read_all()
+
     def own(self) -> list[dict]:
         """The records after the floor (all of them but in a changeset's working copy)."""
         recs = self._read_all()
@@ -492,6 +496,12 @@ class OpLog:
                 done, redo = [], []
                 continue
             if (cell is not None and r.get("cell") != cell) or r.get("view") != view:
+                continue
+            if r["op"] == "dep_update" and (r.get("args") or {}).get("refresh"):
+                # a dependency update's refresh of a layout copy (LayoutDB.refresh_copies): no undo takes it, nor
+                # what came before it in that cell, back on its own (the lock moved with it); a restore does
+                done = [d for d in done if d.get("cell") != r.get("cell")]
+                redo = [d for d in redo if d.get("cell") != r.get("cell")]
                 continue
             if r["op"] == "undo":
                 x = next((d for d in done if d["seq"] == r["of"]), None)

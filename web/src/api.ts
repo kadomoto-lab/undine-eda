@@ -135,7 +135,9 @@ export interface DepChangeset<T> {
   // an update: its review's cell report; with references to cells it renamed, those rewritten (rewrite_refs) or the
   // changeset kept open for review ("open", kept_open "renamed_refs")
   report?: { packages: DepReviewPackage[]; used_by: string[] } | null;
-  kept_open?: "renamed_refs"; deps_renames?: DepRenames;
+  // an update refreshes the project's layout copies of the old version; one it kept (edited, held ...) or could not
+  // refresh keeps the changeset open for review ("open", kept_open "layout_copies")
+  kept_open?: "renamed_refs" | "layout_copies"; deps_renames?: DepRenames; refresh?: DepRefresh;
   rewritten?: RewriteRefsResult["rewritten"]; left?: RewriteRefsResult["left"];
 }
 /** A dependency operation in a changeset's working copy (POST /changesets/{id}/deps). */
@@ -647,6 +649,17 @@ export interface DepReviewCode {
   blocks?: DepCodeBlock[]; blocks_total?: number; blocks_refused?: number;
   rtl?: DepRtlFile[]; rtl_total?: number; rtl_refused?: number;
 }
+/** What an update did with the layout copies of the old version (Changesets._refresh_copies): refreshed (replaced by
+ * the new version's cell) or kept as they were, with why and a text; package text in it is data from others. */
+export interface DepRefreshCopy {
+  lib: string; cell: string; dep: string; from: string; to: string; do: "refreshed" | "kept";
+  why?: "edited" | "differs" | "other_version" | "removed" | "renamed" | "held" | "no_old_tree"; text?: string;
+  placed_by?: string[]; placed_by_more?: number; added?: string[];
+}
+export interface DepRefresh {
+  copies: DepRefreshCopy[]; copies_more: number; unchanged: number; unused: { lib: string; cell: string }[];
+  failed: { lib?: string; dep?: string; error: string }[]; skipped?: string;
+}
 /** One dependency operation of a changeset as a person reviews it (store/depreview.py rows). Package text in it is
  * data from others (control characters taken out, cut). `checked` false: unchecked (no run of the changeset read the
  * package); null: nothing to check (a removal, a PDK change). */
@@ -657,6 +670,7 @@ export interface DepReviewRow {
   op_id?: string; fetched_by?: string; pdk?: [string | null, string | null];
   project: DepFileDiff; lock: DepFileDiff;
   packages: DepReviewPackage[]; packages_more?: number; used_by: string[]; used_by_more?: number;
+  refresh?: DepRefresh;             // an update: the layout copies of the old version it refreshed or kept
   license: string | null; size: number | null; size_from: "index" | "files" | null;
   size_total?: number | null;       // every package's (or fetch's) size added up; null: one is not known
   code: DepReviewCode[] | null; code_more?: number; trusted: boolean; trust_drop: string[];

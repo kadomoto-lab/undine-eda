@@ -1669,7 +1669,7 @@ repository and index local, none touching GitHub):
   --all) [--url URL] [--json] [--summary FILE]` and `pkg index workflow [--undine-ref REF]`; `checkreport.pdk_env`).
   It reads a checkout of the index from git's objects only (never the working tree), HEAD's `config.json` format 1.
   `--base REV` takes what HEAD changes since its merge base with REV (all zeros, GitHub's `before` of a first push:
-  every file new), `--all` every line. A pull request may change package files only: `config.json`, anything under
+  every file new, but `config.json` and `.github/` taken as there before), `--all` every line. A pull request may change package files only: `config.json`, anything under
   `.github/`, a `.jsonl` file that is not at `rel_path` of its name (or whose name is none), a deleted package file, a
   symbolic link, submodule or executable, a removed version are problems; another path a warning naming it. In a
   package file every line of the base stays byte for byte, except a version's `yanked` value as `yank_rewrite` writes
@@ -1692,7 +1692,11 @@ repository and index local, none touching GitHub):
   `/undine-index-check/pdk/<variant>` with the profile's variables) listed in the report, compared by (file, cell,
   where, kind, line, path) and RTL path as multisets (a path the report scrubbed matches as a warning; another
   `refused` judgement a warning), the refused ones warnings (the first 20, then a count). Whatever cannot be read is a
-  problem of that line, so the run always gives a result. `--all` turns a yanked line's problems into warnings.
+  problem of that line (a JSON line or report nested too deeply for `json.loads` too), so the run always gives a
+  result. The index URL (`--url`, else `origin`) and each dependency's index compare as git URLs (no trailing `/` or
+  `.git`, the host in lower case), and a spelling of the default index's is taken as `DEFAULT_URL`, so a clone of it
+  without `.git` checks its lines as `pkg pack` wrote them. A base file with no final newline may be yanked as
+  `yank_rewrite` keeps it (no newline added). `--all` turns a yanked line's problems into warnings.
   Output: text lines that each start with a word or mark of the check's own (GitHub runs a log line starting with
   `::` as a command), JSON format 1 ([data](../reference/data.md#index-check-result)), and a Markdown summary whose
   package texts are inline code spans (`checkreport._code`), at most 200 rows and 900 000 characters. Exit code 0

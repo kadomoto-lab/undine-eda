@@ -162,7 +162,7 @@ def add_parser(sub) -> None:
     ic.add_argument("dir", nargs="?", default=".", help="the top of the index checkout (default: .)")
     g = ic.add_mutually_exclusive_group()
     g.add_argument("--base", metavar="REV", help="the branch or commit the pull request goes into: check what HEAD "
-                   "adds or changes since their merge base (all zeros: every file is new)")
+                   "adds or changes since their merge base (all zeros: every package file is new)")
     g.add_argument("--all", dest="every", action="store_true", help="check every line of every package file at HEAD "
                    "(a yanked version's problems are warnings)")
     ic.add_argument("--url", help="the index's public git URL (default: the checkout's remote origin): a dependency "

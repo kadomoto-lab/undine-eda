@@ -1575,7 +1575,7 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   --all) [--url URL] [--json] [--summary FILE]` と `pkg index workflow [--undine-ref REF]`。`checkreport.pdk_env`)。
   index のチェックアウトを git のオブジェクトからだけ読み(作業ツリーは読まない)、HEAD の `config.json` が format 1 で
   あること。`--base REV` は HEAD が REV とのマージベースから変えたもの(すべて 0、つまり GitHub の最初の push の `before` なら
-  すべてのファイルを新しいものとする)、`--all` はすべての行。PR が変えてよいのはパッケージのファイルだけです。
+  すべてのファイルを新しいものとする。ただし `config.json` と `.github/` は前からあるものとする)、`--all` はすべての行。PR が変えてよいのはパッケージのファイルだけです。
   `config.json`、`.github/` の下のもの、名前の `rel_path` にない(または名前でない)`.jsonl` ファイル、消したパッケージの
   ファイル、シンボリックリンク、サブモジュール、実行可能ファイル、消したバージョンは問題で、ほかのパスはそれを示す警告です。
   パッケージのファイルでは、ベースの各行がバイトのまま残ること。例外はバージョンの `yanked` の値で、`yank_rewrite` の書く
@@ -1595,7 +1595,11 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   HEAD の行から解決できる(別の index のものは警告。その依存の別の index への依存は解決に入れない)。木のコードブロックと
   RTL ファイル(`/undine-index-check/pdk/<variant>` とプロファイルの変数での `trust.listing`)が報告に載っている。(file、cell、
   where、kind、line、path)と RTL のパスの多重集合で比べ(報告が消したパスで一致するものは警告、`refused` の判断の違いも
-  警告)、拒否されるものは警告(最初の 20 と、残りの数)。読めないものはその行の問題なので、実行はいつも結果を返します。
+  警告)、拒否されるものは警告(最初の 20 と、残りの数)。読めないものはその行の問題なので(`json.loads` には深すぎる入れ子の JSON の行や報告も)、実行はいつも結果を返します。
+  index の URL(`--url`、なければ `origin`)と各依存の index は git の URL として比べ(末尾の `/` と `.git` を除き、ホストは
+  小文字)、既定の index の URL の別の書き方は `DEFAULT_URL` とみなすので、`.git` のないそのクローンでも `pkg pack` の書いた
+  とおりに行を確かめます。最後に改行のないベースのファイルも、`yank_rewrite` がそのまま残すとおりに yank できます(改行を
+  足さない)。
   `--all` では yank した行の問題を警告にします。出力: どの行も確認自身の語か印で始まるテキスト(GitHub は `::` で始まる
   ログの行をコマンドとして実行する)、JSON の format 1([データ](../reference/data.ja.md#index-check-result))、パッケージの
   文字をインラインのコードにした(`checkreport._code`)200 行と 900 000 文字までの Markdown の要約。終了コードは通れば 0、

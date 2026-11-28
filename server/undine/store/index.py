@@ -282,6 +282,8 @@ def parse_line(text: str, where: str, index: str = "") -> Line:
         d = json.loads(text)
     except json.JSONDecodeError as e:
         raise IndexReadError(f"{where}: not JSON: {e.msg}") from None
+    except RecursionError:
+        raise IndexReadError(f"{where}: not JSON: nested too deeply") from None
     if not isinstance(d, dict):
         raise IndexReadError(f"{where}: not a JSON object")
     unknown = sorted(set(d) - _LINE_KEYS)

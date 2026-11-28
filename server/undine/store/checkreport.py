@@ -676,6 +676,8 @@ def verify(data: bytes, line, sha256: str | None) -> list[str]:
         rep = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as e:
         return out + [f"the report is not JSON ({e})"]
+    except RecursionError:
+        return out + ["the report is not JSON (nested too deeply)"]
     if not isinstance(rep, dict):
         return out + ["the report is not a JSON object"]
     if rep.get("kind") != KIND:

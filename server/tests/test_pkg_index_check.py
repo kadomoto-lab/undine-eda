@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -189,6 +190,84 @@ def test_index_check_refuses_a_report_whose_sha256_commit_or_tree_differs_from_t
     g.propose({REL: _text(_canonical(line, check=None))})
     code, got = g.check()
     assert "no check: a line links its publisher's check report (`pkg publish` writes it)" in _messages(got)
+    g.propose({REL: _text(g.serve(line, {**rep, "package": {**rep["package"], "subdir": "other"}}))})
+    code, got = g.check()
+    assert code == 1 and _messages(got, "report") == [
+        f"the report is for subdir 'other', the line names {line.subdir!r}"]
+    g.propose({REL: _text(g.serve(line, {**rep, "package": {**rep["package"], "tag": "v9.9.9"}}))})
+    code, got = g.check()
+    assert code == 1 and _messages(got, "tag") == ["the report's tag 'v9.9.9' is neither v1.0.0 nor analog_ip-v1.0.0"]
+    untagged = {k: v for k, v in rep["package"].items() if k != "tag"}
+    g.propose({REL: _text(g.serve(line, {**rep, "package": untagged}))})
+    code, got = g.check()
+    assert code == 1 and _messages(got, "tag") == ["the report names no tag"]
+
+
+def test_the_report_names_the_lines_repository(tmp_path, monkeypatch, capsys):
+    from undine.store import gitsrc
+    g = Ix(tmp_path, monkeypatch, capsys)
+    line, data = g.release()
+    rep = json.loads(data)
+    git = "https://example.org/acme/analog_ip.git"                  # in a local index: https is fine, not fetched
+    monkeypatch.setattr(pkgsource, "served", lambda url, tag: line.commit)
+    monkeypatch.setattr(pkgsource, "tree", lambda *a, **k: (_ for _ in ()).throw(gitsrc.GitSourceError("stub")))
+    g.propose({REL: _text(_canonical(line, git=git))})
+    code, got = g.check()
+    assert code == 1 and _messages(got, "report") == [
+        f"the report is for repository {rep['package']['repository']!r}, the line names {git!r}"]
+    ok = g.serve(_canonical(line, git=git), {**rep, "package": {**rep["package"], "repository": git}})
+    g.propose({REL: _text(ok)})
+    code, got = g.check()
+    assert _messages(got, "report") == [] and _messages(got, "tree") == [f"cannot read {git} @ {line.commit[:12]}: stub"]
+
+
+def test_summary_is_appended_and_python_m_undine_runs_the_check(tmp_path, monkeypatch, capsys):
+    g = Ix(tmp_path, monkeypatch, capsys)
+    line, _ = g.release()
+    g.propose({REL: _text(line)})
+    md = tmp_path / "s.md"
+    for _ in range(2):
+        assert _cli(g.store, "index", "check", str(g.index), "--base", g.base, "--url", g.url, "--summary",
+                    str(md)) == 0
+    capsys.readouterr()
+    text = md.read_text()
+    assert text.count("## Undine index check") == 2 and text.count("**Passes.**") == 2
+    assert text.count("| `analog_ip` | `1.0.0` | added | matches | passes | 0 | passed |") == 2
+    g.propose({REL: _text(_canonical(line, size=line.size + 1))})
+    assert _cli(g.store, "index", "check", str(g.index), "--base", g.base, "--url", g.url, "--summary",
+                str(md)) == 1
+    capsys.readouterr()
+    assert "**1 problem(s): the index CI does not pass.**" in md.read_text()
+    fresh = World(tmp_path, "fresh")                       # config.json alone: no PDK, no project store needed
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    out = subprocess.run([sys.executable, "-m", "undine", "pkg", "index", "check", ".", "--all", "--url",
+                          "https://example.org/acme/undine-index.git", "--json"], cwd=fresh.index, env=env,
+                         capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert (got["passed"], got["index"]["mode"], got["lines"]) == (True, "all", [])
+    out = subprocess.run([sys.executable, "-m", "undine", "pkg", "index", "check", ".", "--base", "nope"],
+                         cwd=fresh.index, env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 1 and "--base nope is not a commit here" in out.stdout + out.stderr
+
+
+def test_a_deeply_nested_line_or_report_is_that_lines_problem(tmp_path, monkeypatch, capsys):
+    g = Ix(tmp_path, monkeypatch, capsys)
+    line, _ = g.release()
+    md = tmp_path / "s.md"
+    deep = b"[" * 30000 + b"]" * 30000                   # under MAX_LINE: json.loads recurses past its limit
+    g.propose({REL: _text(line) + deep + b"\n"})
+    code, got = g.check("--base", g.base, "--summary", str(md))
+    assert code == 1 and _messages(got, "lines") == [f"{REL}:2: not JSON: nested too deeply"]
+    assert "**1 problem(s): the index CI does not pass.**" in md.read_text()
+    url = "https://example.org/r/deep.json"
+    g.served[url] = deep
+    g.propose({REL: _text(_canonical(line, check={"url": url, "sha256": _sha(deep)}))})
+    code, got = g.check()
+    assert code == 1 and _messages(got, "report") == ["the report is not JSON (nested too deeply)"]
+    g.land({REL: deep + b"\n"})                    # merged by hand: --all still gives every result
+    code, got = g.check("--all")
+    assert code == 1 and _messages(got, "lines") == [f"{REL}:1: not JSON: nested too deeply"]
 
 
 def test_index_check_refuses_a_line_whose_tree_size_or_tag_is_not_the_commits(tmp_path, monkeypatch, capsys):
@@ -274,6 +353,16 @@ def test_a_yank_pr_may_change_only_the_yanked_value_of_an_existing_line(tmp_path
             f"{REL}:3: a CR")
     refused(base + ix.line_text(_canonical(line, vers=ix.Version.parse("1.0.2"))).encode(),
             "does not end in a newline")
+    accented = ix.line_text(_canonical(line, vers=ix.Version.parse("1.0.2"), description="x\u00e9")).encode()
+    refused(base + accented.replace("\u00e9".encode(), b"\xff") + b"\n", f"{REL}:3: not UTF-8")
+    bare = base[:-1]                                           # a base with no final newline: yank keeps it so
+    g.land({REL: bare})
+    g.propose({REL: ix.yank_rewrite(bare, "analog_ip", "1.0.1")})
+    code, got = g.check()
+    assert code == 0 and [(x["line"], x["change"]) for x in got["lines"]] == [(2, "yanked")], got
+    g.propose({REL: ix.yank_rewrite(bare, "analog_ip", "1.0.1").replace(line.commit.encode(), b"a" * 40, 1)})
+    code, got = g.check()
+    assert code == 1 and any(f"{REL}:1: {beyond}" in m for m in _messages(got)), got
 
 
 def test_index_check_name_and_path_rules(tmp_path, monkeypatch, capsys):
@@ -308,6 +397,13 @@ def test_index_check_name_and_path_rules(tmp_path, monkeypatch, capsys):
     _git(g.index, "commit", "-qm", "link")
     code, got = g.check()
     assert code == 1 and f"{REL} is a symbolic link, not a regular file" in _messages(got, "path")
+    _git(g.index, "checkout", "-q", g.base)
+    _git(g.index, "merge", "-q", "--ff-only", "pr")              # landed by hand: --all refuses it too
+    code, got = g.check("--all")
+    assert code == 1 and f"{REL} is a symbolic link, not a regular file" in _messages(got, "path")
+    _git(g.index, "reset", "-q", "--hard", "HEAD^1")
+    found({REL: _text(_canonical(line, yanked=True))}, "a new version is listed not yanked: yank it in another pull "
+          "request")
     g.land({REL: good})                                          # analog_ip listed, from the project's repository
     other = _commit(tmp_path / "other", {"x.sym": SYM}, "other", "v1.0.0")
     close = _canonical(line, name="analogip", git=str(tmp_path / "other"), commit=other, subdir=None)
@@ -332,6 +428,31 @@ def test_a_new_version_from_another_repository_is_refused(tmp_path, monkeypatch,
     g.propose({REL: _text(first, line)})
     code, got = g.check()
     assert code == 0, got
+    g.propose({REL: _text(first, _canonical(line, subdir=None))})
+    code, got = g.check()
+    assert "analog_ip 1.0.0 is in subdir libs/analog_ip, this version in None" in _messages(got, "repository",
+                                                                                           "warnings")
+
+
+def test_a_new_version_keeps_the_repository_of_the_newest_listed_one(tmp_path, monkeypatch, capsys):
+    g = Ix(tmp_path, monkeypatch, capsys)
+    first, _ = g.release()
+    fork = tmp_path / "fork"
+    _git(tmp_path, "clone", "-q", str(g.prj.path), str(fork))
+    second, _ = g.release("1.1.0")
+    _git(fork, "fetch", "-q", "--tags", str(g.prj.path))
+    moved = _canonical(second, git=str(fork))
+    g.land({REL: _text(first, moved)})                     # the index's owner merged the move to the fork
+    third, _ = g.release("1.2.0")
+    _git(fork, "fetch", "-q", "--tags", str(g.prj.path))
+    g.propose({REL: _text(first, moved, _canonical(third, git=str(fork)))})
+    code, got = g.check()
+    assert _messages(got, "repository") == [] and _messages(got, "name") == [], got   # (its manifest names the
+    g.propose({REL: _text(first, moved, third)})                                          # project's: not a move)
+    code, got = g.check()
+    assert code == 1 and _messages(got, "repository") == [
+        f"analog_ip 1.1.0 comes from {fork}, this version from {third.git}: a package keeps its repository; a move is "
+        "merged by the index's owner, by hand"]
 
 
 def test_a_local_or_credentialed_url_is_refused_in_a_remote_index(tmp_path, monkeypatch, capsys):
@@ -351,6 +472,16 @@ def test_a_local_or_credentialed_url_is_refused_in_a_remote_index(tmp_path, monk
         assert code == 1 and any(said in m for m in _messages(got, "url")), (git, got)
         assert got["lines"][0]["tree"]["got"] is None                         # nothing fetched from it
         assert not any("tok@" in m for m in _messages(got, "url"))            # the password is not repeated
+    for index, said in (("/tmp/x", "deps.bias.index /tmp/x: a local path: a consumer of the index cannot "
+                                   "fetch it"),
+                        ("http://example.org/i.git", "deps.bias.index http://example.org/i.git: a http:// URL, not "
+                                                     "https: a consumer fetches anonymously over https")):
+        dep = ix.Dep("bias", "bias_gen", ix.Req.parse("^0.3"), index)
+        g.propose({REL: _text(_canonical(line, git="https://example.org/a.git", deps=(dep,)))})
+        monkeypatch.setattr(pkgsource, "served", lambda url, tag: None)
+        monkeypatch.setattr(pkgsource, "tree", lambda *a, **k: (_ for _ in ()).throw(KeyError("not fetched")))
+        code, got = g.check(url="https://example.org/acme/undine-index.git")
+        assert code == 1 and _messages(got, "url") == [said], got
 
 
 # ------------------------------------------------------------------ the tree's code, manifest and dependencies
@@ -403,6 +534,25 @@ def test_index_check_compares_the_line_with_the_manifest_at_its_commit(tmp_path,
         g.propose({REL: _text(_canonical(line, **change))})
         code, got = g.check()
         assert code == 1 and any(said in m for m in _messages(got, "manifest")), (change, got)
+    from undine.store import manifest as mf
+    seen = []
+
+    real = mf.check_files
+
+    def check_files(m, paths, where, strict=False):
+        if f" @ {line.commit[:12]}: " not in where:       # pkgsource's own call, as a consumer makes it
+            return real(m, paths, where, strict)
+        seen.append((sorted(paths), strict))
+        raise mf._err(where, "exports.cells", "no .sym, .sch or .oas among the package's files for ghost")
+    monkeypatch.setattr(mf, "check_files", check_files)
+    g.propose({REL: _text(line)})
+    code, got = g.check()
+    assert code == 1 and _messages(got, "manifest") == [
+        f"{line.git} @ {line.commit[:12]}: undine-package.toml: undine-package.toml: exports.cells: no .sym, .sch or "
+        ".oas among the package's files for ghost"]
+    assert seen and seen[0][1] is True and "inv.sym" in seen[0][0]
+    monkeypatch.undo()
+    monkeypatch.setattr(indexcheck, "fetch_report", g.fetch)
     g.propose({REL: _text(_canonical(line, pdk={**line.pdk, "built_with": "1" * 40}))})
     code, got = g.check()
     assert f"the report was built with PDK {line.pdk['built_with']!r}, the line names {'1' * 40!r}" in \
@@ -459,6 +609,12 @@ def test_index_check_solves_a_new_lines_dependencies_in_this_index(tmp_path, mon
     g.propose({REL: _text(line)})
     code, got = g.check()
     assert code == 1 and any("every sar_common version that matches is yanked" in m for m in _messages(got, "deps"))
+    _git(g.index, "checkout", "-q", g.base)
+    g.w.publish("sar_common", "1.3.0", pdk_line={"family": "sky130", "variants": ["sky130B"]})
+    g.propose({REL: _text(line)})                         # the only live match is for another PDK than the line's
+    code, got = g.check()
+    assert code == 1 and any("no sar_common version that matches fits this project's PDK (1.3.0: " in m
+                             for m in _messages(got, "deps")), _messages(got)
 
 
 def test_index_check_all_checks_every_line_and_downgrades_a_yanked_ones(tmp_path, monkeypatch, capsys):
@@ -497,14 +653,48 @@ def test_index_check_refuses_what_is_not_an_index_checkout(tmp_path, monkeypatch
     assert _cli(g.store, "index", "check", str(g.index), "--base", "nope") == 1
     assert "--base nope is not a commit here: fetch it (actions/checkout with fetch-depth: 0)" in \
         capsys.readouterr().out
-    g.propose({})
+    _git(g.index, "checkout", "-q", "--orphan", "lonely")
+    _git(g.index, "commit", "-qm", "lonely")
+    _git(g.index, "checkout", "-q", g.base)
+    assert _cli(g.store, "index", "check", str(g.index), "--base", "lonely") == 1
+    assert "--base lonely has no history in common with HEAD" in capsys.readouterr().out
+    line, _ = g.release()
+    g.land({".github/workflows/undine-index.yml": pkgcli.workflow_text().encode()})
+    g.propose({REL: _text(line)})
     code, got = g.check("--base", "0" * 40)                 # GitHub's `before` of a first push: every file new
-    assert code == 1 and got["index"]["base"] is None
-    assert "config.json is the index's own: a pull request adds or yanks package lines only" in _messages(got)
+    assert code == 0 and got["index"]["base"] is None, got  # but the index's own files were there before
+    assert [(f["path"], f["status"]) for f in got["files"]] == [(REL, "added")]
+    assert [(x["name"], x["passed"]) for x in got["lines"]] == [("analog_ip", True)]
     with pytest.raises(SystemExit) as e:                  # argparse: --base and --all together
         _cli(g.store, "index", "check", str(g.index), "--base", g.base, "--all")
     assert e.value.code == 2
     capsys.readouterr()
+
+
+def test_the_default_index_is_known_by_its_origin_without_dot_git(tmp_path, monkeypatch, capsys):
+    assert indexcheck.same_url("https://GitHub.com/kadomoto-lab/undine-index/", ix.DEFAULT_URL)
+    assert indexcheck.same_url("https://github.com/kadomoto-lab/undine-index", ix.DEFAULT_URL)
+    assert not indexcheck.same_url("https://github.com/Kadomoto-lab/undine-index", ix.DEFAULT_URL)
+    assert not indexcheck.same_url("https://github.com/kadomoto-lab/undine-index2", ix.DEFAULT_URL)
+    g = Ix(tmp_path, monkeypatch, capsys)
+    _git(g.index, "remote", "add", "origin", "https://GitHub.com/kadomoto-lab/undine-index/")
+    for argv in ((), ("--url", "https://github.com/kadomoto-lab/undine-index")):
+        assert _cli(g.store, "index", "check", str(g.index), "--all", *argv, "--json") == 0
+        assert json.loads(capsys.readouterr().out)["index"]["url"] == ix.DEFAULT_URL
+    dep = ix.Dep("sar", "sar_common", ix.Req.parse("^1.2"), "https://github.com/kadomoto-lab/undine-index")
+    line = ix.Line("analog_ip", ix.Version.parse("1.0.0"), "https://example.org/a.git", "c" * 40,
+                   "sha256:" + "d" * 64, ix.DEFAULT_URL, deps=(dep,))
+    seen = []
+
+    def lines(url, name):
+        seen.append((url, name))
+        return []
+    monkeypatch.setattr(pkgsource, "served", lambda url, tag: None)
+    import types
+    monkeypatch.setattr(pkgsource, "tree", lambda *a, **k: types.SimpleNamespace(hash=line.tree, size=1, files={}))
+    r = indexcheck.check_line(line, None, lines=lines, url=ix.DEFAULT_URL, fetch=lambda u: b"")
+    assert not any("another index" in w["message"] for w in r.warnings), r   # the same index, spelled otherwise
+    assert seen and all(u == ix.DEFAULT_URL and n == "sar_common" for u, n in seen)
 
 
 # ------------------------------------------------------------------ the download, the output, the workflow
@@ -531,6 +721,20 @@ def test_fetch_report_takes_https_only_and_maps_nothing_there_to_a_refusal(monke
     assert seen["limit"] == indexcheck.REPORT_MAX
 
 
+def test_compare_listing_matches_a_scrubbed_path_with_a_warning():
+    block = {"file": "tb.sch", "cell": "tb", "where": "tb.sch s1 value", "kind": "include", "line": 1,
+             "path": "/home/me/pdks/sky130A/libs.tech/x.spice", "refused": False}
+    ours = {"blocks": [block], "rtl": []}
+    for path in ("<pdk>/libs.tech/x.spice", "~/pdks/sky130A/libs.tech/x.spice"):
+        theirs = {"blocks": [{**block, "path": path}], "rtl": []}
+        assert indexcheck.compare_listing(theirs, ours) == ([], [
+            "1 path(s) of the report's code listing are scrubbed (a machine path of the publisher's): compared "
+            "without them"])
+    theirs = {"blocks": [{**block, "path": "/elsewhere/x.spice"}], "rtl": []}
+    problems, warnings = indexcheck.compare_listing(theirs, ours)
+    assert len(problems) == 2 and warnings == [] and problems[0].startswith("the report's code listing lacks 1 block")
+
+
 def test_the_output_never_lets_package_text_act(tmp_path):
     evil = "![x](https://e.example/x.png) | <img src=x>\n::warning::pwned"
     lr = indexcheck.LineResult(path=REL, line=1, name="analog_ip", vers="1.0.0", git="/r", commit="c" * 40,
@@ -555,23 +759,27 @@ def test_the_index_workflow_file_runs_pkg_index_check(capsys):
     text = pkgcli.workflow_text()
     doc = yaml.safe_load(text)
     on = doc.get("on", doc.get(True))
-    assert "pull_request" in on and "pull_request_target" not in on and "push" not in on
+    assert "pull_request" in on and "workflow_dispatch" in on and "pull_request_target" not in on and "push" not in on
     assert doc["permissions"] == {"contents": "read"}
     steps = doc["jobs"]["check"]["steps"]
     co = next(s for s in steps if s.get("uses", "").startswith("actions/checkout@"))
     assert co["with"] == {"fetch-depth": 0, "persist-credentials": False}
-    runs = [s["run"] for s in steps if "undine pkg index check" in s.get("run", "")]
+    runs = [s for s in steps if "undine pkg index check" in s.get("run", "")]
     assert len(runs) == 2
     parser = argparse.ArgumentParser()
     pkgcli.add_parser(parser.add_subparsers(dest="cmd"))
-    for run in runs:
-        argv = shlex.split(run.replace("$INDEX_URL", "https://github.com/a/b.git")
+    when = []
+    for step in runs:
+        argv = shlex.split(step["run"].replace("$INDEX_URL", "https://github.com/a/b.git")
                            .replace("$GITHUB_STEP_SUMMARY", "/tmp/s"))
         assert argv[0] == "undine"
         args = parser.parse_args(argv[1:])
         assert (args.cmd, args.pkg_cmd, args.index_cmd, args.dir, args.url) == (
             "pkg", "index", "check", ".", "https://github.com/a/b.git")
         assert args.summary == "/tmp/s" and (args.base == "HEAD^1") != args.every
+        when.append((step["if"], args.base, args.every))
+    assert sorted(when) == [("github.event_name == 'pull_request'", "HEAD^1", False),
+                            ("github.event_name == 'workflow_dispatch'", None, True)]
     assert doc["env"]["UNDINE_REF"] == "main"
     install = next(s["run"] for s in steps if "pip install" in s.get("run", ""))
     assert "git+https://github.com/kadomoto-lab/undine-eda@${UNDINE_REF}#subdirectory=server" in install

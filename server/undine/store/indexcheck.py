@@ -205,7 +205,7 @@ def open_checkout(d: Path) -> Checkout:
     cfg = co.read(head, CONFIG)
     try:
         fmt = json.loads(cfg).get("format") if cfg is not None else None
-    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError):
+    except (ValueError, UnicodeDecodeError, AttributeError, RecursionError):
         fmt = None
     if fmt != ix.FORMAT:
         raise IndexCheckError(f"index {d}: its config.json says format {fmt!r}, this Undine reads format {ix.FORMAT}"
@@ -216,7 +216,7 @@ def open_checkout(d: Path) -> Checkout:
 
 def merge_base(co: Checkout, base: str) -> str | None:
     """The commit the changes are taken from: the merge base of `base` and HEAD. None (every file new) for an all-zero
-    id, GitHub's `before` of a first push or a new branch."""
+    id, GitHub's `before` of a first push or a new branch: run() then takes config.json and .github/ as there."""
     if _ZERO.match(base):
         return None
     rev = pkgsource._rev(co.top, base)
@@ -362,8 +362,8 @@ def package_change(f: FileResult, name: str, before: bytes, after: bytes, url: s
                 f.problem("lines", f"{path}: {x.label}: cannot be yanked as `pkg yank` does ({e})")
                 return []
             flipped.append(now[x.vers])
-    if expect and not expect.endswith(b"\n"):
-        expect += b"\n"
+    if after != expect and expect and not expect.endswith(b"\n"):
+        expect += b"\n"                     # a base with no final newline: a line follows it after one
     if not after.startswith(expect):
         f.problem("lines", f"{path}:{_first_difference(after, expect)}: an existing line changed beyond its yanked "
                            "value (or moved, or was removed): a line is never rewritten except `yanked`, as `pkg "
@@ -560,7 +560,7 @@ def compare_listing(theirs, ours: dict) -> tuple[list[str], list[str]]:
 def _report_json(data: bytes) -> dict:
     try:
         rep = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return {}
     return rep if isinstance(rep, dict) else {}
 
@@ -577,7 +577,7 @@ def check_line(line: ix.Line, raw: str | None, *, lines: ix.Lines, url: str, cha
     try:
         _check_line(r, line, raw, lines=lines, url=url, fetch=fetch or fetch_report)
     except (ix.IndexReadError, ix.SolveError, pkgsource.PackageSourceError, gitsrc.GitSourceError, mf.ManifestError,
-            cas.StoreError, ReportFetchError, OSError, ValueError, KeyError, TypeError) as e:
+            cas.StoreError, ReportFetchError, OSError, ValueError, KeyError, TypeError, RecursionError) as e:
         r.problem("check", f"cannot be checked: {type(e).__name__}: {e}")
     return r
 
@@ -683,9 +683,9 @@ def _check_line(r: LineResult, line: ix.Line, raw: str | None, *, lines: ix.Line
             for x in manifest_mismatches(line, expected):
                 r.problem("manifest", x)
     # the dependencies on this index, from its lines at HEAD
-    own = [d for d in line.deps if d.index in (None, url)]
+    own = [d for d in line.deps if d.index is None or same_url(d.index, url)]
     for d in line.deps:
-        if d.index not in (None, url):
+        if d not in own:
             r.warn("deps", f"{d.text()} from {d.index}: another index: not checked here")
     if own:
         target = None
@@ -723,6 +723,22 @@ def _check_line(r: LineResult, line: ix.Line, raw: str | None, *, lines: ix.Line
             r.warn("code", x)
 
 
+def _normal_url(url: str) -> str:
+    """`url` as two spellings of one git URL compare: no trailing `/` or `.git`, the scheme and host in lower case."""
+    u = url.strip().rstrip("/")
+    u = u[: -len(".git")] if u.endswith(".git") else u
+    if "://" in u:
+        scheme, _, rest = u.partition("://")
+        host, sep, tail = rest.partition("/")
+        u = f"{scheme.lower()}://{host.lower()}{sep}{tail}"
+    return u
+
+
+def same_url(a: str, b: str) -> bool:
+    """Whether `a` and `b` name one git repository (_normal_url)."""
+    return _normal_url(a) == _normal_url(b)
+
+
 def _local_url(url: str) -> bool:
     from undine.store import publish
     return publish._local(url)
@@ -740,6 +756,8 @@ def run(d: Path, *, base: str | None = None, every: bool = False, url: str | Non
         raise IndexCheckError("give --base REV (the branch the pull request goes into) or --all")
     co = open_checkout(Path(d))
     self_url = url or pkgsource.origin_url(co.top) or str(co.top)
+    if same_url(self_url, ix.DEFAULT_URL):
+        self_url = ix.DEFAULT_URL            # a clone's origin without .git: the default index as a line names it
     try:
         ix._check_url(self_url)
     except ix.IndexReadError as e:
@@ -749,13 +767,14 @@ def run(d: Path, *, base: str | None = None, every: bool = False, url: str | Non
     at_head = Listed(co, co.head, self_url)
 
     def lines(u: str, name: str) -> list[ix.Line]:
-        if u != self_url:
+        if not same_url(u, self_url):
             return []
         try:
             got = at_head.versions(name)
         except ix.IndexReadError:
             return []
-        return [dataclasses.replace(x, deps=tuple(dp for dp in x.deps if dp.index in (None, self_url)))
+        return [dataclasses.replace(x, deps=tuple(dp for dp in x.deps if dp.index is None
+                                                  or same_url(dp.index, self_url)))
                 for x in got]
     heads = co.entries(co.head)
     todo: list[tuple[FileResult, str, Added, ix.Line | None]] = []
@@ -792,6 +811,8 @@ def run(d: Path, *, base: str | None = None, every: bool = False, url: str | Non
         before = Listed(co, mb, self_url)
         olds = co.entries(mb)
         for status, path in changes(co, mb):
+            if mb is None and (path == CONFIG or path.startswith(".github/")):
+                continue                     # every file new: the index's own files were there before it
             f = FileResult(path=_safe(path, 500), status={"A": "added", "M": "modified", "D": "deleted",
                                                         "T": "type"}.get(status, status))
             res.files.append(f)

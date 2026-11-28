@@ -28,7 +28,7 @@ user or password; build() replaces them, see _path_subs and public_url):
      "files": {count, bytes, limit, largest: {path, bytes}, over: [{path, bytes}]},
      "license": {expression, ok, ids},
      "dependencies": [{name, package, req, index, resolved, problem, checked_with?: {version, tree}}],
-     "cells": {"<cell>": {exported, views: [...], testbench, generated (null until the runs say),
+     "cells": {"<cell>": {exported, views: [...], testbench, generated (null when the layouts cannot be read),
                symbol:  {state, applies, why?, passed, job, reused, problems: [{code, message}], warnings, error?},
                netlist: {state, applies, why?, passed, warnings, error?},
                drc:     {state, applies, why?, deck, options, passed, total, counted (not waived), job (KLayout's),
@@ -321,7 +321,7 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
     out["dependencies"] = _dependencies(r, src, index_url, offline, idx, unread)
     libs = src.prj.libraries()
     cells = _cells(files)
-    benches = _testbenches(files, cells)
+    benches = _testbenches(files, cells, {"", src.lib.name, m.name})
     out["cells"] = {c: _cell_entry(c, v, m, c in benches) for c, v in cells.items()}
     _unpublished_specs(r, src, files, out["cells"])
     out["code"] = {"blocks": [], "rtl": []}
@@ -330,6 +330,12 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
         try:
             cas.install(files, tmp / "pkg")
             _local_names(r, src, tmp / "pkg", libs)
+            gen = _generated(tmp / "pkg")
+            for c, e in out["cells"].items():
+                if gen is not None:
+                    e["generated"] = c in gen and variant_candidate(c, e["views"], m, f"{c}.intent.yaml" in files)
+                if e["generated"]:
+                    mark_generated(e, m)
             allowed, env = _model_env(src.prj.pdk)
             out["code"] = trust.listing(tmp / "pkg", allowed=allowed, env=env)
         finally:
@@ -340,6 +346,40 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
         r.warn("code", f"{refused} code block(s) or RTL file(s) the trust rule refuses in a dependency until a "
                        "consumer trusts the package: listed under code")
     return out
+
+
+GENERATED_WHY = "a PCell variant Undine generated: checked inside the cells that place it"
+
+
+def variant_candidate(cell: str, views, m: mf.Manifest, intent: bool) -> bool:
+    """Whether a cell the layout says is generated (sdl.generated_cells: its meta information, a meta information
+    the publisher's files carry) is taken as a PCell variant, which no check runs on: a layout and nothing else (no
+    schematic, symbol, RTL or intent file) and not named in [exports]. Any other cell is checked as any."""
+    return list(views) == ["layout"] and not intent and not (m.exports is not None and cell in m.exports)
+
+
+def mark_generated(e: dict, m: mf.Manifest) -> None:
+    """A cell entry made a generated PCell variant's: no check applies, and not exported unless [exports] names it
+    (variant_candidate: then it is not one)."""
+    e["generated"] = True
+    for check in CHECKS:
+        x = e.get(check) or {}
+        e[check] = {**x, "state": "not_run", "applies": False, "why": GENERATED_WHY, "passed": True}
+    if m.exports is None:
+        e["exported"] = False
+
+
+def _generated(lib_dir: Path) -> set[str] | None:
+    """The generated cells of a library's layouts (sdl.generated_cells), None when they cannot be read."""
+    try:
+        import klayout.db as kdb
+
+        from undine.layouts import layoutstore, sdl
+        ly = kdb.Layout()
+        layoutstore.read(lib_dir, ly)
+        return sdl.generated_cells(ly)
+    except Exception:
+        return None
 
 
 def _cell_entry(cell: str, views: list[str], m: mf.Manifest, testbench: bool = False) -> dict:
@@ -382,7 +422,7 @@ def _sch_ports(text: str) -> bool:
 
 
 def _intent_specs(text: str) -> tuple[list[str], set[str]]:
-    """(the spec ids, the testbench cells they name) of an intent file's text."""
+    """(the spec ids, the testbenches they name as written: lib/cell or cell) of an intent file's text."""
     import yaml
 
     from undine.design import intent as intentmod
@@ -396,7 +436,7 @@ def _intent_specs(text: str) -> tuple[list[str], set[str]]:
             ids.append(str(it.get("id")))
             tb = str((it.get("spec") or {}).get("testbench") or "")
             if tb:
-                tbs.add(tb.rpartition("/")[2])
+                tbs.add(tb)
     return ids, tbs
 
 
@@ -404,15 +444,20 @@ def _text(files: dict, path: str) -> str:
     return cas.object_path(files[path][1]).read_bytes().decode("utf-8", "replace") if path in files else ""
 
 
-def _testbenches(files: dict, cells: dict[str, list[str]]) -> set[str]:
-    """The cells that are testbenches: a schematic with no symbol and no port, or a cell a spec of the tree names as
-    its testbench."""
+def _testbenches(files: dict, cells: dict[str, list[str]], own: set[str]) -> set[str]:
+    """The cells that are testbenches: a schematic with no symbol and no port, or a cell without symbol that a spec
+    of the tree names as its testbench in the package (`own`: the library parts that name it: none, the publisher's
+    library, the package). A cell with a symbol, or one a spec names in another library, keeps its symbol and
+    netlist checks."""
     from undine.design import intent as intentmod
     out = set()
     for c, views in cells.items():
         if "schematic" in views and "symbol" not in views and not _sch_ports(_text(files, f"{c}.sch")):
             out.add(c)
-        out |= _intent_specs(_text(files, f"{c}{intentmod.SUFFIX}"))[1]
+        for ref in _intent_specs(_text(files, f"{c}{intentmod.SUFFIX}"))[1]:
+            lib, _, tb = ref.rpartition("/")
+            if lib in own and tb in cells and "symbol" not in cells[tb]:
+                out.add(tb)
     return out
 
 

@@ -809,8 +809,11 @@ def test_the_scratch_project_is_the_tree_at_the_tag_not_the_working_copy(tmp_pat
     (check / "work" / "runs" / "20261128-1" / "status.json").write_text("{}")
     (check / "work" / "stale.txt").write_text("from an earlier check")
     (d / "inv.sym").write_text(SYM + "* edited, not committed\n")
+    (check / "work" / "libs" / "analog_ip").mkdir(parents=True)
+    (check / "work" / "libs" / "analog_ip" / "old.sym").write_text(SYM)
     sc = pkgcheck.scratch(src, tree, check, offline=True)
-    lib = sc.path / "analog_ip"
+    lib = sc.path / "libs" / "analog_ip"
+    assert sc.lib_path == lib
     assert (sc.path, sc.lib, sc.deps) == (check / "work", "analog_ip", [])
     assert {p.relative_to(lib).as_posix() for p in lib.rglob("*") if p.is_file()} == set(tree.files)
     assert not (lib / "notes.txt").exists() and not (lib / "ignored.sch").exists()
@@ -819,7 +822,7 @@ def test_the_scratch_project_is_the_tree_at_the_tag_not_the_working_copy(tmp_pat
         assert hashlib.sha256(f.read_bytes()).hexdigest() == hx and f.stat().st_nlink == 1
     assert (lib / "inv.sym").read_text() == SYM
     meta = json.loads((sc.path / "project.json").read_text())
-    assert meta["name"] == "work" and meta["libraries"] == {"analog_ip": "analog_ip"}
+    assert meta["name"] == "work" and meta["libraries"] == {"analog_ip": "libs/analog_ip"}
     assert not (check / "work" / "stale.txt").exists()
     pkgcheck.scratch(src, tree, check, offline=True)                        # again: the runs stay
     assert (check / "work" / "runs" / "20261128-1" / "status.json").read_text() == "{}"
@@ -946,3 +949,176 @@ def test_a_run_the_trust_gate_refuses_is_its_rows_error_naming_how_to_trust(tmp_
                                              "the project with `python -m undine lib trust p bias`, or drop the "
                                              "dependency)")
     assert r.lvs_row(s)["state"] == "error" and r.lvs_row(s)["error"] == s["error"]
+
+
+def test_a_package_named_runs_gets_no_files_of_the_jobs_directory(tmp_path):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM}, lib="runs")
+    _manifest(d, _basic(name="runs", repository=str(prj.path)))
+    commit = _release(prj, tag="v1.0.0")
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+    check = pkgcheck.check_dir_of(src)
+    (check / "work" / "runs").mkdir(parents=True)
+    (check / "work" / "runs" / "amp.sym").write_text(SYM)                # what an earlier check left there
+    sc = pkgcheck.scratch(src, tree, check, offline=True)
+    assert sc.lib_path == check / "work" / "libs" / "runs"
+    assert {p.name for p in sc.lib_path.iterdir()} == set(tree.files)
+    from undine.store.project import Project
+    assert Project(sc.path, {}).library("runs").path == sc.lib_path
+
+
+def test_the_scratch_installs_a_dependencys_dependency_the_project_also_declares(tmp_path, monkeypatch):
+    from undine.checks import pkgcheck
+    w = World(tmp_path)
+    w.default()
+    w.publish("sar_common", "1.0.0")
+    w.publish("bias_gen", "0.3.2", [{"name": "sar_common", "req": "^1.0"}], cells=["bias_gen_cell"])
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell.sym"), "inv.sym": SYM})
+    deps.add(prj, "sar_common", None, package="sar_common", version="^1.0")
+    deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
+    _pin_pdk(prj)
+    assert "sar_common" in deps.read_lock(prj.path)["libraries"]               # declared directly, not a package row
+    _manifest(d, _basic(repository=str(prj.path), more='[dependencies]\n'
+                                                       'bias = { package = "bias_gen", version = "^0.3" }\n'))
+    commit = _release(prj, tag="v1.0.0")
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+
+    def no_fetch(*a, **k):
+        raise AssertionError("the scratch fetched")
+    monkeypatch.setattr(gitsrc, "fetch", no_fetch)
+    sc = pkgcheck.scratch(src, tree, pkgcheck.check_dir_of(src), offline=True)
+    lock = deps.read_lock(sc.path)
+    assert set(lock["libraries"]) == {"bias"} and set(lock["packages"]) == {"sar_common"}
+    assert lock["packages"]["sar_common"]["names"] == ["sar_common"]
+    assert lock["packages"]["sar_common"]["tree"] == deps.read_lock(prj.path)["libraries"]["sar_common"]["tree"]
+    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell.sym").is_file()
+    assert (sc.path / ".undine" / "deps" / "sar_common").is_dir()
+    assert [x["name"] for x in sc.deps] == ["bias"]
+
+
+def _layouts(d: Path, meta: list[str], plain: list[str]) -> None:
+    """<cell>.oas files in library directory d: the cells of `meta` with a generated PCell's meta information."""
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore, sdl
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    for name in [*meta, *plain]:
+        c = ly.create_cell(name)
+        c.shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        if name in meta:
+            c.add_meta_info(kdb.LayoutMetaInfo(sdl.PCELL_META, "{'pcell': 'mim_cap'}", None, True))
+    layoutstore.write(d, ly, {})
+
+
+def test_a_generated_layout_with_other_views_or_exported_is_checked_and_no_run_knows_the_variants(tmp_path):
+    pytest.importorskip("klayout.db")
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"mimcap.sch": _sch("devices/iopin.sym"), "mimcap.sym": SYM})
+    _layouts(d, ["var", "mimcap"], ["pad"])
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    var, mim, pad = rep["cells"]["var"], rep["cells"]["mimcap"], rep["cells"]["pad"]
+    assert var["generated"] is True and var["exported"] is False and var["drc"]["applies"] is False
+    assert mim["generated"] is False and mim["exported"] is True and mim["drc"]["applies"] is True
+    assert pad["generated"] is False
+    warned = {(w["check"], w.get("cell")) for w in rep["warnings"]}
+    assert ("symbol", "pad") in warned and ("symbol", "var") not in warned
+    # the runs: the variant is left to the cells that place it, the generated layout with a schematic is checked
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(d, ly)
+    r = object.__new__(pkgcheck._Run)
+    r.m, r.warnings = mf.from_dir(d, "test"), []
+    r.cells = {c: {"views": e["views"]} for c, e in rep["cells"].items()}
+    r.sc = pkgcheck.Scratch(prj.path.parent, "p", prj.path, "analog_ip", [])
+    assert r.sc.lib_path == d
+    r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=__import__("threading").Lock(), layout=ly))
+    todo, gen = r.layouts()
+    assert gen == {"var"} and sorted(todo) == ["mimcap", "pad"]
+    named = mf.from_dir(d, "test")
+    r.m = SimpleNamespace(exports=("var", "mimcap"), checks=named.checks)
+    todo, gen = r.layouts()
+    assert gen == set() and sorted(todo) == ["mimcap", "pad", "var"]
+
+
+def test_a_spec_naming_a_cell_with_a_symbol_or_of_another_library_keeps_its_checks(tmp_path, capsys):
+    spec = ("version: 1\nitems:\n"
+            "- id: s1\n  kind: spec\n  text: a\n  spec: {measure: a, min: 1, testbench: analog_ip/buf}\n"
+            "- id: s2\n  kind: spec\n  text: b\n  spec: {measure: b, min: 1, testbench: otherlib/amp}\n"
+            "- id: s3\n  kind: spec\n  text: c\n  spec: {measure: c, min: 1, testbench: tb_inv}\n")
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "inv.intent.yaml": spec,
+                                        "buf.sch": _sch("devices/ipin.sym"), "buf.sym": SYM,
+                                        "amp.sch": _sch("devices/ipin.sym"),
+                                        "tb_inv.sch": _sch("devices/ipin.sym")})
+    _manifest(d, _basic(repository=str(prj.path)).replace('cells = ["inv"]', 'cells = ["inv", "buf", "amp", "tb_inv"]')
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.intent.yaml"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    assert rep["cells"]["buf"]["testbench"] is False and rep["cells"]["buf"]["symbol"]["applies"] is True
+    assert rep["cells"]["amp"]["testbench"] is False
+    assert rep["cells"]["tb_inv"]["testbench"] is True
+    assert ("symbol", "amp") in {(p["check"], p.get("cell")) for p in rep["problems"]}
+
+
+def test_a_long_message_is_scrubbed_before_it_is_cut(tmp_path):
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    proj = tmp_path / "acme-confidential" / "projects" / "amp"
+    src = SimpleNamespace(top=None, prj=SimpleNamespace(path=proj, pdk=None))
+    msg = "x" * 162 + f" cannot open {proj}/.undine/check/analog_ip-1.0.0/work/runs/20261128-1/result.lyrdb"
+    token = pkgcheck._SUBS.set(checkreport._path_subs(src))
+    try:
+        got = pkgcheck._short(msg)
+    finally:
+        pkgcheck._SUBS.reset(token)
+    assert "acme" not in got and "cannot open <project>/" in got and got.endswith("...")
+    assert len(got) == pkgcheck.MAX_TEXT
+
+
+def test_a_testbench_the_trust_gate_refuses_fails_its_specs_only(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    from undine.simulation import specs as specsmod
+    from undine.store import trust
+    probes = [{"id": f"s{i}", "lib": "analog_ip", "testbench": tb, "analysis": {"type": "op"}, "output": None,
+               "input": None, "measure": "m", "min": 1, "max": None} for i, tb in ((1, "tb_ok"), (2, "tb_bad"))]
+    calls = []
+
+    def run(srv, work, batch, points, wait_s, at=None, fresh=False):
+        calls.append(sorted(p["testbench"] for p in batch))
+        if any(p["testbench"] == "tb_bad" for p in batch):
+            raise trust.UntrustedContent("bias_gen 0.3.2 (bias): bias/x.sch reads /etc/m.spice", name="bias",
+                                         package="bias_gen", key="bias_gen@0.3.2", cell="bias/x", findings=[])
+        return {"rows": [{"results": {p["id"]: {"job": "j1"} for p in batch}, "runs": [{"job": "j1"}]}],
+                "pending": []}
+    monkeypatch.setattr(specsmod, "cell_probes", lambda *a: [dict(p) for p in probes])
+    monkeypatch.setattr(specsmod, "plan", lambda ps, *a: {"points": [{}], "at": {p["id"]: [0] for p in ps}})
+    monkeypatch.setattr(specsmod, "run", run)
+    monkeypatch.setattr(specsmod, "summarize", lambda batch, got: [
+        {"id": p["id"], "status": "met", "worst": 2.0, "margin": 1.0, "points_met": "1/1"} for p in batch])
+    monkeypatch.setattr(pkgcheck._Run, "batches", staticmethod(lambda ps, errors: [ps]))
+    r = object.__new__(pkgcheck._Run)
+    r.src = SimpleNamespace(prj=SimpleNamespace(name="p"), lib=SimpleNamespace(name="analog_ip"))
+    r.opts = pkgcheck.Options(jobs=1, timeout_s=60)
+    r.sc = pkgcheck.Scratch(tmp_path, "work", tmp_path / "work", "analog_ip", [])
+    r.cells = {"inv": {}, "tb_ok": {}, "tb_bad": {}}
+    r.deadline, r.late, r.new, r.reused, r.srv, r.prj = time.time() + 60, [], 0, 0, None, None
+    got = r.specs("inv", {"exported": True, "views": ["schematic", "symbol"]})
+    by = {x["id"]: x for x in got["results"]}
+    assert by["s1"]["status"] == "met" and by["s1"]["runs"] == ["j1"]
+    assert by["s2"]["status"] == "error" and "`python -m undine lib trust p bias`" in by["s2"]["error"]
+    assert got["passed"] is False and calls == [["tb_bad", "tb_ok"], ["tb_ok"], ["tb_bad"]]

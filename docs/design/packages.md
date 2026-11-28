@@ -1567,10 +1567,11 @@ repository and index local, none touching GitHub):
   commit or tree than the line's, and a report that does not pass.
 - **The runs of `pkg check`** (checks/pkgcheck.py; `pkg check LIBRARY [--jobs N] [--timeout SECONDS] [--fresh]`).
   `scratch` makes `<project>/.undine/check/<name>-<version>/work/` anew but for its `runs/`: the tag's tree copied
-  (not linked) from the store into a library named as the package, `project.json` with the project's PDK, index
-  nicknames and trust, and the manifest's dependencies at the versions the project's `undine.lock` pins (its own spec
-  and lock entry, verbatim, when the manifest's requirement accepts the locked version from the same index), installed
-  by a frozen `deps.sync` from the store; otherwise resolved from the index, and with `--offline` a `dependencies`
+  (not linked) from the store into a library named as the package (`libs/<name>/`, so no name clashes with
+  `runs/`), `project.json` with the project's PDK, index nicknames and trust, and the manifest's dependencies at the
+  versions the project's `undine.lock` pins (its own spec and lock entry, verbatim, when the manifest's requirement
+  accepts the locked version from the same index), with the entries they reach through `deps` (one the project also
+  declares directly becomes a `packages` entry), installed by a frozen `deps.sync` from the store; otherwise resolved from the index, and with `--offline` a `dependencies`
   problem naming `pkg update`. Before that the installed PDK is checked against the lock's tree (`pin.verify`):
   modified or another version is a problem, a lock that pins no tree a warning. A headless `Server(job_root=False)`
   (`sim.Jobs(root=None)`: no lock of the projects root, no queue journal, its jobs end with it) runs three phases: the
@@ -1578,16 +1579,20 @@ repository and index local, none touching GitHub):
   not a generated PCell variant, launched as a changeset's checks are (prepare, reuse by provenance key unless
   `--fresh`, a refusal such as the trust gate the slot's error), at most `--jobs` at once (`UNDINE_PKG_CHECK_JOBS`,
   default half the cores, at most 4); then the specs (`specs.cell_probes`, each spec's own corners, one `specs.run`
-  per cell, split per testbench group above `MAX_JOBS`). `--timeout` (`UNDINE_PKG_CHECK_TIMEOUT`, default 6 h) is the
+  per cell, split per testbench group above `MAX_JOBS` and when the trust gate refuses one testbench, so only its
+  specs fail, with the `lib trust` hint). `--timeout` (`UNDINE_PKG_CHECK_TIMEOUT`, default 6 h) is the
   whole run's: past it what runs is cancelled and `runs.state` is `incomplete`, a problem. Ctrl-C stops the jobs
   (`Jobs.shutdown(stop_jobs=True)`) and writes no report (exit 130); a second check of one version is refused while
   one runs (a lock on the check directory). The runner returns rows only; `checkreport.judge` turns every cell's rows
   into problems and warnings, so a runner (or a test's fake) cannot make a failing row pass. `verify.drc_counts` gives
   every category of a KLayout report, zeros included, to tell a waiver naming no rule of the deck from one with no
-  hits. Tests: `test_pkg_publish.py` (the passing rule on a fake runner's rows, waivers on both checkers, a spec failing
+  hits. A message is scrubbed of the machine's paths before it is cut to its length, so a cut never leaves part of a
+  path. Tests: `test_pkg_publish.py` (the passing rule on a fake runner's rows, waivers on both checkers, a spec failing
   at one corner, the scratch project made of the tag's tree, the dependency versions the project locks installed with
-  no fetch, one check at a time, Ctrl-C, the trust gate's refusal as a row's error, the store and PDK paths scrubbed,
-  the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
+  no fetch, also with a dependency's dependency the project declares directly, a package named `runs`, one check at a
+  time, Ctrl-C, the trust gate's refusal as a row's error and as one testbench's specs' error, the store and PDK paths
+  scrubbed, also from a cut message, a generated layout with a schematic checked as any cell, a spec naming a cell
+  with a symbol or of another library, the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
   waived rule passes with its job ids, a second check reuses them, `--timeout` leaves no tool running, an LVS
   mismatch, an extra deck and a missing Magic are problems).
 
@@ -1729,9 +1734,13 @@ Differences from the text above, and additions:
 - A waiver applies by rule name to every DRC checker of its cell, so it lists the name of each (`m1.1` for KLayout,
   `met1.1` for Magic); one that matched nothing is a warning, saying whether the deck has no such rule.
 - PCell variants Undine generated are not checked alone, even when placed (their DRC alone fails Magic's LU.2): they
-  are checked inside the cells that place them. Unused ones are a warning.
+  are checked inside the cells that place them. Unused ones are a warning. A cell counts as one only when its layout
+  says so (`sdl.generated_cells`) and it has a layout and nothing else (no schematic, symbol, RTL or intent file) and
+  `[exports]` does not name it: any other cell is checked as any. The report says so already with `--no-run` (the
+  tree's layouts read).
 - An exported cell needs a symbol when it has a schematic, unless it is a testbench (a schematic without symbol and
-  port, or a spec's testbench); an exported symbol without schematic, and a layout-only export, are warnings (the guide
+  port, or a cell without symbol that a spec names as its testbench in the package: no library part, the publisher's
+  library or the package); an exported symbol without schematic, and a layout-only export, are warnings (the guide
   allows exporting a `.sym`- or `.oas`-only cell). Pin sides other than the intent's are warnings, not mismatches.
 - Specs of an exported cell's intent that the tree at the tag lacks (its `.intent.yaml` outside `[files].include`)
   are a problem, also with `--no-run`. A spec whose testbench names the publisher's library under its own name (when

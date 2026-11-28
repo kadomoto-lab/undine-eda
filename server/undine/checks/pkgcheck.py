@@ -23,6 +23,7 @@ cancelled and the run is incomplete.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import json
 import os
@@ -38,6 +39,7 @@ from undine.store.pkgsource import PackageSourceError
 JOBS_ENV, TIMEOUT_ENV = "UNDINE_PKG_CHECK_JOBS", "UNDINE_PKG_CHECK_TIMEOUT"
 TIMEOUT_S = 6 * 3600.0
 WORK = "work"
+LIBS = "libs"                   # the scratch project's library is work/libs/<package>/: no name clashes with runs/
 POLL_S = 0.5
 LOCKFILE = ".lock"
 MAX_VIOLATIONS = 20
@@ -97,6 +99,10 @@ class Scratch:
     path: Path              # root / name
     lib: str                # the library: the package's name
     deps: list[dict]        # [{name, package, version, tree}] as the scratch lock pins them
+
+    @property
+    def lib_path(self) -> Path:
+        return self.path / LIBS / self.lib
 
 
 def check_dir_of(src) -> Path:
@@ -197,12 +203,40 @@ def _dep_specs(src, lock: dict | None, index_url: str) -> tuple[dict, dict, list
     return specs, entries, unserved
 
 
+def _closure(lock: dict, entries: dict) -> dict:
+    """The `packages` table of the scratch lock: every entry of the publisher's lock (`lock`) that the direct entries
+    `entries` reach through `deps`. One the publisher declares directly (its `libraries` table) becomes a packages
+    entry installed under the names its requirers place it by and its package name, as lib remove leaves it."""
+    from undine.store import resolve
+    g = resolve.lock_graph(lock)
+    direct = {g.direct[n] for n in entries if n in g.direct}
+    seen, todo = set(), list(direct)
+    while todo:
+        id = todo.pop()
+        if id not in seen:
+            seen.add(id)
+            todo += g.deps.get(id, {}).values()
+    out: dict = {}
+    for id in sorted(seen - direct):
+        table, key = g.keys[id]
+        e = copy.deepcopy(g.entries[id])
+        if table == "packages":
+            out[key] = e
+            continue
+        pkg = e.get("package")
+        if not isinstance(pkg, str):
+            continue
+        placed = {n for r in seen for n, t in g.deps.get(r, {}).items() if t == id and r != id}
+        out[pkg] = e | {"names": [n for n in g.names_of(id) if n == pkg or n in placed] or [pkg]}
+    return out
+
+
 def scratch(src, tree, check_dir: Path, *, offline: bool, index_url: str | None = None,
             progress: Callable[[str], None] = lambda s: None) -> Scratch:
     """<check dir>/work, made anew from `tree` (pkgsource.Tree) but for its runs/ (kept, for reuse): the library
-    <package name>/ (the names the schematics place), project.json with the publisher project's PDK, index nicknames
-    and trust, and the manifest's dependencies at the versions the publisher project locks, installed from the store
-    (no fetch). A dependency the lock cannot serve is resolved from the index and fetched, but not with `offline`:
+    libs/<package name>/ (the names the schematics place), project.json with the publisher project's PDK, index
+    nicknames and trust, and the manifest's dependencies at the versions the publisher project locks, with what they
+    need in turn (_closure), installed from the store (no fetch). A dependency the lock cannot serve is resolved from the index and fetched, but not with `offline`:
     ScratchError then, as for a dependency that cannot be installed."""
     from undine.store import deps, gitsrc
     from undine.store import index as ix
@@ -213,12 +247,12 @@ def scratch(src, tree, check_dir: Path, *, offline: bool, index_url: str | None 
     for p in work.iterdir():
         if p.name != "runs":
             _wipe(p)
-    _copy_tree(tree.files, work / m.name)
+    _copy_tree(tree.files, work / LIBS / m.name)
     url = index_url or ix.url_of(None, src.prj.meta)
     pub_lock = deps.read_lock(src.prj.path)
     specs, entries, unserved = _dep_specs(src, pub_lock, url)
     meta = {"name": WORK, "format": FORMAT, "pdk": src.prj.pdk.id if src.prj.pdk else src.prj.meta.get("pdk"),
-            "libraries": {m.name: m.name, **specs}}
+            "libraries": {m.name: f"{LIBS}/{m.name}", **specs}}
     for key in ("indexes", "trusted"):
         if src.prj.meta.get(key):
             meta[key] = copy.deepcopy(src.prj.meta[key])
@@ -226,6 +260,9 @@ def scratch(src, tree, check_dir: Path, *, offline: bool, index_url: str | None 
     if pub_lock is not None:
         lock = copy.deepcopy(pub_lock)
         lock["libraries"] = entries
+        lock.pop("packages", None)
+        if entries and (pkgs := _closure(pub_lock, entries)):
+            lock["packages"] = pkgs
         deps.write_lock(work, lock)
     prj = Project(work, src.prj.pdks)
     if specs:
@@ -319,7 +356,7 @@ def spec_entry(probes: list[dict], summary: list[dict], res: dict, errors: dict[
                         "worst_at": s.get("worst_at"), "points_met": s.get("points_met"),
                         "runs": runs.get(p["id"], [])})
             if s.get("why"):
-                row["error"] = str(s["why"])[:MAX_TEXT]
+                row["error"] = _short(s["why"])
             if s.get("substitute"):
                 row["substitute"] = s["substitute"]
             if s.get("not_measured_at"):
@@ -328,13 +365,19 @@ def spec_entry(probes: list[dict], summary: list[dict], res: dict, errors: dict[
     done = all(r["status"] != "error" for r in results)
     return {"state": "done" if done else "error", "applies": True,
             "passed": done and all(r["status"] == "met" for r in results), "results": results,
-            **({} if done else {"error": "; ".join(f"spec {r['id']}: {r['error']}" for r in results
-                                                   if r["status"] == "error")[:MAX_TEXT * 2]})}
+            **({} if done else {"error": _short("; ".join(f"spec {r['id']}: {r['error']}" for r in results
+                                                          if r["status"] == "error"), MAX_TEXT * 2)})}
 
 
-def _short(s) -> str:
-    s = str(s)
-    return s if len(s) <= MAX_TEXT else s[: MAX_TEXT - 3] + "..."
+_SUBS: contextvars.ContextVar[list] = contextvars.ContextVar("pkgcheck_subs", default=[])
+
+
+def _short(s, limit: int = MAX_TEXT) -> str:
+    """A message cut to `limit` characters, the machine's paths replaced first (checkreport._path_subs, as run()
+    sets them): a cut inside a path would leave a part the report's own scrub no longer matches."""
+    from undine.store import checkreport
+    s = checkreport._scrub(str(s), _SUBS.get())
+    return s if len(s) <= limit else s[: limit - 3] + "..."
 
 
 def _na(why: str, **more) -> dict:
@@ -421,7 +464,7 @@ class _Run:
                     "reused": reused, "problems": [], "warnings": [], "error": _short(ex)}
         self.count(reused)
         warnings = []
-        d = self.prj.library(lib).path
+        d = self.sc.lib_path
         try:
             have = symedit.pin_sides(xschem.parse((d / f"{cell}.sym").read_text(errors="replace")))
             ports = intentmod.load(intentmod.path_of(d, cell)).get("ports") or {}
@@ -457,14 +500,18 @@ class _Run:
     # -------------------------------------------------------------- phase B: DRC and LVS
 
     def layouts(self) -> tuple[list[str], set[str]]:
-        """(the layout cells to check, the generated ones), and a warning for the unused generated ones."""
+        """(the layout cells to check, the generated PCell variants: checkreport.variant_candidate), and a warning
+        for the unused generated cells."""
         from undine.layouts import sdl
         cells = [c for c, e in self.cells.items() if "layout" in e["views"]]
         if not cells:
             return [], set()
+        from undine.design import intent as intentmod
+        from undine.store import checkreport
         db = self.srv.db(self.sc.name, self.sc.lib)
         with db.lock:
-            gen = sdl.generated_cells(db.layout)
+            gen = {c for c in sdl.generated_cells(db.layout) if c in self.cells and checkreport.variant_candidate(
+                c, self.cells[c]["views"], self.m, (self.sc.lib_path / f"{c}{intentmod.SUFFIX}").is_file())}
             unused = sdl.unused_generated(db.layout)
             here = {c for c in cells if db.layout.cell(c) is not None}
         if unused:
@@ -544,16 +591,20 @@ class _Run:
             s["reused"] = job is not None
             s["job"] = job or run.launch()
         except Exception as ex:
-            from undine.store import trust
-            msg = _short(ex)
-            if isinstance(ex, trust.UntrustedContent):
-                msg += (f" (trust it in the project with `python -m undine lib trust {self.src.prj.name} "
-                        f"{ex.name}`, or drop the dependency)")
-            s["error"] = msg
+            s["error"] = self.refusal(ex)
             return
         self.count(s["reused"])
         label = f"{s['checker']} {s['deck']}" if s["checker"] == "klayout" else "magic"
         self.opts.progress(f"{s['kind']} {s['cell']} ({label}): job {s['job'].id}" + " (reused)" * s["reused"])
+
+    def refusal(self, ex: Exception) -> str:
+        """A run's error: the exception's text, and for the trust gate's refusal how to trust the dependency."""
+        from undine.store import trust
+        msg = _short(str(ex).strip("'\""))
+        if isinstance(ex, trust.UntrustedContent):
+            msg += (f" (trust it in the project with `python -m undine lib trust {self.src.prj.name} "
+                    f"{ex.name}`, or drop the dependency)")
+        return msg
 
     def pool(self, slots: list[dict]) -> None:
         """Runs the slots, at most opts.jobs queued or running at once, until each ended or the deadline cut it."""
@@ -687,7 +738,9 @@ class _Run:
         runnable = [p for p in probes if p["id"] not in errors]
         summary: list[dict] = []
         res: dict = {"rows": []}
-        for batch in self.batches(runnable, errors):
+        todo = self.batches(runnable, errors)
+        while todo:
+            batch = todo.pop(0)
             if self.left() <= 0:
                 for p in batch:
                     errors[p["id"]] = f"not run: pkg check --timeout ({self.opts.timeout_s:g} s) was reached"
@@ -697,7 +750,17 @@ class _Run:
                 plan = specsmod.plan(batch, None, None, None, cell)
                 got = specsmod.run(self.srv, self.sc.name, batch, plan["points"], max(0.0, self.left()),
                                    at=plan["at"], fresh=self.opts.fresh)
-            except (specsmod.SpecError, PermissionError, ValueError, KeyError, RuntimeError) as ex:
+            except PermissionError as ex:                  # trust.UntrustedContent: one testbench refused
+                groups: dict[tuple, list[dict]] = {}
+                for p in batch:
+                    groups.setdefault(specsmod._gkey(p), []).append(p)
+                if len(groups) > 1:                        # each testbench on its own: only the refused one fails
+                    todo[:0] = list(groups.values())
+                    continue
+                for p in batch:
+                    errors[p["id"]] = self.refusal(ex)
+                continue
+            except (specsmod.SpecError, ValueError, KeyError, RuntimeError) as ex:
                 for p in batch:
                     errors[p["id"]] = _short(str(ex).strip("'\""))
                 continue
@@ -760,11 +823,12 @@ class _Run:
     # -------------------------------------------------------------- all of it
 
     def go(self) -> None:
+        from undine.store import checkreport
         layout_cells, generated = self.layouts()
         for cell, e in self.cells.items():
             o = self.out[cell]
             if cell in generated:
-                why = "a PCell variant Undine generated: checked inside the cells that place it"
+                why = checkreport.GENERATED_WHY
                 o.update({"generated": True, "symbol": _na(why), "netlist": _na(why),
                           "drc": _na(why, deck=None, job=None), "lvs": _na(why, deck=None, job=None, match=None),
                           "specs": _na(why, results=[])})
@@ -829,7 +893,16 @@ def run(src, tree, cells: dict, static_problems: list[dict], opts: Options) -> d
     problem means nothing runs). Returns {state: done | incomplete | not_run, why?, started, seconds, jobs_dir, new,
     reused, parallel, timeout_s, pdk, deps, cells: {cell: its rows}, problems, warnings, scratch}. Ctrl-C
     (KeyboardInterrupt) goes through, after the jobs are stopped."""
+    from undine.store import checkreport
     t0 = time.time()
+    token = _SUBS.set(checkreport._path_subs(src))
+    try:
+        return _run(src, tree, cells, static_problems, opts, t0)
+    finally:
+        _SUBS.reset(token)
+
+
+def _run(src, tree, cells: dict, static_problems: list[dict], opts: Options, t0: float) -> dict:
     m = src.manifest
     base = {"started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)), "jobs_dir": jobs_dir_of(src),
             "new": 0, "reused": 0, "parallel": {"layout": opts.jobs, "simulations": None},

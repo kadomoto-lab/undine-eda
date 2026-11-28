@@ -134,6 +134,10 @@ def test_update_refreshes_the_copy_and_outdates_lvs(tmp_path):
     assert got["comp"]["do"] == "refreshed" and got["comp"]["placed_by"] == ["top"]
     assert got["unit"]["do"] == "refreshed" and got["unit"]["placed_by"] == ["comp", "top"]
     assert rf["failed"] == [] and rf["copies_more"] == 0
+    assert rf["refreshed_count"] == 2 and rf["kept_count"] == 0
+    # the update's used_by in a changeset only names the copies: the refresh after it says what became of them
+    assert "l/comp (layout) is a copy of ip/comp" in up["result"]["used_by"]
+    assert not any("not refreshed by this command" in u for u in up["result"]["used_by"])
     fr = provenance.freshness(srv, P, status)
     assert fr["fresh"] is False and "layout of l/top changed" in fr["changed"]
     g = cs.get("p", cid)
@@ -154,6 +158,63 @@ def test_update_refreshes_the_copy_and_outdates_lvs(tmp_path):
     assert {c["cell"] for c in out["dependencies"][1]["layout_copies"]} == {"comp", "unit"}
     # the real project is untouched
     assert srv.db("p", "l").layout.cell("comp") is None
+
+
+def test_a_copy_placed_before_the_changeset_requires_the_checks_above_it(tmp_path):
+    """A copy placed in the project before the update's changeset opened: the changeset has no verify slot until the
+    refresh, which changes the layout of the cell placing it (placed_by), so its DRC and LVS are required."""
+    root, srv, cs = pr._setup(tmp_path)
+    ip = _two_versions(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _place(TestClient(create_app(srv, None)), "p", "comp")
+    srv.db("p", "l").save()
+    cid = cs.create("p", "ip", "", "user")["id"]
+    assert {(v["lib"], v["cell"], v["kind"]) for v in cs.get("p", cid)["verify"]} == set()
+    up = _update(cs, cid, tmp_path)
+    assert _by_cell(up["refresh"])["comp"]["placed_by"] == ["top"]
+    slots = {(v["lib"], v["cell"], v["kind"]) for v in cs.get("p", cid)["verify"]}
+    assert {("l", "top", "lvs"), ("l", "top", "drc")} <= slots
+
+
+def test_a_layout_that_cannot_be_read_is_listed_without_machine_paths(tmp_path):
+    """A version whose layout file is no layout: the refresh lists it as failed, and what it says (committed with the
+    design in the project log, handed to agents) holds no path of this machine."""
+    from undine.home import home, store_root
+    root, srv, cs = pr._setup(tmp_path)
+    ip = _two_versions(tmp_path, files={"comp.oas": "not a layout\n"})
+    cid, P, cl = _open(srv, cs, ip, tmp_path)
+    _place(cl, P, "comp")
+    up = _update(cs, cid, tmp_path)
+    [f] = up["refresh"]["failed"]
+    assert f["dep"] == "ip" and f["error"].startswith("the versions' layouts could not be read")
+    log = (srv.project(P).path / "history" / f"{PROJECT_LOG}.jsonl").read_text()
+    [note] = [r for r in map(json.loads, log.splitlines()) if r.get("op") == "dep_refresh"]
+    assert note["refresh"]["failed"] == [f]
+    for path in {str(store_root()), str(home()), str(srv.project(P).path), str(tmp_path), str(Path.home())}:
+        assert path not in json.dumps(note) and path not in f["error"]
+    assert _tree(srv.db(P, "l").layout, "comp") == _tree(_ip_layout(100), "comp")
+
+
+def test_a_cut_listing_counts_every_copy(tmp_path, monkeypatch):
+    """The listing is cut at LISTED_COPIES, the counts are not: an update that refreshed every copy is adopted by the
+    one-click Update though copies were left out of the list, and nothing counts them as kept."""
+    monkeypatch.setattr(refresh, "LISTED_COPIES", 1)
+    root, srv, cs = pr._setup(tmp_path)
+    ip = _two_versions(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    cl = TestClient(create_app(srv, None))
+    _place(cl, "p", "comp")
+    srv.db("p", "l").save()
+    r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0"})
+    assert r.status_code == 200, r.text
+    out = r.json()
+    rf = out["refresh"]
+    assert len(rf["copies"]) == 1 and rf["copies_more"] == 1
+    assert rf["refreshed_count"] == 2 and rf["kept_count"] == 0
+    assert out["status"] == "applied" and "kept_open" not in out
+    text = csmod._refresh_text(rf)
+    assert "2 layout copies refreshed" in text and "kept" not in text
+    assert not any("not refreshed by this command" in u for u in out["result"]["used_by"])
 
 
 def test_edited_copy_is_listed_not_replaced(tmp_path):

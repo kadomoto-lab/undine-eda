@@ -658,7 +658,13 @@ export interface DepRefreshCopy {
 }
 export interface DepRefresh {
   copies: DepRefreshCopy[]; copies_more: number; unchanged: number; unused: { lib: string; cell: string }[];
+  // every copy's count, the ones cut from `copies` too (absent in a refresh recorded before they were)
+  kept_count?: number; refreshed_count?: number;
   failed: { lib?: string; dep?: string; error: string }[]; skipped?: string;
+}
+/** The copies a refresh kept as they were: every one, not only the listed ones (kept_count, else the listed kept ones). */
+export function keptCopies(f: DepRefresh | null | undefined): number {
+  return f?.kept_count ?? (f?.copies ?? []).filter((c) => c.do === "kept").length;
 }
 /** One dependency operation of a changeset as a person reviews it (store/depreview.py rows). Package text in it is
  * data from others (control characters taken out, cut). `checked` false: unchecked (no run of the changeset read the

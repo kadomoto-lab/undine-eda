@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Bot, Box, ChevronDown, ChevronRight, CircuitBoard, Cpu, Download, FileCode2, FileUp, FolderPlus, GitBranch, GitPullRequestArrow, LayoutDashboard, Library, Loader2, Lock, Package, PackagePlus, Plus, RefreshCw, Search, Shapes, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
 import { tabViewOf, type ChangeItem } from "./panels/changeItems";
 import type { GitStatus, LiveWriter, SymbolAffectedView, Writer } from "./api";
-import { api, ChatImage, CellInfo, ChangesetMerge, DepsStatus, LibraryInfo, PdkInfo, ProbeResult, ProjectInfo, ToolRecord, ViewKind } from "./api";
+import { api, keptCopies, ChatImage, CellInfo, ChangesetMerge, DepsStatus, LibraryInfo, PdkInfo, ProbeResult, ProjectInfo, ToolRecord, ViewKind } from "./api";
 import { incompatibleOf, keptChangesetOf, needsFetchOf, problemsOf, type DepAdd, type DepChangeset, type DepUpdate,
   type FetchPlan, type ResolvedDep, type TrustCounts } from "./api";
 import { LayoutEditor } from "./editors/LayoutEditor";
@@ -917,8 +917,7 @@ export function App() {
   /** An update whose changeset was kept open (the project places cells it renamed): the person reviews it there. */
   const renamesKept = (out: DepChangeset<DepUpdate>): boolean => {
     if (out.status === "open" && out.kept_open === "layout_copies") {     // copies left as they were: reviewed there
-      const n = (out.refresh?.copies ?? []).filter((c) => c.do === "kept").length + (out.refresh?.copies_more ?? 0)
-        + (out.refresh?.failed.length ?? 0);
+      const n = keptCopies(out.refresh) + (out.refresh?.failed.length ?? 0);
       setTimeout(async () => {
         if (await confirmDialog({ title: msg("app:dependency.copiesKeptTitle"), message: msg("app:dependency.copiesKept",
           { id: out.changeset, count: n }), okLabel: msg("app:review") })) setReviewId(out.changeset);
@@ -940,7 +939,7 @@ export function App() {
     if (renamed.length) lines.push("", msg("app:dependency.renamedCells"), ...renamed.map((x) => msg("app:dependency.renamedCell", { package: x.pkg ?? "", from: x.from, to: x.to })));
     if (out?.rewritten?.length) lines.push("", msg("app:dependency.rewrote", { cells: out.rewritten.map((x) => `${x.lib}/${x.cell}`).join(", ") }));
     const refreshed = (out?.refresh?.copies ?? []).filter((c) => c.do === "refreshed");
-    if (refreshed.length) lines.push("", msg("app:dependency.copiesRefreshed", { count: refreshed.length,
+    if (refreshed.length) lines.push("", msg("app:dependency.copiesRefreshed", { count: out?.refresh?.refreshed_count ?? refreshed.length,
       cells: refreshed.map((c) => `${c.lib}/${c.cell}`).join(", ") }));
     (out?.left ?? []).forEach((x) => lines.push(msg("app:dependency.rewroteLeft", { cell: `${x.lib}/${x.cell}`, instance: x.instance, why: x.why })));
     return lines;

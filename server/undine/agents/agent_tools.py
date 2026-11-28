@@ -26,7 +26,7 @@ from undine.store import index as ix
 from undine.schematics import netlist, schematic, xschem
 from undine.simulation import derived, specs as specsmod, spectrum
 from undine.simulation import sim
-from undine.store.changeset import CID, ChangesetError, Changesets
+from undine.store.changeset import CID, ChangesetError, Changesets, refresh_counts
 
 # Optional cap on the edits an agent may make in one changeset (counted in the changeset, so a new session does not
 # reset it). None by default: the changeset is reviewed before anything reaches the design.
@@ -4357,10 +4357,11 @@ def propose_dependency(c: ToolCtx, a: dict):
     rf = out.get("refresh")
     if rf:                                   # the layout copies of the old version: refreshed, or kept and why
         kept = [x for x in rf.get("copies") or [] if x.get("do") == "kept"]
+        n_refreshed, n_kept = refresh_counts(rf)
         hint["layout_copies"] = {
-            "refreshed": sum(1 for x in rf.get("copies") or [] if x.get("do") == "refreshed"),
+            "refreshed": n_refreshed,
             "kept": [{k: x.get(k) for k in ("lib", "cell", "why")} for x in kept[:5]],
-            "kept_count": len(kept) + (rf.get("copies_more") or 0), "failed": len(rf.get("failed") or []),
+            "kept_count": n_kept, "failed": len(rf.get("failed") or []),
             "note": "the layout copies of the old version this update refreshed in your working copy (run_checks on "
                     "the cells placing them), and those it kept as they were (get_changeset lists each with why)"}
     return {"state": "installed", "name": args["name"], **replaced, **hint,

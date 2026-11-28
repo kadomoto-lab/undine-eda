@@ -1678,12 +1678,16 @@ Differences from the text above, and additions:
 - A cell row's `placed_by` and the review's `used_by` are those at the review's time, like every kept review. The live
   references are `deps_renames`, read at each GET when an operation renamed cells.
 - The refresh of layout copies runs after the update's record, not with it: `_DepGuard` lets its locks go before
-  KLayout reads any layout. It then holds the changesets' lock (as a restore does, so a restore, an adopt or a discard
+  KLayout reads any layout. The two versions' trees (from the store, the record's lock entries) are read with no
+  lock held, so a large package never holds up other changesets or schematic writes; a tree that only the working
+  copy's install holds is read under the lock. It then holds the changesets' lock (as a restore does, so a restore, an adopt or a discard
   waits) and checks again that the changeset is open and the update still the last dependency record in effect with
   the working copy's lock as it left it; else it changes nothing (`skipped`). The update and the refresh are one
   operation (`live.operation_or_current`): the operation's `op.end` is a checkpoint, the record's `op.gseq` alone is
   not (`replaced_by` and the review files stay keyed by the record's gseq, the `dep_refresh` note by it too). A failed
-  refresh never fails the update: each library is listed in `failed`.
+  refresh never fails the update: each library is listed in `failed`, its error with the machine's paths (the
+  store, Undine's home, the project, the home directory) as placeholders, since the note is committed with the
+  design. `kept_count` and `refreshed_count` count every copy, so a listing cut at 50 never reads as copies kept.
 - A refresh record is no undo step: Undo stops at it in that cell (the lock moved with it, and the review's list
   would no longer be true); a restore takes it back with the update.
 - The browser's one-click Update adopts at once, so it keeps the changeset open (`kept_open: "layout_copies"`) when
@@ -1691,7 +1695,8 @@ Differences from the text above, and additions:
   copy in the project since the changeset opened is a merge conflict (409, the changeset kept open).
 - Only `dep_update` refreshes (a fetch's replay of an agent's update too), not `dep_add`, `dep_remove` or `pdk_set`.
   `lib update` and `pkg update` change the project directly and refresh nothing; `used_by` finds copies by their
-  origin (refresh.copies_by_origin: a `$1` copy too) and says *not refreshed by this command*.
+  origin (refresh.copies_by_origin: a `$1` copy too) and says *not refreshed by this command*. An update in a
+  changeset only names the copy there (`_DepGuard.refreshes_copies`): its `refresh` says what became of it.
 - A refreshed copy's own meta information (a PCell variant's parameters) is not refreshed.
 - Each schematic's rewrite is its own record, so Undo takes one file back. A symbol group (one Undo for all) needs a
   symbol as its source, and a rewrite has none.

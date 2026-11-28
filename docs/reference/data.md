@@ -379,7 +379,8 @@ in the consumer library's log, one record of the cells it brought in and one per
 the dependency record's operation (`opid`). Undo does not take such a record back, nor what came before it in that cell.
 The outcome is a note in the project log, `{"op": "dep_refresh", "args": {"name"}, "of": <the update record's gseq>,
 "refresh": {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, added?}],
-copies_more, unchanged, unused, failed, skipped?}, "effects": null}`, which no restore, undo or adopt reads as a change;
+copies_more, kept_count, refreshed_count, unchanged, unused, failed, skipped?}, "effects": null}` (a failure's `error`
+with the machine's paths as placeholders: the note is committed with the design), which no restore, undo or adopt reads as a change;
 a closed changeset's evidence keeps them in the manifest's `refresh` (by the update's gseq).
 
 ## Job provenance

@@ -230,14 +230,17 @@ busy です(409 の `busy`)。同じ依存への後の操作は待ちの操作�
  needs?: [{url, rev, commit, subdir, size, license, package, version}], needs_more?,
  recorded, review_state: stored | made | pending | failed, review_error?,
  refresh?: {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, placed_by_more?, added?}],
-            copies_more, unchanged, unused: [{lib, cell}], failed: [{lib?, dep?, error}], skipped?}}
+            copies_more, kept_count, refreshed_count, unchanged, unused: [{lib, cell}], failed: [{lib?, dep?, error}],
+            skipped?}}
 ```
 
 - `refresh`(changeset の中の更新): 作業コピー自身のライブラリにある古いバージョンのレイアウトのコピーがどうなったか
   (`Changesets._refresh_copies`)。`refreshed`(新しいバージョンのセルに置き換えた。`placed_by` はその上のセルで、その DRC と LVS の
   枠が必要になる。`added` はその下に持ち込んだセル、`name$1`)か、`why`(`edited`、`differs`、`other_version`、`removed`、
-  `renamed`、`held`、`no_old_tree`)と `text` を持つ `kept` で、残したものが先、多くても 50 件(`copies_more`)。`unused` はその後
-  どこからも置かれなくなったコピー、`failed` は新しくできなかったライブラリ(更新はそのまま)、`skipped` は新しくする前に依存関係が
+  `renamed`、`held`、`no_old_tree`)と `text` を持つ `kept` で、残したものが先、多くても 50 件(`copies_more`。`kept_count` と
+  `refreshed_count` は省いたものも含めたすべてのコピーの数)。`unused` はその後どこからも置かれなくなったコピー、`failed` は新しく
+  できなかったライブラリ(更新はそのまま。その `error` はこのマシンのパスを含まず、ストア、Undine のホーム、プロジェクト、ホーム
+  ディレクトリはプレースホルダーになる)、`skipped` は新しくする前に依存関係が
   また動いたとき。プロジェクトログの `dep_refresh` のメモから読み、証拠が残します(マニフェストの `refresh`)。
 - `packages`、`used_by`、`code` は操作の**レビュー**(`store/depreview.py`)です。操作の直後に、サーバーのロックの外で、効果の
   前後とストアから作り(木はストアのオブジェクトから読む)、changeset の worktree の隣に、操作ごとに、コードの一覧を作ったときの PDK

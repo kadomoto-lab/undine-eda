@@ -1002,7 +1002,8 @@ describe("the review of a dependency change", () => {
       copies: [{ lib: "l", cell: "amp", dep: "ip", from: "ip@1.0.0", to: "ip@1.1.0", do: "kept", why: "edited",
         text: "l/amp was edited since it was copied from ip@1.0.0: not replaced" },
       { lib: "l", cell: "comp", dep: "ip", from: "ip@1.0.0", to: "ip@1.1.0", do: "refreshed", placed_by: ["top"], added: ["unit$1"] }],
-      copies_more: 0, unchanged: 0, unused: [{ lib: "l", cell: "via" }], failed: [] } };
+      copies_more: 2, kept_count: 1, refreshed_count: 3, unchanged: 0, unused: [{ lib: "l", cell: "via" }],
+      failed: [{ lib: "m", dep: "ip", error: "WriteLocked: someone else writes" }] } };
     await open({ ...rec, deps: [update] });
     const box = within(screen.getAllByTestId("dep-row")[0]).getByTestId("dep-copies");
     expect(box.textContent).toContain(t("review:deps.copies"));
@@ -1012,6 +1013,8 @@ describe("the review of a dependency change", () => {
     expect(box.textContent).toContain(t("review:deps.copyAdded", { cells: "unit$1" }));
     expect(box.textContent).toContain("l/via");
     expect(box.textContent!.indexOf("l/amp")).toBeLessThan(box.textContent!.indexOf("l/comp"));
+    expect(box.textContent).toContain(t("review:deps.more", { count: 2 }));
+    expect(box.textContent).toContain(t("review:deps.copiesFailed", { text: "m: WriteLocked: someone else writes" }));
   });
 
   it("gives an agent's operation waiting for a fetch its Fetch button in its row", async () => {

@@ -374,7 +374,8 @@ Undo は `merge` の記録で止まります。[ライブ changeset](../design/l
 バージョンのものを入れる]}`、続けてレイアウトの `save` を、依存関係の記録と同じ操作(`opid`)で書きます。元に戻すはこの記録も、
 そのセルでそれより前のものも戻しません。結果はプロジェクトログのメモ `{"op": "dep_refresh", "args": {"name"}, "of": <更新の記録の
 gseq>, "refresh": {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, added?}], copies_more,
-unchanged, unused, failed, skipped?}, "effects": null}` で、復元、元に戻す、採用はこれを変更として読みません。閉じた changeset の
+kept_count, refreshed_count, unchanged, unused, failed, skipped?}, "effects": null}`(失敗の `error` のマシンのパスは
+プレースホルダー: このメモは設計と一緒にコミットされる)で、復元、元に戻す、採用はこれを変更として読みません。閉じた changeset の
 証拠はそれをマニフェストの `refresh`(更新の gseq で引く)に残します。
 
 <a id="job-provenance"></a>

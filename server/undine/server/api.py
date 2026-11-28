@@ -2663,8 +2663,8 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                 err.extra = {**(getattr(err, "extra", None) or {}), "changeset": cid}
                 raise err
             rf = refreshed.get("refresh") or {}
-            if not extra.get("kept_open") and (rf.get("failed") or rf.get("skipped") or rf.get("copies_more")
-                                               or any(c.get("do") == "kept" for c in rf.get("copies") or [])):
+            if not extra.get("kept_open") and (rf.get("failed") or rf.get("skipped")
+                                               or changesetmod.refresh_counts(rf)[1]):
                 extra["kept_open"] = "layout_copies"     # copies left as they were: for the person to review
             if extra.get("kept_open"):
                 return {"changeset": cid, "status": "open", "result": result, **extra, **refreshed,

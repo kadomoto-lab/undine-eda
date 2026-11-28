@@ -237,15 +237,17 @@ adopting a dependency change. A proposal a person's fetch installed is the row o
  needs?: [{url, rev, commit, subdir, size, license, package, version}], needs_more?,
  recorded, review_state: stored | made | pending | failed, review_error?,
  refresh?: {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, placed_by_more?, added?}],
-            copies_more, unchanged, unused: [{lib, cell}], failed: [{lib?, dep?, error}], skipped?}}
+            copies_more, kept_count, refreshed_count, unchanged, unused: [{lib, cell}], failed: [{lib?, dep?, error}],
+            skipped?}}
 ```
 
 - `refresh` (an update in the changeset): what became of the layout copies of the old version in the working copy's
   own libraries (`Changesets._refresh_copies`): `refreshed` (replaced by the new version's cell; `placed_by` the cells
   above it, whose DRC and LVS slots are required then; `added` the cells brought in under it, `name$1`) or `kept`
   with `why` (`edited`, `differs`, `other_version`, `removed`, `renamed`, `held`, `no_old_tree`) and `text`, kept
-  ones first, at most 50 (`copies_more`); `unused` the copies nothing places since; `failed` a library whose refresh
-  failed (the update stands); `skipped` when the dependencies moved again before the refresh ran. From the project
+  ones first, at most 50 (`copies_more`; `kept_count` and `refreshed_count` count every copy, the cut ones too);
+  `unused` the copies nothing places since; `failed` a library whose refresh failed (the update stands; its `error`
+  names no path of the machine: the store, Undine's home, the project and the home directory are placeholders); `skipped` when the dependencies moved again before the refresh ran. From the project
   log's `dep_refresh` note; the evidence keeps it (the manifest's `refresh`).
 - `packages`, `used_by` and `code` are the operation's **review** (`store/depreview.py`), made right after the
   operation and outside the server's locks, from the effect's before and after and the store (the trees read from the

@@ -214,6 +214,98 @@ def test_renames_compose_across_versions_and_a_downgrade_reports_them_backwards(
     assert code == 0 and "no reference to a renamed cell" in out
 
 
+def test_after_a_downgrade_the_printed_command_rewrites_the_references(tmp_path):
+    """Back from 1.1.0 (comp renamed comparator) to 1.0.0: only 1.1.0's manifest knows the rename, so `pkg update`
+    names `pkg renames NAME --from 1.1.0 --rewrite`, which rewrites the references the plain command cannot see."""
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"comp.sym": SYM})
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
+             renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
+    assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
+    sch = _top(store.get("p"), ("ip/comparator.sym", "x1"))
+    code, out = _run_cli(tmp_path, "pkg", "update", "p", "ip", "--version", "=1.0.0")
+    assert code == 0, out
+    cmd = "python -m undine pkg renames p ip --from 1.1.0 --rewrite"
+    assert f"run `{cmd}` to rewrite them" in out and "pkg renames p --rewrite" not in out
+    assert _run_cli(tmp_path, "pkg", "renames", "p")[1].strip().endswith("no reference to a renamed cell")
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p", "ip", "--from", "1.1.0")
+    assert code == 1 and "l/top x1: ip/comparator.sym -> ip/comp.sym (version 1.0.0)" in out
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p", "ip", "--from", "1.1.0", "--rewrite")
+    assert code == 0 and "rewrote 1 reference(s) in l/top" in out
+    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/comp.sym"]
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p", "ip", "--from", "9.9.9")
+    assert code != 0 and "9.9.9: not in the local copy of its index" in out
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--from", "1.1.0")
+    assert code != 0 and "--from is for one NAME" in out
+
+
+def test_package_text_in_the_terminal_has_no_control_characters(tmp_path):
+    """A pin name with an escape sequence (the package's symbol): the terminal gets it cleaned, as the review keeps
+    it."""
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"comp.sym": SYM})
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    _top(store.get("p"), ("ip/comp.sym", "x1"))
+    _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM + "B 5 0 0 5 5 {name=e\x1b[31mvil dir=in}\n"},
+             renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
+    code, out = _run_cli(tmp_path, "pkg", "update", "p", "ip")
+    assert code == 0, out
+    assert "its pins differ from comp's" in out and "\x1b" not in out
+
+
+def test_pkg_update_fetches_the_reports_and_shows_their_spec_results(tmp_path, monkeypatch):
+    w = _world(tmp_path)
+    one = _release(w, "1.0.0", {"bandgap.sym": SYM},
+                   report={"bandgap": [{"id": "s1", "status": "met", "value": 62.1, "margin": 2.1, "runs": []}]})
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    two = _release(w, "1.1.0", {"bandgap.sym": SYM},
+                   report={"bandgap": [{"id": "s1", "status": "met", "value": 61.0, "margin": 1.0, "runs": []}]})
+    by_url = {x["check"]["url"]: x["_report"] for x in (one, two)}
+    fetched = []
+
+    def fetch(check, **k):
+        fetched.append(check["url"])
+        return by_url[check["url"]]
+    monkeypatch.setattr(checkreport, "fetch", fetch)
+    code, out = _run_cli(tmp_path, "pkg", "update", "p", "ip")
+    assert code == 0, out
+    assert sorted(fetched) == sorted(by_url)
+    assert checkreport.in_store(one["check"]) and checkreport.in_store(two["check"])
+    assert "  spec     bandgap s1: met 62.1 -> met 61.0" in out
+
+
+def test_a_report_url_never_redirects_to_another_host_or_scheme(monkeypatch):
+    import urllib.request
+    handlers = []
+
+    class Opener:
+        def open(self, req, timeout=None):
+            raise checkreport.FetchError("stop")
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: (handlers.extend(a), Opener())[1])
+    with pytest.raises(checkreport.FetchError, match="stop"):
+        checkreport.fetch({"url": "https://example.invalid/r.json", "sha256": "0" * 64})
+    [h] = handlers
+    req = urllib.request.Request("https://example.invalid/r.json")
+    for to in ("http://example.invalid/r.json", "https://other.invalid/r.json", "file:///etc/passwd"):
+        with pytest.raises(checkreport.FetchError, match="another host or scheme"):
+            h().redirect_request(req, None, 302, "Found", {}, to)
+    assert h().redirect_request(req, None, 302, "Found", {}, "https://example.invalid/r2.json").full_url == \
+        "https://example.invalid/r2.json"
+
+
+def test_a_large_store_object_named_as_a_report_is_not_hashed(monkeypatch):
+    """An index line's check may name any store object (a package's GDS): its size is looked at before its hash."""
+    data = b"x" * 11
+    h = checkreport.keep(data, {"sha256": hashlib.sha256(data).hexdigest()})
+    monkeypatch.setattr(checkreport, "FETCH_MAX", 10)
+    monkeypatch.setattr(cas, "check_object", lambda *a, **k: (_ for _ in ()).throw(AssertionError("hashed")))
+    assert checkreport.stored({"sha256": h}, {}) == (None, "invalid: larger than a report may be")
+
+
 def test_spec_results_from_the_two_stored_reports(tmp_path, monkeypatch):
     def fetch(check, **k):
         raise AssertionError("a review never fetches")
@@ -439,6 +531,61 @@ def test_the_command_line_rewrite_is_refused_while_a_dependency_operation_runs(t
     assert sch.read_text() == before
     assert len(renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")) == 1
     assert "ip/comparator.sym" in sch.read_text()
+
+
+def _two_placing(tmp_path):
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"comp.sym": SYM})
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    a = _top(store.get("p"), ("ip/comp.sym", "x1"))
+    b = a.with_name("top2.sch")
+    b.write_text(a.read_text())
+    _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
+             renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
+    assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
+    return store, a, b, store.get("p").path / "history" / "l.jsonl"
+
+
+def test_a_failed_command_line_rewrite_keeps_another_processs_log_records(tmp_path, monkeypatch):
+    """The second schematic's record fails after a server appended to the same log: both schematics go back and only
+    the rewrite's own record leaves the log; the server's stays."""
+    from undine.store.oplog import OpLog
+    store, a, b, log = _two_placing(tmp_path)
+    was = (a.read_text(), b.read_text())
+    real, calls = OpLog.append, []
+
+    def append(self, rec):
+        calls.append(rec["op"])
+        if len(calls) == 2:
+            real(OpLog(self.path), {"op": "server_edit", "cell": "other", "view": "schematic"})
+            raise OSError("disk full")
+        return real(self, rec)
+    monkeypatch.setattr(OpLog, "append", append)
+    p = renamerefs.plan(store.get("p"))
+    assert len(p.refs) == 2
+    with pytest.raises(OSError, match="disk full"):
+        renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")
+    assert (a.read_text(), b.read_text()) == was
+    ops = [json.loads(x)["op"] for x in log.read_text().splitlines()] if log.is_file() else []
+    assert "server_edit" in ops and "rewrite_refs" not in ops
+
+
+def test_a_schematic_changed_under_the_command_line_rewrite_refuses_it(tmp_path, monkeypatch):
+    store, a, b, log = _two_placing(tmp_path)
+    real = renamerefs.rewritten
+
+    def rewritten(text, refs):                           # another writer saves top2 after it was read
+        if refs[0].cell == "top2":
+            b.write_text(b.read_text() + "* server\n")
+        return real(text, refs)
+    monkeypatch.setattr(renamerefs, "rewritten", rewritten)
+    p = renamerefs.plan(store.get("p"))
+    with pytest.raises(deps.DepsBusy, match="changed while"):
+        renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")
+    assert "ip/comp.sym" in a.read_text() and b.read_text().endswith("* server\n")
+    ops = [json.loads(x)["op"] for x in log.read_text().splitlines()] if log.is_file() else []
+    assert "rewrite_refs" not in ops
 
 
 def test_rewrite_leaves_dependencies_embedded_symbols_and_other_references(tmp_path):

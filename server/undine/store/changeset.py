@@ -2349,10 +2349,13 @@ class Changesets:
         from undine.store import renamerefs
         project = self._real_of(project)
         meta, prj = self._writable(project, cid)
+        from undine.store import resolve
         names = None if name is None else [name] if isinstance(name, str) else list(name)
-        for n in names or []:
+        g = resolve.lock_graph(deps.read_lock(prj.path) or {})
+        locked_names = {n for i in g.entries for n in g.names_of(i)}
+        for n in names or []:                        # a dependency, or a package the lock places (one it brought)
             spec = prj.library_specs().get(n)
-            if not (isinstance(spec, dict) and deps.is_dep(spec)):
+            if not (isinstance(spec, dict) and deps.is_dep(spec)) and n not in locked_names:
                 raise ValueError(f"{n} is not a dependency of the changeset's working copy")
         before = self._deps_before(self.changes(project, meta), None)
         with deps._deps_lock(prj.path, wait=False):

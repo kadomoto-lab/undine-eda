@@ -1440,20 +1440,28 @@ def test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten(tmp_path
 
 
 def test_rewrite_refs_refuses_the_baseline_and_another_writer(tmp_path):
+    """A changeset with a reference to rewrite: refused on its baseline (403), for a name that is no dependency (400)
+    and while another writer holds its lease (409, nothing written: the schematic and its log as they were)."""
     root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
     meta = cs.create("p", "x", "", "user")
-    cid = meta["id"]
+    cid, P = meta["id"], meta["preview"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
+    assert len(cs.get("p", cid)["deps_renames"]["refs"]) == 1
     cl = TestClient(create_app(srv, None))
     r = cl.post(f"/api/p/p~{cid}~base/changesets/{cid}/deps/rewrite-refs", json={})
     assert r.status_code == 403
     r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": "nope"})
     assert r.status_code == 400 and "not a dependency" in r.json()["detail"]
     srv.leases.acquire(cid, "mcp:other", "mcp")
-    top = srv.project(meta["preview"]).library("l").path / "top.sch"
+    top = srv.project(P).library("l").path / "top.sch"
     before = top.read_text()
     r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={})
     assert r.status_code == 409 and r.json().get("code") == "busy"
-    assert top.read_text() == before
+    assert top.read_text() == before and "ip/comp.sym" in before
+    assert not [x for x in srv.oplog(P, "l").read(limit=None) if x["op"] == "rewrite_refs"]
     assert cl.post("/api/p/p/changesets/nosuch/deps/rewrite-refs", json={}).status_code == 404
 
 
@@ -1575,6 +1583,30 @@ def test_one_click_update_with_renames_keeps_the_changeset_open(tmp_path):
     assert "ip/comparator.sym" in text and "ip/comp.sym" not in text
 
 
+def test_one_click_update_that_brings_a_package_too_rewrites_and_is_adopted(tmp_path):
+    """ip 1.1.0 renames comp and needs a new package bias: the update moves bias too (no project.json name), and
+    rewrite_refs still rewrites ip's references and adopts the update."""
+    root, srv, cs = _setup(tmp_path)
+    bias = _release(tmp_path / "bias", "1.0.0", {"bias.sym": SYM, "undine-package.toml":
+                                                 MANIFEST.replace('"ip"', '"bias"').format(v="1.0.0")})
+    ip = _release(tmp_path / "ip", "1.0.0", {"comp.sym": SYM})
+    _release(ip, "1.1.0", {"comp.sym": None, "comparator.sym": SYM,
+                           "undine-package.toml": MANIFEST.format(v="1.1.0") +
+                           '\n[renames]\n"1.1.0" = { comp = "comparator" }\n' +
+                           f'\n[dependencies]\nbias = {{ git = "{bias}", rev = "v1.0.0" }}\n'})
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
+    cl = TestClient(create_app(srv, None))
+    r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0",
+                                                 "rewrite_refs": True})
+    out = r.json()
+    assert r.status_code == 200 and out["status"] == "applied", r.text
+    assert [x["cell"] for x in out["rewritten"]] == ["top"]
+    lock = deps.read_lock(srv.project("p").path)
+    assert "bias" in json.dumps(lock.get("packages") or {})            # bias moved with it
+    assert "ip/comparator.sym" in (srv.project("p").library("l").path / "top.sch").read_text()
+
+
 def test_one_click_update_keeps_the_changeset_open_when_its_review_failed(tmp_path, monkeypatch):
     """The references are read from the working copy, not from the review: a review that failed (or is pending)
     does not let the update be adopted with ip/comp.sym still placed."""
@@ -1593,9 +1625,42 @@ def test_one_click_update_keeps_the_changeset_open_when_its_review_failed(tmp_pa
     assert deps.read_lock(srv.project("p").path)["libraries"]["ip"]["rev"] == "v1.0.0"      # not adopted
 
 
+def test_a_real_check_report_that_reaches_the_store_later_shows_its_spec_results(tmp_path):
+    """An update of a package from an index whose lines link check reports the store does not have: the review says
+    not_in_store; once the command line keeps the reports, the review is made again with the cell's spec results."""
+    from test_pkg_index import World
+    from test_pkg_update_report import SYM as RSYM
+    from test_pkg_update_report import _release as _ix_release
+    from undine.store import checkreport
+    w = World(tmp_path)
+    w.default()
+    one = _ix_release(w, "1.0.0", {"bandgap.sym": RSYM},
+                      report={"bandgap": [{"id": "s1", "status": "met", "value": 62.1, "margin": 2.1, "runs": []}]})
+    root, srv, cs = _setup(tmp_path)
+    meta = cs.create("p", "ip", "", "user")
+    cid = meta["id"]
+    lr = [tmp_path.resolve()]
+    cs.dep_op("p", cid, "add", {"name": "ip", "package": "ip"}, "user", "add", local_roots=lr)
+    two = _ix_release(w, "1.1.0", {"bandgap.sym": RSYM},
+                      report={"bandgap": [{"id": "s1", "status": "met", "value": 61.0, "margin": 1.0, "runs": []}]})
+    cs.dep_op("p", cid, "update", {"name": "ip"}, "user", "update", local_roots=lr)
+    up = cs.get("p", cid)["deps"][-1]
+    [pkg] = [x for x in up["packages"] if x["package"] == "ip"]
+    assert pkg["specs_state"] == {"from": "not_in_store", "to": "not_in_store"}
+    for line in (one, two):
+        checkreport.keep(line["_report"], line["check"])
+    up = cs.get("p", cid)["deps"][-1]
+    [pkg] = [x for x in up["packages"] if x["package"] == "ip"]
+    assert up["review_state"] == "made" and pkg["specs_state"] == {"from": "stored", "to": "stored"}
+    [cell] = pkg["cells"]
+    assert cell["cell"] == "bandgap" and cell["specs"] == [
+        {"id": "s1", "from": {"status": "met", "value": 62.1, "margin": 2.1},
+         "to": {"status": "met", "value": 61.0, "margin": 1.0}}]
+
+
 def test_a_check_report_that_reaches_the_store_later_remakes_the_review(tmp_path, monkeypatch):
-    """A kept review that found a version's check report missing is made again once the report is in the store (the
-    command line fetched it), so its spec results show."""
+    """A kept review that found a version's check report missing is made again once an object of the SHA-256 it
+    recorded is in the store (the spec results of a real report: the test above)."""
     from undine.store import checkreport
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)

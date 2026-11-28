@@ -65,6 +65,9 @@ def add_parser(sub) -> None:
     rn.add_argument("project")
     rn.add_argument("name", nargs="?", help="one dependency (default: every one)")
     rn.add_argument("--rewrite", action="store_true", help="rewrite them (recorded in the libraries' operation logs)")
+    rn.add_argument("--from", dest="from_version", metavar="VERSION", help="the version NAME was locked at before "
+                    "(a downgrade from it: the renames of the versions after the locked one, which only its "
+                    "manifest has)")
     rn.add_argument("--json", action="store_true", help="print them as JSON")
     for name, text in (("outdated", "locked versions against the newest"), ("tree", "the dependency tree as locked"),
                        ("lock", "resolve what the lock does not pin (as lib lock)")):
@@ -325,7 +328,7 @@ def _update(prj, args) -> None:
             print(f"~ {rv['error']}")
         for u in r["used_by"]:
             print(f"  used by  {u}")
-        _say_refs(prj, p, rows, dry, args.rewrite_refs)
+        _say_refs(prj, p, rows, dry, args.rewrite_refs, _downgraded(before["lock"], after["lock"]))
     if args.json:
         print(json.dumps(out if len(out) != 1 else out[0], indent=2, default=str))
 
@@ -402,27 +405,86 @@ def _cell_lines(pkg: dict) -> list[str]:
     return out
 
 
-def _say_refs(prj, p, rows: list[dict], dry: bool, rewrite: bool) -> None:
-    """The references to renamed cells: rewritten (rows), what a dry run would rewrite, or the command that does."""
+def _downgraded(before: dict | None, after: dict | None) -> dict[str, str]:
+    """{local name: the version it was locked at} for each name `after` locks at an older version than `before` did."""
+    from undine.store import resolve
+    from undine.store.semver import SemverError, Version
+
+    def by_name(lock):
+        g = resolve.lock_graph(lock or {})
+        return {n: e for i, e in g.entries.items() for n in g.names_of(i)}
+    was, now = by_name(before), by_name(after)
+    out = {}
+    for n, e in now.items():
+        vb, va = (was.get(n) or {}).get("version"), e.get("version")
+        try:
+            if isinstance(vb, str) and isinstance(va, str) and Version.parse(va) < Version.parse(vb):
+                out[n] = vb
+        except (SemverError, ValueError):
+            continue
+    return out
+
+
+def _say_refs(prj, p, rows: list[dict], dry: bool, rewrite: bool, downgraded: dict[str, str] | None = None) -> None:
+    """The references to renamed cells: rewritten (rows), what a dry run would rewrite, or the command that does (for
+    a downgraded name, `pkg renames NAME --from` the version before: only that version's manifest has the renames).
+    The package's text (cell names, pins) through depreview.data, as the review keeps it."""
+    from undine.store.renamerefs import _clean
     files = sorted({f"{r.lib}/{r.cell}" for r in p.refs})
     pairs = ", ".join(sorted({f"{r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym" for r in p.refs}))
     if rows:
-        print(f"rewrote {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})")
+        print(_clean(f"rewrote {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})"))
     elif p.refs and (dry or rewrite):
-        print(f"would rewrite {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})")
+        print(_clean(f"would rewrite {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})"))
     elif p.refs:
-        deps_ = ", ".join(sorted({r.dep for r in p.refs}))
+        deps_ = sorted({r.dep for r in p.refs})
         now = ", ".join(sorted({f"{r.dep}/{r.old}.sym is now {r.dep}/{r.new}.sym" for r in p.refs}))
-        print(f"~ {len(p.refs)} reference(s) to cells {deps_} renamed ({now}): run `python -m undine pkg renames "
-              f"{prj.name} --rewrite` to rewrite them")
+        down = {d: (downgraded or {}).get(d) for d in deps_}
+        cmds = [f"python -m undine pkg renames {prj.name} {d} --from {v} --rewrite" for d, v in down.items() if v]
+        if any(v is None for v in down.values()):
+            cmds.insert(0, f"python -m undine pkg renames {prj.name} --rewrite")
+        print(_clean(f"~ {len(p.refs)} reference(s) to cells {', '.join(deps_)} renamed ({now}): run "
+                     f"{' and '.join(f'`{c}`' for c in cmds)} to rewrite them"))
     for r in p.refs:
         if r.pins_differ:
-            print(f"~ {r.lib}/{r.cell} {r.instance}: its pins differ from {r.old}'s: {r.pins}; check the wiring")
-    for u in p.unknown:
+            print(f"~ {r.lib}/{r.cell} {r.instance}: its pins differ from {_clean(r.old)}'s: {_clean(r.pins)}; "
+                  "check the wiring")
+    for u in _clean(p.unknown):
         print(f"~ {u['dep']}/{u['from']}.sym is placed, but {u['dep']} renamed it to {u['to']}, which it lacks: "
               "not rewritten")
-    for o in p.other:
+    for o in _clean(p.other):
         print(f"~ {o['lib']}/{o['cell']} ({o['where']}): {o['text']}")
+
+
+def _from_lock(prj, name: str, version: str) -> dict:
+    """`pkg renames NAME --from VERSION`: the project's undine.lock with NAME's entry set to VERSION's (the local copy
+    of its index's line, the one whose tree the store holds), the `before` of a downgrade from VERSION."""
+    import copy
+
+    from undine.store import deps, locked, resolve
+    from undine.store import index as ix
+    lock = deps.read_lock(prj.path) or {}
+    g = resolve.lock_graph(lock)
+    id = next((i for i in g.entries if name in g.names_of(i)), None)
+    if id is None:
+        raise deps.DepError(f"{name} is not locked in {deps.LOCK}")
+    e = g.entries[id]
+    url, package = e.get("index"), e.get("package")
+    if not (isinstance(url, str) and isinstance(package, str)):
+        raise deps.DepError(f"--from is for a package from an index; {name} is not one")
+    try:
+        lines = [x for x in ix.Index(url, fetch=False).versions(package) if str(x.vers) == version]
+    except (ix.IndexReadError, ValueError) as err:
+        raise deps.DepError(f"{package}: cannot read the local copy of its index: {err}") from err
+    line = next((x for x in lines if locked._stored({"tree": x.tree}) is not None), None)
+    if line is None:
+        raise deps.DepError(f"{package} {version}: " + ("its tree is not in the store" if lines else
+                                                       "not in the local copy of its index"))
+    out = copy.deepcopy(lock)
+    table, key = g.keys[id]
+    entry = {k: v for k, v in e.items() if k != "sha"}
+    out[table][key] = {**entry, "version": str(line.vers), "commit": line.commit, "tree": line.tree}
+    return out
 
 
 def _renames(prj, args) -> int:
@@ -434,7 +496,10 @@ def _renames(prj, args) -> int:
     spec = prj.library_specs().get(args.name) if args.name is not None else None
     if args.name is not None and not (isinstance(spec, dict) and deps.is_dep(spec)):
         raise deps.DepError(f"{args.name} is not a dependency of {prj.name}")
-    p = renamerefs.plan(prj, [args.name] if args.name else None)
+    if args.from_version is not None and args.name is None:
+        raise deps.DepError("--from is for one NAME")
+    before = _from_lock(prj, args.name, args.from_version) if args.from_version is not None else None
+    p = renamerefs.plan(prj, [args.name] if args.name else None, before=before)
     rows = renamerefs.apply_direct(prj, p, "user", "pkg renames --rewrite") if args.rewrite and p.refs else []
     if args.json:
         print(json.dumps({**p.public(), **({"rewritten": rows} if rows else {})}, indent=2))
@@ -442,16 +507,19 @@ def _renames(prj, args) -> int:
     if not p.refs and not p.unknown and not p.other:
         print("no reference to a renamed cell")
         return 0
+    from undine.store.renamerefs import _clean
     for r in p.refs:
-        print(f"{r.lib}/{r.cell} {r.instance}: {r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym (version {r.version})")
+        print(_clean(f"{r.lib}/{r.cell} {r.instance}: {r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym "
+                     f"(version {r.version})"))
     if rows:
         print(f"rewrote {len(p.refs)} reference(s) in {', '.join(sorted({f'{r.lib}/{r.cell}' for r in p.refs}))}")
     elif p.refs:
-        print(f"`python -m undine pkg renames {prj.name}{' ' + args.name if args.name else ''} --rewrite` rewrites "
-              "them")
-    for u in p.unknown:
+        frm = f" --from {args.from_version}" if args.from_version else ""
+        print(f"`python -m undine pkg renames {prj.name}{' ' + args.name if args.name else ''}{frm} --rewrite` "
+              "rewrites them")
+    for u in _clean(p.unknown):
         print(f"~ {u['dep']}/{u['from']}.sym: renamed to {u['to']}, which {u['dep']} lacks: not rewritten")
-    for o in p.other:
+    for o in _clean(p.other):
         print(f"~ {o['lib']}/{o['cell']} ({o['where']}): {o['text']}")
     return 1 if p.refs and not rows else 0
 

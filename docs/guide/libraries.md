@@ -220,7 +220,8 @@ is another, `index` when it is not the default index):
   and fetches, prints the same report, and changes nothing. When the project places a cell the update renamed, it says
   so. `--rewrite-refs` sets those instances' symbol to the new name (recorded in the library's history, so Undo takes
   it back), and `pkg renames demo [NAME]` lists such references later (`--rewrite` rewrites them; it exits 1 while some
-  are left). With Undine running, prefer the review's **Rewrite references** in a changeset.
+  are left; after a downgrade, `pkg update` prints the `--from VERSION` to add). With Undine running, prefer the
+  review's **Rewrite references** in a changeset.
 - **Yanked versions.** A version its publisher yanked is skipped by every new resolution, but stays where it is
   locked; `lib status` warns about it.
 - **The graph.** `pkg tree demo` prints the dependencies as locked, `pkg why demo sar_common` the chains that bring a

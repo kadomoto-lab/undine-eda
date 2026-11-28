@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -292,17 +292,18 @@ def by_file(p: Plan) -> dict[tuple[str, str], list[Ref]]:
 
 def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None) -> tuple[list[dict], dict | None]:
     """Writes every schematic `p` rewrites, with one `rewrite_refs` record each in its library's log, together: the
-    files and the logs roll back together on a refused lease or a failure (symbolsync._rollback_files), and the records
-    are one operation (live.operation). `editors`: {(lib, cell): SchEditor}, held by the caller. Returns (rows
-    {lib, cell, instances, dep, from, to}, {gseq, opid} of the operation or None outside a changeset)."""
-    from undine.schematics import symbolsync, xschem
+    files and the logs roll back together on a refused lease or a failure (_rollback), a schematic another writer
+    changed since it was read refuses the rewrite (DepsBusy), and the records are one operation (live.operation).
+    `editors`: {(lib, cell): SchEditor}, held by the caller. Returns (rows {lib, cell, instances, dep, from, to},
+    {gseq, opid} of the operation or None outside a changeset)."""
+    from undine.schematics import xschem
     from undine.server import live
     from undine.store import oplog
     files = by_file(p)
-    plans, records = {}, {}
+    plans, records, read = {}, {}, {}
     for key, refs in sorted(files.items()):
         ed = editors[key]
-        before = ed._text()
+        before = read[key] = ed._text()
         text = rewritten(before, refs)
         deps_ = sorted({r.dep for r in refs})
         records[key] = {"op": OP, "args": {"dep": deps_[0] if len(deps_) == 1 else deps_,
@@ -317,14 +318,17 @@ def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None
     changed = [editors[k] for k in plans]
     for ed in changed:
         ed.log.guard()
-    paths = {ed.path for ed in changed} | {ed.log.path for ed in changed}
     opid = "op-" + uuid.uuid4().hex[:10]
-    with symbolsync._rollback_files(paths), live.operation(opid=opid) as committed:
+    with _rollback(changed) as appended, live.operation(opid=opid) as committed:
         for key, text in plans.items():
             ed = editors[key]
             ed.log.guard()
+            if ed._text() != read[key]:
+                from undine.store import deps
+                raise deps.DepsBusy(f"{key[0]}/{key[1]}.sch changed while its references were rewritten "
+                                    "(another writer): nothing was rewritten; run it again")
             ed.path.write_text(text)
-            ed.log.append(records[key])
+            appended.append((ed.log, ed.log.append(records[key])))
             ed._net_cache = None
     for ed in changed:                                     # the netlists follow (never fails the rewrite)
         ed.resolver.cache.clear()
@@ -334,6 +338,47 @@ def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None
                                                                                 for r in refs})}
             for k, refs in sorted(files.items())]
     return rows, ({"gseq": committed[0], "opid": opid} if committed else None)
+
+
+@contextmanager
+def _rollback(editors):
+    """On a failure, each schematic as it was and only this rewrite's records taken out of the logs (by seq, under
+    the log's flock): another process's records appended to the same log meanwhile (a server beside the command line)
+    are kept, which restoring a snapshot of the whole log would drop. Yields the list of (log, record) appended."""
+    originals = {ed.path: ed.path.read_bytes() if ed.path.is_file() else None for ed in editors}
+    had_log = {ed.log.path: ed.log.path.is_file() for ed in editors}
+    appended: list = []
+    try:
+        yield appended
+    except BaseException:
+        for path, data in originals.items():
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+        for log in {log for log, _ in appended}:
+            _drop(log.path, {rec["seq"] for lg, rec in appended if lg is log}, had_log.get(log.path, True))
+        raise
+
+
+def _drop(path: Path, seqs: set[int], created_before: bool = True) -> None:
+    import fcntl
+    import json
+    with path.open("r+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        kept = []
+        for line in fh.read().splitlines(keepends=True):
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                r = None
+            if not (isinstance(r, dict) and r.get("op") == OP and r.get("seq") in seqs):
+                kept.append(line)
+        fh.seek(0)
+        fh.write("".join(kept))
+        fh.truncate()
+        if not kept and not created_before:
+            path.unlink(missing_ok=True)
 
 
 def left(p: Plan) -> list[dict]:

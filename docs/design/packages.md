@@ -884,7 +884,7 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   | `pkg search TEXT`, `pkg info NAME[@VER]` | from the index clones |
   | `pkg add PROJECT NAME[@REQ] [--as LOCAL] [--index I]` | resolve, fetch (asks first), lock, install |
   | `pkg update PROJECT [NAME] [--to VER] [--dry-run]`, `pkg lock`, `pkg outdated`, `pkg tree`, `pkg why NAME` | `lock` re-resolves without fetching |
-  | `pkg renames PROJECT [NAME] [--rewrite]` | references to cells a dependency renamed (phase 5) |
+  | `pkg renames PROJECT [NAME] [--from VERSION] [--rewrite]` | references to cells a dependency renamed (phase 5) |
   | `pkg remove`, `pkg sync [--offline] [--from-vendor DIR]`, `pkg licenses` | `sync` installs the lock as it is |
   | `pkg vendor PROJECT DIR` | the locked trees and their licences, for a tapeout bundle |
   | `pkg init`, `pkg check`, `pkg pack`, `pkg publish`, `pkg yank NAME@VER` | publishing |
@@ -1587,9 +1587,9 @@ repository and index local, none touching GitHub):
   store/renamerefs.py, store/depreview.py, `checkreport.stored` / `spec_results` / `fetch` / `keep`,
   `deps.update(dry=True)`, `Changesets.rewrite_refs` and the changeset GET's `deps_renames`, `POST .../deps/rewrite-refs`,
   the one-click update's `rewrite_refs` and `kept_open`, the agent tool `rewrite_renamed_references`, `pkg update
-  [--dry-run] [--rewrite-refs] [--no-reports] [--json]` and `pkg renames [NAME] [--rewrite] [--json]`, the review's
-  cells, references and **Rewrite references** button in web/src/panels/DepReview.tsx, the Update dialogs' **Rewrite
-  references to renamed cells**). See [Cells across versions](#cells-across-versions). The required test is
+  [--dry-run] [--rewrite-refs] [--no-reports] [--json]` and `pkg renames [NAME] [--from VERSION] [--rewrite]
+  [--json]`, the review's cells, references and **Rewrite references** button in web/src/panels/DepReview.tsx, the
+  Update dialogs' **Rewrite references to renamed cells**). See [Cells across versions](#cells-across-versions). The required test is
   `test_pkg_review.py::test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten`. More tests are in
   `test_pkg_update_report.py` (the CLI report, a dry run that changes nothing, the rewrite from `pkg update
   --rewrite-refs` and `pkg renames --rewrite`, renames never cut, renames composed across versions and a downgrade's
@@ -1597,10 +1597,14 @@ repository and index local, none touching GitHub):
   review, the fetch's https and SHA-256 rules, symbol pins, a renamed and changed cell, a renamed layout compared with
   its cell renamed, swaps, a removed cell exported as the old manifest says, what a rewrite leaves alone, a rename to
   a cell the package lacks, the CLI's rewrite refused while a dependency operation runs, two processes' appends to one
-  log). The changeset tests are
+  log, the command a downgrade prints rewriting its references, package text cleaned for the terminal, reports
+  fetched and their spec results shown, the fetch's redirect rule, a large store object named as a report not hashed,
+  a failed rewrite keeping another process's log records, a schematic changed under the rewrite refusing it). The
+  changeset tests are
   in `test_pkg_review.py` (refusals, a downgrade rewritten back, an update taken back in the same changeset, Undo per
   schematic, pins that differ left to check,
-  the one-click update kept open or rewritten, kept open when its review failed, a review made again once its report is stored), the agent's in
+  the one-click update kept open or rewritten, rewritten when it moved a package it brought too, kept open when its
+  review failed, a review made again once its report is stored and showing that report's spec results), the agent's in
   `test_pkg_agents.py` and the web's in `ChangesPanel.test.tsx`.
 
 Still to build in phase 5: running the symbol and netlist checks, DRC with waivers and LVS in `pkg check` (KLayout,
@@ -1625,8 +1629,9 @@ Differences from the text above, and additions:
   changeset is kept open for review instead of adopted. Whether it does is read from the working copy, not from the
   review (one pending or failed says nothing), for every package the update moved.
 - The rewrite works from the state, not from the update. `pkg renames` therefore finds references after the fact,
-  but only those the locked manifest explains: after a downgrade, only a changeset or `pkg update` (which have the lock
-  from before) rewrite them.
+  but only those the locked manifest explains. A downgrade's renames are only in the newer version's manifest: a
+  changeset and `pkg update` have the lock from before, and `pkg renames NAME --from VERSION` (the version before,
+  its tree from the store) gives it back afterwards, which is what `pkg update` prints after a downgrade.
 - A cell row's `placed_by` and the review's `used_by` are those at the review's time, like every kept review. The live
   references are `deps_renames`, read at each GET when an operation renamed cells.
 - Each schematic's rewrite is its own record, so Undo takes one file back. A symbol group (one Undo for all) needs a
@@ -1634,8 +1639,11 @@ Differences from the text above, and additions:
 - The CLI writes the project's schematics and logs itself (`renamerefs.apply_direct`, the editors and logs held as a
   multi-file symbol edit holds them) under the project's dependency lock (refused while a dependency operation
   holds it). An operation log's append holds an flock on the log file from reading the last seq to the write, so the
-  CLI's records and a running server's never share a seq. With a server running, the review's button is still the
-  better way: the rewrite is reviewed before it reaches the project.
+  CLI's records and a running server's never share a seq. A schematic that changed after the rewrite read it (a
+  server's edit) refuses the rewrite, and a failed rewrite takes only its own records out of the logs, so a server's
+  records appended meanwhile stay. There is no lock a server's schematic edits share with the CLI, so the window
+  between that check and the write remains: with a server running, the review's button is the better way, and the
+  rewrite is reviewed before it reaches the project.
 
 ### Phase 6 status
 

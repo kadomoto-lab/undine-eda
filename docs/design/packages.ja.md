@@ -846,7 +846,7 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   | `pkg search TEXT`、`pkg info NAME[@VER]` | index の clone から |
   | `pkg add PROJECT NAME[@REQ] [--as LOCAL] [--index I]` | 解決し、取得し(先に尋ねる)、固定し、install する |
   | `pkg update PROJECT [NAME] [--to VER] [--dry-run]`、`pkg lock`、`pkg outdated`、`pkg tree`、`pkg why NAME` | `lock` は取得せずに解決し直す |
-  | `pkg renames PROJECT [NAME] [--rewrite]` | 依存が名前を変えたセルへの参照(段階 5) |
+  | `pkg renames PROJECT [NAME] [--from VERSION] [--rewrite]` | 依存が名前を変えたセルへの参照(段階 5) |
   | `pkg remove`、`pkg sync [--offline] [--from-vendor DIR]`、`pkg licenses` | `sync` は lock をそのまま install する |
   | `pkg vendor PROJECT DIR` | 固定した木とそのライセンス。テープアウトのバンドル用 |
   | `pkg init`、`pkg check`、`pkg pack`、`pkg publish`、`pkg yank NAME@VER` | 公開 |
@@ -1503,7 +1503,7 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   store/depreview.py、`checkreport.stored` / `spec_results` / `fetch` / `keep`、`deps.update(dry=True)`、
   `Changesets.rewrite_refs` と changeset の GET の `deps_renames`、`POST .../deps/rewrite-refs`、ワンクリックの更新の
   `rewrite_refs` と `kept_open`、エージェントのツール `rewrite_renamed_references`、`pkg update [--dry-run] [--rewrite-refs]
-  [--no-reports] [--json]` と `pkg renames [NAME] [--rewrite] [--json]`、web/src/panels/DepReview.tsx のレビューのセル、参照、
+  [--no-reports] [--json]` と `pkg renames [NAME] [--from VERSION] [--rewrite] [--json]`、web/src/panels/DepReview.tsx のレビューのセル、参照、
   **参照を書き換える** のボタン、更新のダイアログの **名前が変わったセルへの参照を書き換える**)。
   [バージョンをまたいだセル](#cells-across-versions)を参照。必須のテストは
   `test_pkg_review.py::test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten` です。ほかのテストは
@@ -1512,10 +1512,12 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   スペックの結果、ない報告、リンクのない報告、別の木の報告を示しレビューは取得しないこと、取得の https と SHA-256 の規則、
   シンボルのピン、改名して変わったセル、セルの名前を変えて比べる改名したレイアウト、入れ替え、古い manifest のとおりに公開と
   される消したセル、書き換えが触れないもの、パッケージにないセルへの改名、依存の操作の間は拒否される CLI の書き換え、
-  2 つのプロセスからの 1 つのログへの追記)、changeset のテストは `test_pkg_review.py`(拒否、ダウングレードで戻す書き換え、回路図ごとの
+  2 つのプロセスからの 1 つのログへの追記、ダウングレードが示すコマンドによる参照の書き換え、端末向けに整えたパッケージの文字、
+  取得した報告とそのスペックの結果、取得のリダイレクトの規則、報告として名指しされた大きなストアのオブジェクトをハッシュしないこと、
+  失敗した書き換えがほかのプロセスのログの記録を残すこと、書き換えの間に変わった回路図による拒否)、changeset のテストは `test_pkg_review.py`(拒否、ダウングレードで戻す書き換え、回路図ごとの
   元に戻す、同じ changeset の中で戻した更新、ピンの違う参照を確認に残すこと、確認のため開いたままにするワンクリックの更新と
-  書き換えるもの、レビューが失敗しても開いたままにすること、報告がストアに
-  入ってから作り直すレビュー)、エージェントのものは `test_pkg_agents.py`、web のものは `ChangesPanel.test.tsx` にあります。
+  書き換えるもの、一緒に持ち込んだパッケージも動かした更新の書き換え、レビューが失敗しても開いたままにすること、報告がストアに
+  入ってから作り直すレビューとその報告のスペックの結果)、エージェントのものは `test_pkg_agents.py`、web のものは `ChangesPanel.test.tsx` にあります。
 
 段階 5 でこれから作るもの: `pkg check` でのシンボルとネットリストの検証、免除つきの DRC と LVS の実行(KLayout で、ジョブの
 ルートを持たないサーバーを使う)、スペックの結果と semver の報告、`pkg publish` と `pkg yank`、index の CI(`pkg index check`
@@ -1538,7 +1540,9 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   changeset を採用せずに確認のため開いたままにします。そうするかどうかは、レビューではなく(保留中や失敗したレビューは何も
   言わない)作業コピーから、更新が動かしたすべてのパッケージについて読みます。
 - 書き換えは更新からではなく状態から行います。そのため `pkg renames` は後からでも参照を見つけますが、見つけるのは固定した
-  manifest で説明できるものだけです。ダウングレードの後は、前の lock を持つ changeset と `pkg update` だけが書き換えます。
+  manifest で説明できるものだけです。ダウングレードの改名は新しいほうのバージョンの manifest にしかありません。changeset と
+  `pkg update` は前の lock を持ち、後からは `pkg renames NAME --from VERSION`(前のバージョン。その木はストアから)がそれを
+  与えます。ダウングレードの後に `pkg update` が示すのはこのコマンドです。
 - セルの行の `placed_by` とレビューの `used_by` は、保存したどのレビューとも同じく、レビューを作ったときのものです。今の参照は
   `deps_renames` で、操作がセルの名前を変えたとき GET のたびに読みます。
 - 回路図ごとの書き換えはそれぞれ 1 つの記録なので、元に戻すは 1 つのファイルを戻します。シンボルのグループ(まとめて 1 回で
@@ -1546,8 +1550,10 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
 - CLI はプロジェクトの回路図とログを自分で書きます(`renamerefs.apply_direct`。複数ファイルのシンボルの編集と同じように
   エディタとログを押さえる)。そのときプロジェクトの依存のロックを持ちます(依存の操作が持っている間は拒否)。操作ログへの
   追記は、最後の seq を読んでから書くまでログのファイルに flock を持つので、CLI の記録と動いているサーバーの記録が同じ seq に
-  なることはありません。それでも、サーバーが動いているときはレビューのボタンを使うほうがよいです。書き換えがプロジェクトに
-  入る前にレビューされます。
+  なることはありません。書き換えが読んだ後に変わった回路図(サーバーの編集)は書き換えを拒否し、失敗した書き換えはログから
+  自分の記録だけを取り除くので、その間にサーバーが追記した記録は残ります。サーバーの回路図の編集と CLI が共有するロックは
+  ないので、その確認と書き込みの間の隙間は残ります。サーバーが動いているときはレビューのボタンを使うほうがよいです。書き換えが
+  プロジェクトに入る前にレビューされます。
 
 <a id="decisions"></a>
 <a id="open-questions"></a>

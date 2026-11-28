@@ -45,6 +45,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 from pathlib import Path
@@ -570,11 +571,17 @@ def stored(check: dict | None, entry: dict) -> tuple[dict | None, str]:
         return None, "invalid: the line's SHA-256 is not one"
     if not p.is_file():
         return None, "not_in_store"
-    if not cas.check_object(h, repair_mode=True):
+    try:
+        st = p.lstat()                              # the size first: the line's hash may name any object (a GDS)
+    except OSError as e:
+        return None, f"invalid: cannot read it ({e})"
+    if not stat.S_ISREG(st.st_mode):
+        return None, "invalid: the store's copy is damaged"
+    if st.st_size > FETCH_MAX:
+        return None, "invalid: larger than a report may be"
+    if not cas.check_object(h, size=st.st_size, repair_mode=True):
         return None, "invalid: the store's copy is damaged"
     try:
-        if p.stat().st_size > FETCH_MAX:
-            return None, "invalid: larger than a report may be"
         raw = p.read_bytes()
     except OSError as e:
         return None, f"invalid: cannot read it ({e})"

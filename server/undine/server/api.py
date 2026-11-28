@@ -2565,7 +2565,8 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         if plan is None or not plan.refs:
             return out
         if req.rewrite_refs:
-            rw = changesets.rewrite_refs(real, cid, moved, actor,
+            # the names whose cells are placed (a package the update moved along can be no project.json name)
+            rw = changesets.rewrite_refs(real, cid, sorted({r.dep for r in plan.refs}), actor,
                                          req.reason or f"follow the cells {req.name} renamed")
             out |= {"rewritten": rw["rewritten"], "left": rw["left"]}
             plan = changesets.renamed_plan(real, cid, moved)

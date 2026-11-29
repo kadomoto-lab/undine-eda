@@ -492,3 +492,5 @@ def test_a_format_that_names_a_pin_the_symbol_lacks_is_read_as_that_pin_or_refus
         r = schematic.spice(tmp_path / f"tb_{name}.sch", res, top_subckt=False, mode="lvs")
         assert line in r.text and not [w for w in r.warnings if "format" in w], (r.text, r.warnings)
     assert schematic._format_pins("@name @@A[3] @@Y", ("A[3:0]", "Y")) == ({}, ())    # a bus bit is not judged
+    # nor is a bus pin a token's partner: @@D stays unpaired, though D is a prefix of D[3:0]
+    assert schematic._format_pins("@name @@D @@Y", ("D[3:0]", "Y")) == ({}, ("D",))

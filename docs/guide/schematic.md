@@ -84,12 +84,13 @@ every edit of the drawing keeps up to date and which the netlisters, LVS and the
   naming a net that nothing of the schematic is on (no pin, port or label, no node of a code block such as
   `Vdd vdd 0 1.8`; one left at its default `VPWR`, a misspelt `vdd`) is listed among the schematic's warnings, and
   the netlist's. Names compare without case, as in SPICE.
-- **A format that names a pin the symbol lacks.** A symbol's `format` writes each pin's net as `@@<pin>`. A token
-  that names no pin of the symbol is written as nothing by Xschem, and the line loses a node. The PDK's `nand4b_*`
-  write `@@A` for their pin `A_N` (`nand4bb_*`: `@@A @@B` for `A_N`, `B_N`): when the tokens that name no pin and the
-  pins no token names are as many, each token the start of its pin's name, Undine writes that pin's net there and
-  says so among the netlist's warnings. A token it cannot pair is a warning in a simulation netlist and is refused in
-  an LVS one, where the line would compare wrongly. Xschem's own backend writes the line as Xschem does.
+- **A format that names a pin the symbol lacks.** A symbol's `format` writes each pin's net as `@@<pin>`. A token that
+  names no pin of the symbol is written as nothing by Xschem, and the line loses a node. The PDK's `nand4b_*` write
+  `@@A` for their pin `A_N` (`nand4bb_*`: `@@A @@B` for `A_N`, `B_N`): when the tokens that name no pin and the pins no
+  token names are as many, each token the start of its pin's name, Undine writes that pin's net there and says so among
+  the netlist's warnings (a bus pin such as `D[3:0]` is never such a pin). A token it cannot pair is a warning in a
+  simulation netlist and is refused in an LVS one, where the line would compare wrongly. Xschem's own backend writes the
+  line as Xschem does.
 
 Moving symbols and wires changes the schematic file only; the netlist changes only when the circuit does.
 

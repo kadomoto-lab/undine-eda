@@ -266,14 +266,15 @@ def _format_pins(fmt: str, pins: tuple[str, ...]) -> tuple[dict[str, str], tuple
     tokens left with no pin). Xschem writes such a token as nothing, and the line loses a node: sky130's nand4b_*
     write @@A for their pin A_N, nand4bb_* @@A @@B for A_N / B_N. When the tokens naming no pin and the pins no token
     names (in their orders) are as many, each token a prefix of its pin, each stands for that pin. A bit of a bus
-    (@@A[3]) is not judged here, nor are the tokens of a format with @pinlist."""
+    (@@A[3]) is not judged here, and a bus pin (D[3:0]) is no token's partner: @@D is left with no pin; nor are the
+    tokens of a format with @pinlist judged."""
     toks = [m.group(2) for m in _FMT_TOKEN.finditer(fmt) if m.group(2)]
     have = set(pins)
     loose = list(dict.fromkeys(t for t in toks if t not in have and "[" not in t))
     if not loose:
         return {}, ()
     named = set(toks)
-    free = [p for p in pins if p not in named]
+    free = [p for p in pins if p not in named and "[" not in p]      # a bus pin is no token's partner
     if "@pinlist" not in fmt and len(loose) == len(free) and all(p.startswith(t) for t, p in zip(loose, free)):
         return dict(zip(loose, free)), ()
     return {}, tuple(loose)

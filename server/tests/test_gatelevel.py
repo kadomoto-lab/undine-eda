@@ -3,6 +3,7 @@ schematic), flow configurations proposed in a changeset (write_flow, FlowEditor)
 cells (stdcells.py), and Verilator with the PDK's cell models (lint_rtl / run_rtl_sim of a gate-level netlist)."""
 import dataclasses
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -571,6 +572,104 @@ def test_klayout_lvs_of_ports_driven_by_a_tie_cell_matches_and_a_port_shorted_to
     assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
     st, log = _std_lvs(layout(), sch, pdk=_sky_with(mark=()))
     assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
+
+
+@needs_sky
+def test_the_lvs_copy_keeps_each_standard_cells_implants_inside_it():
+    """or4b_2 in a row, a decap_3 in the mirrored row above it: the decap's psdm reaches 0.19 um into the or4b_2's
+    p-diffusion. The LVS copy trims every standard cell's psdm / nsdm to its outline (areaid.sc) and its own diff /
+    tap; its wells, its implant over its own diffusion, a user cell and the layout itself stay as they are."""
+    from undine.pdks.pdkprofile import StdcellLvs
+    assert StdcellLvs(mos="x").clip == () and StdcellLvs(mos="x").outline == ""          # no PDK trims by default
+    rules = SKY.profile.stdcell_lvs
+    assert rules.outline == "areaid.sc" and rules.clip == ("psdm", "nsdm")
+    ly, top, at = _std_layout([(0, False, ["or4b_2"]), (2.72, True, ["decap_3"])])
+    mine = ly.create_cell("mine")                      # a user cell's psdm beyond its own shapes stays
+    mine.shapes(ly.layer(94, 20)).insert(kdb.Box(-500, -500, 2000, 2000))
+    mine.shapes(ly.layer(65, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+    top.insert(kdb.CellInstArray(mine.cell_index(), kdb.Trans(20000, 0)))
+    out = stdcells.layout_for_lvs(ly, "blk", SKY)
+    reg = lambda lay, c, ld: kdb.Region(lay.cell(c).shapes(lay.find_layer(*ld)))        # noqa: E731
+    psdm, nsdm, nwell, diff, sc = (94, 20), (93, 44), (64, 20), (65, 20), (81, 4)
+    over = reg(ly, "sky130_fd_sc_hd__decap_3", psdm) & reg(ly, "sky130_fd_sc_hd__or4b_2", diff).transformed(
+        kdb.Trans(kdb.Trans.M0, 0, 5440))              # the decap's psdm over the or4b_2's diffusion, as drawn
+    assert not over.is_empty()
+    for c in ("sky130_fd_sc_hd__or4b_2", "sky130_fd_sc_hd__decap_3"):
+        for imp in (psdm, nsdm):
+            assert (reg(out, c, imp) - reg(out, c, sc)).is_empty(), (c, imp)
+            assert not (reg(ly, c, imp) - reg(ly, c, sc)).is_empty() or imp == nsdm     # the layout is untouched
+        assert (reg(out, c, nwell) ^ reg(ly, c, nwell)).is_empty()                     # wells as drawn
+    for imp in (psdm, nsdm):
+        c = "sky130_fd_sc_hd__or4b_2"
+        assert ((reg(out, c, diff) & reg(out, c, imp)) ^ (reg(ly, c, diff) & reg(ly, c, imp))).is_empty()
+    assert (reg(out, "mine", psdm) ^ reg(ly, "mine", psdm)).is_empty()
+    # every hd cell with an outline keeps its implant over its own diffusion and tap
+    gds = kdb.Layout()
+    gds.read(str(SKY.root / "libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds"))
+    lib = kdb.Layout()
+    lib.dbu = gds.dbu
+    t = lib.create_cell("lib")
+    names = sorted(c.name for c in gds.each_cell() if c.name.startswith("sky130_fd_sc_hd__") and c.child_cells() == 0
+                   and not kdb.Region(c.shapes(gds.find_layer(*sc))).is_empty())
+    for i, name in enumerate(names):
+        c = lib.create_cell(name)
+        c.copy_tree(gds.cell(name))
+        t.insert(kdb.CellInstArray(c.cell_index(), kdb.Trans(0, i * 10000)))
+    trimmed = stdcells.layout_for_lvs(lib, "lib", SKY)
+    lost = []
+    for name in names:
+        if re.search(rules.physical, name):
+            continue                                   # their diffusion leaves the copy
+        for imp in (psdm, nsdm):
+            for act in (diff, (65, 44)):
+                before = reg(lib, name, act) & reg(lib, name, imp)
+                if not (before ^ (reg(trimmed, name, act) & reg(trimmed, name, imp))).is_empty():
+                    lost.append((name, imp, act))
+    assert len(names) > 300 and lost == [], lost[:10]
+
+
+def _row_of(cells, above, pdk=None):
+    """LVS of a row of `cells` (hd names; each logic cell's li1 pin labels copied to the top as <pin><k>, its
+    supplies vdd / vss) under a mirrored row of the cells `above`, against the schematic of the logic cells."""
+    ly, top, at = _std_layout([(0, False, cells), (2.72, True, above)])
+    gds = kdb.Layout()
+    gds.read(str(SKY.root / "libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds"))
+    spice = stdcells.definitions(SKY.root / "libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice")
+    sup = {"VPWR": "vdd", "VPB": "vdd", "VGND": "vss", "VNB": "vss"}
+    li, m1 = ly.layer(67, 5), ly.layer(68, 5)
+    lines, ports = [], []
+    for k, name in enumerate(cells):
+        full = f"sky130_fd_sc_hd__{name}"
+        if re.search(SKY.profile.stdcell_lvs.physical, full):
+            continue
+        g = gds.cell(full)
+        for sh in g.shapes(gds.find_layer(67, 5)).each():
+            if sh.is_text():
+                top.shapes(li).insert(kdb.DText(f"{sh.text_string.lower()}{k}", at[0, name] + sh.dtext.x, sh.dtext.y))
+        pins = spice[full.lower()][0]
+        nets = [sup.get(p, f"{p.lower()}{k}") for p in pins]
+        ports += [n for n in nets if n not in sup.values()]
+        lines.append(f"x{k} {' '.join(nets)} {full}")
+    for t, py in (("vdd", 2.72), ("vss", 0)):
+        top.shapes(m1).insert(kdb.DText(t, 0.23, py))
+    sch = f".subckt blk {' '.join(ports)} vdd vss\n" + "\n".join(lines) + "\n.ends\n"
+    return _std_lvs(ly, sch, pdk=pdk)
+
+
+@needs_sky
+@pytest.mark.skipif(not tools.find("klayout"), reason="KLayout is not installed")
+def test_klayout_lvs_of_an_or4b_and_a_scan_flop_under_a_mirrored_row_matches():
+    """or4b_2 and sdfrtp_1 in a row, decap_3s in the mirrored row above: each decap's psdm overlaps the p-diffusion at
+    their top. Deep LVS builds their PFETs in the parent unless the copy trims the implants: then each cell matches
+    as itself."""
+    cells, above = ["tapvpwrvgnd_1", "or4b_2", "sdfrtp_1", "tapvpwrvgnd_1"], ["decap_3"] * 11
+    status = lambda st: {c["layout"]: c["status"] for c in st["summary"]["circuits"]}     # noqa: E731
+    st, log = _row_of(cells, above)
+    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), log)
+    assert status(st)["sky130_fd_sc_hd__or4b_2"] == status(st)["sky130_fd_sc_hd__sdfrtp_1"] == "Match"
+    st, log = _row_of(cells, above, pdk=_sky_with(clip=()))      # as drawn: the PFETs move to the parent
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
+    assert status(st)["sky130_fd_sc_hd__or4b_2"] == status(st)["sky130_fd_sc_hd__sdfrtp_1"] == "NoMatch"
 
 
 @needs_sky

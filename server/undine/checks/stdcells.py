@@ -20,9 +20,12 @@ cell one net per pin (a symbol whose format lost a node), never padded.
 The layout: a copy of it, in which the labels the profile names (`drop_labels`, sky130's pwell VNB) are taken out of
 the standard cells, the shapes of each `mark` source layer inside them (sky130's poly.short, Magic's rmp, on conb_1's
 resistors) are drawn on its target layer too (poly.res, the deck's resistor marker; the PDK's cells only, never a
-user cell), and the cells a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode:
-`physical`) lose their devices (`strip` layers: diffusion and poly) and keep their wells, taps and rails, so the
-n-wells of a row still reach their taps and nothing the schematic does not have is compared.
+user cell), each cell's implants (`clip`: psdm / nsdm) are kept inside its outline (areaid.sc) and over its own
+diffusion and tap, so that one cell's implant reaching into the abutting row does not change how its neighbour is
+extracted (KLayout's deep mode builds the transistors of an or4b_2 whose p-diffusion a psdm from above overlaps in
+the parent, which then does not match), and the cells a place-and-route run adds for the layout alone (fill, tap,
+decap, antenna diode: `physical`) lose their devices (`strip` layers: diffusion and poly) and keep their wells, taps
+and rails, so the n-wells of a row still reach their taps and nothing the schematic does not have is compared.
 """
 from __future__ import annotations
 
@@ -317,10 +320,23 @@ def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
     drop = [li for li in (find(n) for n in rules.drop_labels) if li is not None]
     strip = [li for li in (find(n) for n in rules.strip) if li is not None]
     mark = [(src, ly.layer(*layers[dst])) for s, dst in rules.mark if (src := find(s)) is not None]
+    outline = find(rules.outline) if rules.outline else None
+    clip = [li for li in (find(n) for n in rules.clip) if li is not None] if outline is not None else []
+    own = [li for li in (find(n) for n in ("diff", "tap")) if li is not None]
     phys = re.compile(rules.physical, re.I)
     for c in ly.each_cell():
         if not pdk.profile.stdcell(c.name):
             continue
+        if clip and c.child_cells() == 0 and not (box := kdb.Region(c.shapes(outline))).is_empty():
+            keep = box + sum((kdb.Region(c.shapes(li)) for li in own), kdb.Region())
+            for li in clip:
+                shapes = c.shapes(li)
+                texts = [s.text for s in shapes.each() if s.is_text()]
+                kept = kdb.Region(shapes) & keep
+                shapes.clear()
+                shapes.insert(kept)
+                for t in texts:
+                    shapes.insert(t)
         for li in drop:
             for sh in [x for x in c.shapes(li).each() if x.is_text()]:
                 c.shapes(li).erase(sh)

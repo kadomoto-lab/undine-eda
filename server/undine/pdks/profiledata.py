@@ -423,11 +423,13 @@ class _Reader:
             s, sp = p.stdcell_lvs, path + ["stdcell_lvs"]
             for k in ("mos", "resistor", "short", "physical"):
                 self.regex(getattr(s, k), sp + [k])
-            for j, pair in enumerate(s.mark):
-                for i, name in enumerate(pair):
-                    if name not in p.layers:
-                        raise self.err(sp + ["mark", j, i], f"{name!r} is not a layer of this profile",
-                                       "name a key of [profile.layers]")
+            names = [(["mark", j, i], name) for j, pair in enumerate(s.mark) for i, name in enumerate(pair)]
+            names += [(["outline"], s.outline)] if s.outline or s.clip else []      # clip trims to the outline
+            names += [(["clip", j], name) for j, name in enumerate(s.clip)]
+            for where, name in names:
+                if name not in p.layers:
+                    raise self.err(sp + where, f"{name!r} is not a layer of this profile",
+                                   "name a key of [profile.layers]")
             for j, (pat, _) in enumerate(s.rename):
                 self.regex(pat, sp + ["rename", j, 0])
         if p.pcell_lib is not None:

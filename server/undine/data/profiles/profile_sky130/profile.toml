@@ -213,11 +213,16 @@ params = "bjt_emitters"
 # poly resistors (res_generic_po, 0.48 x 0.045 um) carry poly.short (66/15, Magic's rmp), and the deck extracts
 # res_generic_po only on poly.res (66/13): the LVS copy marks them, so both sides compare the two resistors and HI / LO
 # stay nets of their own (a port driven by a tie cell matches); a flop has two VNB labels on the pwell (64/59) that
-# only the deck's inductors and vpp capacitors connect to (must-connect error otherwise)
+# only the deck's inductors and vpp capacitors connect to (must-connect error otherwise); each cell draws its psdm
+# 0.19 um past its top edge and its nsdm past its bottom one, into the mirrored row's cell, whose transistors KLayout's
+# deep extraction then builds in the parent where the psdm meets p-diffusion (or4b_2, sdfr*): the LVS copy keeps the
+# implants inside the cell's areaid.sc (and over its own diff / tap)
 [profile.stdcell_lvs]
 mos = 'sky130_fd_pr__(special_)?[np]fet\w*'
 resistor = 'sky130_fd_pr__res_generic_po'
 mark = [["poly.short", "poly.res"]]
+outline = "areaid.sc"
+clip = ["psdm", "nsdm"]
 rename = [["special_nfet", "nfet"]]
 scale = 1e-06
 drop_labels = ["pwell.label"]

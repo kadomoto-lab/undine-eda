@@ -950,6 +950,11 @@
       "poly.res"
      ]
     ],
+    "outline": "areaid.sc",
+    "clip": [
+     "psdm",
+     "nsdm"
+    ],
     "rename": [
      [
       "special_nfet",

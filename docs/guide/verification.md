@@ -55,7 +55,7 @@ placed by hand) is checked against a schematic of them. The schematic's netlist 
 them, so Undine adds each cell it calls from the library's SPICE file (`sky130_fd_sc_hd.spice`): its transistors as
 elements the deck compares with the layout's (`special_nfet_01v8` as `nfet_01v8`, as the deck reads it; W and L in
 um), and the reference's parallel fingers combined as the deck combines the layout's (`schematic_simplify`). The deck
-compares the cells one by one and then how they are wired. Three things in the layout would otherwise not match:
+compares the cells one by one and then how they are wired. Four things in the layout would otherwise not match:
 
 - *Tie cells.* `conb_1` drives HI and LO through two small poly resistors (`res_generic_po`, 0.48 x 0.045 um, VPWR
   to HI and LO to VGND). The cell marks them with `poly.short` (66/15, Magic's resistor layer), while the deck
@@ -70,6 +70,12 @@ compares the cells one by one and then how they are wired. Three things in the l
   schematic draws as well (a decap, an antenna diode): a run adds more of the same cells, so they are not compared.
 - *Pwell labels.* A flop has two `VNB` labels on its pwell (64/59) that nothing the deck connects joins (an error
   that stops the extraction). They are left out of the standard cells.
+- *Implants of the next row.* Each cell draws its psdm 0.19 um past its top edge and its nsdm past its bottom edge,
+  into the cell of the mirrored row next to it. Where that psdm meets a neighbour's p-diffusion (`or4b_2`, the scan
+  flops `sdfrbp_*`, `sdfrtn_1`, `sdfrtp_*`), KLayout's hierarchical extraction builds that cell's PFETs in the
+  macro instead of in the cell, and the cell does not match. In the copy LVS reads, each cell's psdm and nsdm are kept
+  inside its outline (`areaid.sc`, 81/4) and over its own diffusion and taps, so a cell is extracted the same in
+  every placement. Wells are left as drawn, and DRC reads the layout as drawn.
 
 The layout file is not changed: this is the copy LVS reads. The rules are the profile's `stdcell_lvs`. A cell that the
 PDK has no SPICE of (a cell in a file of its own, such as `sky130_ef_sc_hd__decap_12.spice`, is found there), or one

@@ -80,13 +80,19 @@ class StdcellLvs:
     `drop_labels` inside standard cells (sky130's pwell VNB: two per flop, joined by nothing the deck connects) are
     left out, `mark` ((source, target) profile layer names) draws the source layer's shapes inside the standard
     cells on the target layer as well (sky130: conb_1's poly.short, Magic's rmp, as poly.res, the deck's resistor
-    marker), and the cells a place-and-route run adds for the layout alone (`physical`, a regex of names: fill, tap,
-    decap, antenna diode) lose their `strip` layers (their devices: a decap's transistors, a diode) and keep their
-    wells and rails."""
+    marker), each standard cell's `clip` layers (its implants: sky130's psdm / nsdm) are kept only inside its `outline`
+    layer (the cell's boundary: sky130's areaid.sc) and over its own diffusion and tap (profile layers diff / tap), and
+    the cells a place-and-route run adds for the layout alone (`physical`, a regex of names: fill, tap, decap, antenna
+    diode) lose their `strip` layers (their devices: a decap's transistors, a diode) and keep their wells and rails.
+    The implants of abutting rows overlap a neighbour's diffusion (sky130 hd: the row above puts its psdm 0.19 um into
+    the top of or4b_2's and the sdfr*'s p-diffusion), and KLayout's deep extraction then builds that cell's transistors
+    in the parent, so the cell does not match; trimmed, a cell is extracted the same in every placement."""
     mos: str
     resistor: str = r"$^"
     short: str = r"$^"
     mark: tuple[tuple[str, str], ...] = ()
+    outline: str = ""
+    clip: tuple[str, ...] = ()
     rename: tuple[tuple[str, str], ...] = ()
     scale: float = 1.0
     drop_labels: tuple[str, ...] = ()

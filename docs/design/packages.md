@@ -1700,11 +1700,12 @@ repository and index local, none touching GitHub):
   no fetch, also with a dependency's dependency the project declares directly, a package named `runs`, one check at a
   time, a link where the check writes refused with its target untouched, Ctrl-C, the trust gate's refusal as a row's error and as one testbench's specs' error, the store and PDK paths
   scrubbed, also from a cut message, a generated layout with a schematic checked as any cell, a layout-only cell
-  another cell places checked inside it (with `--no-run` and in the runs; exported or a top: alone), a spec naming a
+  another cell places checked inside it (with `--no-run` and in the runs; exported or a top: alone; a parent outside
+  the package's files or an unused variant does not count; its waiver a warning), a spec naming a
   cell with a symbol or of another library, the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
   waived rule passes with its job ids, a second check reuses them, `--timeout` cancels a job and leaves no tool running when it returns, an LVS
   mismatch, an extra deck and a missing Magic are problems, a standard cell a macro places that fails DRC alone is
-  checked inside the macro and the report passes).
+  checked inside the macro and the report passes, and one no shape of the macro covers fails the macro's DRC).
 
 - **The semver report** (store/semvercheck.py, store/semverdiff.py, layouts/layoutpins.py; `semver.needed_part`,
   `bump_part`, `enough`, `next_version`; `manifest.renames_between`, which `depreview` now calls; `pkg check
@@ -1902,7 +1903,14 @@ Differences from the text above, and additions:
   macros also holds the standard cells they place; alone, each fails Magic's latch-up and well rules (LU.2, LU.3,
   nwell.4: the taps are in the rows' tap cells). Its entry has `placed` true and its own `why`; it is not exported
   when `[exports]` is absent, and no symbol, netlist, LVS or spec check applies to it. A layout-only cell no cell
-  places (a top) and an exported one are checked alone. Its layout stays in the semver comparison and the tree.
+  places (a top) and an exported one are checked alone, and so is one only cells that are not checked place (a
+  layout cell the package's files leave out, an unused generated variant): a parent counts only when it is checked
+  itself. Its layout stays in the semver comparison and the tree, and the semver comparison still counts it among
+  the exported cells when `[exports]` is absent (only generated variants are left out there): a change to a standard
+  cell a macro places is a change to an exported cell, as its macro's layout shows it anyway.
+- A waiver of a cell checked inside the cells that place it (a generated variant, a placed cell) does nothing, since
+  a waiver applies to the waived cell's own DRC run only: it is a warning (remove it), with `--no-run` too, and the
+  report and the PR summary still list it, without a count.
 - An exported cell needs a symbol when it has a schematic, unless it is a testbench (a schematic without symbol and
   port, or a cell without symbol that a spec names as its testbench in the package: no library part, the publisher's
   library or the package); an exported symbol without schematic, and a layout-only export, are warnings (the guide

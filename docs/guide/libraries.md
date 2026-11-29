@@ -600,7 +600,8 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   its schematic, an exported schematic without a symbol (a testbench, a schematic with no port, needs none), DRC
   violations not waived on either checker, an LVS mismatch, a spec not met at any of its points or not measured
   everywhere, a PDK whose files differ from the lock, a dependency that cannot be installed for the runs. **Warnings**
-  do not: a waiver that matched nothing (remove it), ERC findings, netlist warnings, symbol pins on other sides than
+  do not: a waiver that matched nothing (remove it), a waiver of a cell checked inside the cells that place it (it
+  does nothing: remove it), ERC findings, netlist warnings, symbol pins on other sides than
   the intent says, a spec measured with stand-ins, an exported symbol without a schematic or layout-only cell, a
   dependency checked with an older version than the index's newest accepted one. The command prints one line per cell
   (`symbol ok  netlist ok  drc ok (klayout 0, magic 0; 1 waived)  lvs match  specs 2/2 met`) and exits 0 when the

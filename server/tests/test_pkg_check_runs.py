@@ -228,10 +228,11 @@ def test_an_lvs_mismatch_an_extra_deck_and_no_magic_are_problems(tmp_path, monke
     assert mim["specs"]["results"][0]["status"] == "met"
 
 
-def _macro_package(tmp_path: Path, pdk):
+def _macro_package(tmp_path: Path, pdk, cover: bool = True):
     """Project p on the installed sky130A with library analog_ip, held as a hardened macro's is (one .oas per cell):
     sc_half, a layout-only cell with a met1 wire 0.1 um wide (alone, under met1's minimum width), and mac, the
-    exported top, placing it under a met1 box 0.5 um wide that covers the wire (clean as a whole). Tagged v1.0.0."""
+    exported top, placing it under a met1 box 0.5 um wide that covers the wire (clean as a whole); not `cover`: the
+    box away from the wire (mac fails met1 width through its child). Tagged v1.0.0."""
     from undine.layouts import layoutstore
     store = ProjectStore(tmp_path / "projects", PDKS)
     prj = store.create("p", pdk.id)
@@ -242,7 +243,7 @@ def _macro_package(tmp_path: Path, pdk):
     half.shapes(ly.layer(68, 20)).insert(kdb.DBox(0.2, 0, 0.3, 2))
     mac = ly.create_cell("mac")
     mac.insert(kdb.DCellInstArray(half.cell_index(), kdb.DTrans(kdb.DVector(1, 1))))
-    mac.shapes(ly.layer(68, 20)).insert(kdb.DBox(1, 1, 1.5, 3))
+    mac.shapes(ly.layer(68, 20)).insert(kdb.DBox(1, 1, 1.5, 3) if cover else kdb.DBox(3, 1, 3.5, 3))
     layoutstore.write(d, ly, {})
     _git(prj.path, "init", "-q")
     (prj.path / ".gitignore").write_text(".undine/\n")
@@ -284,3 +285,18 @@ def test_a_layout_only_cell_a_macro_places_is_checked_inside_it_not_alone(tmp_pa
     half = alone["cells"]["sc_half"]
     assert half["placed"] is False and half["drc"]["applies"] is True and half["drc"]["counted"], half["drc"]
     assert {(p["check"], p.get("cell")) for p in alone["problems"]} == {("drc", "sc_half")}, alone["problems"]
+
+
+def test_a_placed_cell_is_checked_inside_its_macro_so_its_violation_fails_the_macro(tmp_path, capsys):
+    """Checked inside, the placed cell's shapes are in its macro's DRC run: a violation of the child no shape of the
+    macro covers is a problem of the macro, on both checkers, and not one of the child."""
+    pdk = _need()
+    store, prj, d = _macro_package(tmp_path, pdk, cover=False)
+    assert _cli(store, "check", str(d)) == 1
+    rep = _report(prj)
+    assert {(p["check"], p.get("cell")) for p in rep["problems"]} == {("drc", "mac")}, rep["problems"]
+    assert rep["cells"]["sc_half"]["placed"] is True and rep["cells"]["sc_half"]["drc"]["applies"] is False
+    drc = rep["cells"]["mac"]["drc"]
+    assert {k["checker"]: k["state"] for k in drc["checkers"]} == {"klayout": "done", "magic": "done"}
+    got = {(v["checker"], v["rule"]) for v in drc["violations"]}
+    assert ("klayout", "m1.1") in got and ("magic", "met1.1") in got, drc["violations"]

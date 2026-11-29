@@ -404,21 +404,38 @@ def checked_inside(layout, cells: dict, m: mf.Manifest, intent) -> dict[str, str
     PLACED_WHY): of the cells variant_candidate takes (`cells`: {cell: views}; `intent(cell)`: whether it has an
     intent file), the generated PCell variants (sdl.generated_cells), and the layout cells another layout cell of the
     package places (a child in `layout`'s hierarchy: the standard cells a hardened macro places, held one per .oas).
-    A layout cell no cell of the package places (a top) is checked alone. The one rule of the static report and the
-    runs (pkgcheck._Run.layouts)."""
+    A parent counts only when it is checked itself, alone or inside its own parents: not a generated variant no
+    checked cell of the package reaches (an unused one, sdl.unused_generated), else what only it places would be
+    checked nowhere. A layout cell no checked cell of the package places (a top) is checked alone. The one rule of
+    the static report and the runs (pkgcheck._Run.layouts)."""
     from undine.layouts import sdl
     gen = sdl.generated_cells(layout)
     ours = {c for c, v in cells.items() if "layout" in v}
+    cand = {c for c, v in cells.items() if variant_candidate(c, v, m, intent(c))}
+
+    def parents(c: str) -> list[str]:
+        cell = layout.cell(c)
+        if cell is None or cell.is_ghost_cell():
+            return []
+        return [p for i in cell.each_parent_cell() if (p := layout.cell(i).name) != c and p in ours]
+
+    seen: dict[str, bool] = {}
+
+    def checked(c: str) -> bool:
+        """Whether a layout cell of the package is checked somewhere: any but a generated variant (alone, or inside
+        a checked parent, else it is a top); a generated variant when a checked parent places it."""
+        if c not in seen:
+            seen[c] = False                                 # a layout's hierarchy has no cycles; this guards anyway
+            seen[c] = not (c in cand and c in gen) or any(checked(p) for p in parents(c))
+        return seen[c]
+
     out: dict[str, str] = {}
-    for c, views in cells.items():
-        if not variant_candidate(c, views, m, intent(c)):
+    for c in cells:
+        if c not in cand:
             continue
         if c in gen:
             out[c] = GENERATED_WHY
-            continue
-        cell = layout.cell(c)
-        if cell is not None and not cell.is_ghost_cell() and any(
-                (p := layout.cell(i).name) != c and p in ours for i in cell.each_parent_cell()):
+        elif any(checked(p) for p in parents(c)):
             out[c] = PLACED_WHY
     return out
 
@@ -461,13 +478,19 @@ def _inside(lib_dir: Path, cells: dict, m: mf.Manifest, intent) -> dict[str, str
         return None
 
 
+def waivers(m: mf.Manifest, cell: str) -> list[dict]:
+    """A cell's [checks.waive] rules as a DRC entry's `waived` before any run (no count): the static entry's, and the
+    runs' for a cell checked inside the cells that place it, where the waiver does nothing (judge warns)."""
+    return [{"rule": rule, "reason": w.reason, "count": None, "counts": {}, "matched": None}
+            for w in (m.checks.waive if m.checks else ()) if w.cell == cell for rule in w.rules]
+
+
 def _cell_entry(cell: str, views: list[str], m: mf.Manifest, testbench: bool = False) -> dict:
     """A cell's entry before any run: what applies to it (the runs' rows replace the check entries, pkgcheck.run) and
     `not_run` everywhere. `testbench`: a schematic without symbol or ports, or a spec's testbench (_testbenches)."""
     exported = m.exports is None or cell in m.exports
     layout, sch, sym = "layout" in views, "schematic" in views, "symbol" in views
-    waived = [{"rule": rule, "reason": w.reason, "count": None, "counts": {}, "matched": None}
-              for w in (m.checks.waive if m.checks else ()) if w.cell == cell for rule in w.rules]
+    waived = waivers(m, cell)
     deck = m.checks.deck if m.checks else None
     options = dict(m.checks.options) if m.checks else {}
 
@@ -645,9 +668,14 @@ def judge(r: _Report, cells: dict, ran: bool) -> None:
     (`ran`), per check that applies: not run, an error, a symbol that does not match its schematic, unwaived DRC
     violations, an LVS mismatch, a spec not met (at any corner), not fully measured or not measured are problems; a
     waiver that matched nothing, ERC findings, netlist warnings, pin sides other than the intent's and a spec
-    measured with stand-ins are warnings. A check that does not apply adds nothing."""
+    measured with stand-ins are warnings. A check that does not apply adds nothing. Ran or not, a waiver of a cell
+    checked inside the cells that place it (generated, placed) is a warning: it does nothing."""
     for c, e in cells.items():
         views = set(e["views"])
+        if e.get("generated") or e.get("placed"):
+            for w in (e.get("drc") or {}).get("waived") or []:
+                r.warn("drc", f"checks.waive: {c}: {w['rule']}: {e['drc'].get('why')}; a waiver applies to the "
+                              "cell's own DRC run only, so it does nothing here: remove it", c)
         if e["exported"] and not (e.get("generated") or e.get("placed")):
             if "schematic" in views and "symbol" not in views and not e.get("testbench"):
                 r.problem("symbol", "exported with a schematic but no symbol: a consumer cannot place it: draw its "

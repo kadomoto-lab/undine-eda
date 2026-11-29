@@ -847,7 +847,7 @@ class _Run:
                 why = inside[cell]
                 o.update({"generated": why == checkreport.GENERATED_WHY, "placed": why == checkreport.PLACED_WHY,
                           "symbol": _na(why), "netlist": _na(why),
-                          "drc": _na(why, deck=None, job=None), "lvs": _na(why, deck=None, job=None, match=None),
+                          "drc": _na(why, deck=None, job=None, waived=checkreport.waivers(self.m, cell)), "lvs": _na(why, deck=None, job=None, match=None),
                           "specs": _na(why, results=[])})
                 if self.m.exports is None:
                     o["exported"] = False

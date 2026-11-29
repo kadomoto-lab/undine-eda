@@ -1116,17 +1116,20 @@ def test_a_generated_layout_with_other_views_or_exported_is_checked_and_no_run_k
     assert gen == {} and sorted(todo) == ["mimcap", "pad", "var"]
 
 
-def _hierarchy(d: Path, parents: dict[str, list[str]]) -> None:
-    """<cell>.oas files in library directory d: each cell of `parents` a box, placing the cells it lists."""
+def _hierarchy(d: Path, parents: dict[str, list[str]], meta: tuple[str, ...] = ()) -> None:
+    """<cell>.oas files in library directory d: each cell of `parents` a box, placing the cells it lists; the cells of
+    `meta` with a generated PCell's meta information."""
     import klayout.db as kdb
 
-    from undine.layouts import layoutstore
+    from undine.layouts import layoutstore, sdl
     ly = kdb.Layout()
     ly.dbu = 0.001
     names = list(dict.fromkeys([*parents, *(k for v in parents.values() for k in v)]))
     made = {n: ly.create_cell(n) for n in names}
     for n, c in made.items():
         c.shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        if n in meta:
+            c.add_meta_info(kdb.LayoutMetaInfo(sdl.PCELL_META, "{'pcell': 'mim_cap'}", None, True))
     for n, kids in parents.items():
         for i, k in enumerate(kids):
             made[n].insert(kdb.CellInstArray(made[k].cell_index(), kdb.Trans(kdb.Vector(2000 * (i + 1), 0))))
@@ -1182,6 +1185,92 @@ def test_a_layout_only_cell_another_cell_places_is_checked_inside_it_and_no_run_
     m = SimpleNamespace(exports=("mac", "sc_inv"))
     views = {c: e["views"] for c, e in cells.items()}
     assert checkreport.checked_inside(ly, views, m, lambda c: c == "sc_tap") == {"sc_leaf": checkreport.PLACED_WHY}
+
+
+def _runs_of(prj, d: Path, cells: dict, m=None):
+    """A pkgcheck._Run on library d's layouts as the scratch project's server would hold them (no tools)."""
+    import threading
+    from types import SimpleNamespace
+
+    import klayout.db as kdb
+
+    from undine.checks import pkgcheck
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(d, ly)
+    r = object.__new__(pkgcheck._Run)
+    r.m, r.warnings = m or mf.from_dir(d, "test"), []
+    r.cells = {c: {"views": e["views"]} for c, e in cells.items()}
+    r.sc = pkgcheck.Scratch(prj.path.parent, "p", prj.path, "analog_ip", [])
+    r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=threading.Lock(), layout=ly))
+    return r
+
+
+def test_only_a_parent_of_the_package_that_is_checked_makes_a_cell_placed(tmp_path):
+    """A layout cell the package's files leave out (a test top) that places a package cell, and an unused generated
+    variant that places one, do not make it placed: no check would reach it there, so it is a top, checked alone, in
+    the --no-run report and the runs alike. A cell a used variant places is checked inside the variant's parent."""
+    pytest.importorskip("klayout.db")
+    store, prj, d = _library(tmp_path, {})
+    _hierarchy(d, {"tb_top": ["sc_tb"], "unused_var": ["sc_dead"], "mac": ["used_var"], "used_var": ["sc_deep"]},
+               meta=("unused_var", "used_var"))
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]',
+                       'include = ["mac.oas", "unused_var.oas", "used_var.oas", "sc_*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    cells = rep["cells"]
+    assert "tb_top" not in cells
+    for c in ("sc_tb", "sc_dead", "mac"):
+        assert (cells[c]["placed"], cells[c]["generated"]) == (False, False), (c, cells[c])
+        assert cells[c]["drc"]["applies"] is True and cells[c]["exported"] is True
+    assert cells["sc_deep"]["placed"] is True and cells["sc_deep"]["drc"]["why"] == checkreport.PLACED_WHY
+    assert cells["unused_var"]["generated"] is True and cells["used_var"]["generated"] is True
+    todo, inside = _runs_of(prj, d, cells).layouts()
+    assert sorted(todo) == ["mac", "sc_dead", "sc_tb"]
+    assert inside == {"unused_var": checkreport.GENERATED_WHY, "used_var": checkreport.GENERATED_WHY,
+                      "sc_deep": checkreport.PLACED_WHY}
+
+
+def test_a_waiver_of_a_cell_checked_inside_its_parents_is_warned_of_and_listed_alike(tmp_path):
+    """A waiver applies to the waived cell's own DRC run: one of a placed cell or a generated variant does nothing,
+    so pkg check warns to remove it, ran or not, and the --no-run report and the runs keep the same `waived`."""
+    pytest.importorskip("klayout.db")
+    from types import SimpleNamespace
+
+    store, prj, d = _library(tmp_path, {})
+    _hierarchy(d, {"mac": ["sc_inv", "var"]}, meta=("var",))
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.oas"]')
+              + '[checks]\nwaive = [{ cell = "sc_inv", rules = ["LU.2", "LU.3"], reason = "taps in the rows" },\n'
+                '         { cell = "var", rules = ["m1.2"], reason = "x" }]\n')
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    cells = rep["cells"]
+    dead = [w["message"] for w in rep["warnings"] if w["check"] == "drc"]
+    assert sorted(dead) == [f"checks.waive: sc_inv: {r}: {checkreport.PLACED_WHY}; a waiver applies to the cell's "
+                            "own DRC run only, so it does nothing here: remove it" for r in ("LU.2", "LU.3")] + \
+        [f"checks.waive: var: m1.2: {checkreport.GENERATED_WHY}; a waiver applies to the cell's own DRC run only, "
+         "so it does nothing here: remove it"]
+    static = {c: cells[c]["drc"]["waived"] for c in ("sc_inv", "var")}
+    assert [w["rule"] for w in static["sc_inv"]] == ["LU.2", "LU.3"] and static["sc_inv"][0]["count"] is None
+    # the runs give the same entries: go() on the cells checked inside, with no tools
+    r = _runs_of(prj, d, cells)
+    r.out = {c: {} for c in cells}
+    r.opts = SimpleNamespace(progress=lambda *a: None)
+    r.layout_checks = lambda todo: [r.out[c].update(drc={}, lvs={}) for c in todo]
+    r.specs = lambda c, e: {}
+    r.symbol = r.netlist = lambda c, e: {}
+    r.go()
+    assert {c: r.out[c]["drc"]["waived"] for c in ("sc_inv", "var")} == static
+    again = {c: {**cells[c], **r.out[c]} for c in cells}
+    rr = checkreport._Report()
+    checkreport.judge(rr, again, True)
+    assert sorted(w["message"] for w in rr.warnings if w["check"] == "drc") == sorted(dead)
+    body = checkreport.summary(rep, {"url": "https://example.org/undine-check.json", "sha256": "0" * 64})
+    assert "- `sc_inv`: `LU.2` (-): `taps in the rows`" in body
 
 
 def test_a_spec_naming_a_cell_with_a_symbol_or_of_another_library_keeps_its_checks(tmp_path, capsys):

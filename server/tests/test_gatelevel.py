@@ -1,6 +1,7 @@
 """A schematic of standard cells as a gate-level netlist (gatelevel.py), the LibreLane flow built from it (source
 schematic), flow configurations proposed in a changeset (write_flow, FlowEditor), the KLayout LVS reading of standard
 cells (stdcells.py), and Verilator with the PDK's cell models (lint_rtl / run_rtl_sim of a gate-level netlist)."""
+import dataclasses
 import json
 import shutil
 import sys
@@ -23,6 +24,15 @@ from undine.store.changeset import Changesets  # noqa: E402
 SKY = next((p for p in discover(default_pdk_roots()).values() if p.name == "sky130A" and
             (p.root / "libs.ref/sky130_fd_sc_hd/spice/sky130_fd_sc_hd.spice").is_file()), None)
 needs_sky = pytest.mark.skipif(SKY is None, reason="sky130A with its standard cells is not installed")
+
+
+def _sky_with(**rules):
+    """sky130A with its profile's stdcell_lvs fields replaced by `rules`."""
+    prof = dataclasses.replace(SKY.profile, stdcell_lvs=dataclasses.replace(SKY.profile.stdcell_lvs, **rules))
+
+    class Sky(type(SKY)):
+        profile = property(lambda self: prof)
+    return Sky(**{f.name: getattr(SKY, f.name) for f in dataclasses.fields(SKY)})
 
 
 def _call(ctx, tool, **a):
@@ -179,9 +189,16 @@ def test_standard_cells_in_the_lvs_reference_and_layout():
            "x2 n1 hi vss vss vdd vdd y sky130_fd_sc_hd__nand2_1\n"
            "x3 clk hi vss vss vdd vdd n2 sky130_fd_sc_hd__dfxtp_1\n.ends\n")
     text, info = stdcells.reference(ref, SKY)
-    assert info["ties"] == ["xt"] and info["joined"] == {"hi": "vdd", "net1": "vss"}
-    assert info["cells"] == ["sky130_fd_sc_hd__dfxtp_1", "sky130_fd_sc_hd__inv_1", "sky130_fd_sc_hd__nand2_1"]
-    assert "x2 n1 vdd vss vss vdd vdd y sky130_fd_sc_hd__nand2_1" in text and "conb_1" not in text
+    # the tie cell's poly resistors are compared as resistors (the layout's copy marks them): HI / LO stay nets
+    assert info["ties"] == [] and info["joined"] == {}
+    assert info["cells"] == ["sky130_fd_sc_hd__conb_1", "sky130_fd_sc_hd__dfxtp_1", "sky130_fd_sc_hd__inv_1",
+                             "sky130_fd_sc_hd__nand2_1"]
+    assert "xt vss vss vdd vdd hi net1 sky130_fd_sc_hd__conb_1" in text
+    assert "x2 n1 hi vss vss vdd vdd y sky130_fd_sc_hd__nand2_1" in text
+    conb = text[text.index(".subckt sky130_fd_sc_hd__conb_1"):].split(".ends")[0].splitlines()
+    assert conb[0] == ".subckt sky130_fd_sc_hd__conb_1 VGND VNB VPB VPWR HI LO"
+    assert sorted(conb[1:]) == ["R0 VGND LO sky130_fd_pr__res_generic_po W=0.48 L=0.045",
+                                "R1 HI VPWR sky130_fd_pr__res_generic_po W=0.48 L=0.045"], conb
     inv = text[text.index(".subckt sky130_fd_sc_hd__inv_1"):]
     assert inv.splitlines()[1].startswith("M") and "W=" in inv and "w=" not in inv.split(".ends")[0]
     dff = text[text.index(".subckt sky130_fd_sc_hd__dfxtp_1"):].split(".ends")[0]
@@ -193,11 +210,20 @@ def test_standard_cells_in_the_lvs_reference_and_layout():
     ly = kdb.Layout()
     ly.dbu = gds.dbu
     top = ly.create_cell("blk")
-    for i, name in enumerate(["sky130_fd_sc_hd__dfxtp_1", "sky130_fd_sc_hd__decap_3"]):
+    for i, name in enumerate(["sky130_fd_sc_hd__dfxtp_1", "sky130_fd_sc_hd__decap_3", "sky130_fd_sc_hd__conb_1"]):
         c = ly.create_cell(name)
         c.copy_tree(gds.cell(name))
         top.insert(kdb.CellInstArray(c.cell_index(), kdb.Trans(i * 10000, 0)))
+    mine = ly.create_cell("myres")                     # a user cell with poly.short gets no resistor marker
+    mine.shapes(ly.layer(66, 15)).insert(kdb.Box(0, 0, 480, 45))
+    top.insert(kdb.CellInstArray(mine.cell_index(), kdb.Trans(40000, 0)))
     out = stdcells.layout_for_lvs(ly, "blk", SKY)
+    short, res = out.find_layer(66, 15), out.find_layer(66, 13)
+    region = lambda c, li: kdb.Region(c.shapes(li)) if li is not None else kdb.Region()   # noqa: E731
+    marked = region(out.cell("sky130_fd_sc_hd__conb_1"), res)
+    assert marked.count() == 2 and (marked ^ region(out.cell("sky130_fd_sc_hd__conb_1"), short)).is_empty()
+    assert region(ly.cell("sky130_fd_sc_hd__conb_1"), ly.find_layer(66, 13)).is_empty()   # the layout is untouched
+    assert region(out.cell("myres"), res).is_empty() and not region(out.cell("myres"), short).is_empty()
     pw, diff, nwell = (out.find_layer(64, 59), out.find_layer(65, 20), out.find_layer(64, 20))
     texts = lambda c, li: [s.text_string for s in c.shapes(li).each() if s.is_text()]      # noqa: E731
     assert texts(out.cell("sky130_fd_sc_hd__dfxtp_1"), pw) == [] and texts(ly.cell("sky130_fd_sc_hd__dfxtp_1"), pw)
@@ -355,10 +381,22 @@ def test_what_a_run_did_to_a_netlist_with_drawn_physical_cells_and_its_signoff(t
 
 @needs_sky
 def test_standard_cells_the_lvs_reference_cannot_take_are_refused_clearly():
-    # a tie cell between two ports: one net in the layout, two pins in the schematic
+    tie = (".subckt blk a y one vdd vss\nxt vss vss vdd vdd one net1 sky130_fd_sc_hd__conb_1\n"
+           "x1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\n.ends\n")
+    # sky130: a port on a tie cell's HI is a net of its own, the resistor to VPWR between it and vdd
+    text, info = stdcells.reference(tie, SKY)
+    assert "xt vss vss vdd vdd one net1 sky130_fd_sc_hd__conb_1" in text and info["ties"] == []
+    assert "R1 HI VPWR sky130_fd_pr__res_generic_po W=0.48 L=0.045" in text
+    # a PDK whose layout joins the resistor's ends (short): one net in the layout, two pins in the schematic
+    pdk = _sky_with(resistor="$^", short=r"sky130_fd_pr__res_generic_\w+")
     with pytest.raises(ValueError, match="joins the ports one and vdd"):
-        stdcells.reference(".subckt blk a y one vdd vss\nxt vss vss vdd vdd one net1 sky130_fd_sc_hd__conb_1\n"
-                           "x1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\n.ends\n", SKY)
+        stdcells.reference(tie, pdk)
+    text, info = stdcells.reference(tie.replace(" one net1 ", " hi9 net1 ").replace("blk a y one", "blk a y"), pdk)
+    assert info["ties"] == ["xt"] and info["joined"] == {"hi9": "vdd", "net1": "vss"} and "conb_1" not in text
+    # a resistor whose size is no number cannot be compared
+    with pytest.raises(ValueError, match="sky130_fd_sc_hd__conb_1: its resistor XR0 .* has no numeric W and L"):
+        stdcells._cell("sky130_fd_sc_hd__conb_1", ["VGND", "LO"],
+                       ["XR0 VGND LO sky130_fd_pr__res_generic_po w=wr l=45000u"], SKY.profile.stdcell_lvs)
     # physical cells the schematic draws leave the reference, as their devices leave the layout
     text, info = stdcells.reference(".subckt blk a d vdd vss\nx1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\n"
                                     "xd d vss vss vdd vdd sky130_fd_sc_hd__diode_2\n"
@@ -436,50 +474,103 @@ def test_a_nand4b_drawn_from_its_symbol_is_in_the_lvs_reference_with_its_a_n():
     shutil.rmtree(root)
 
 
-@needs_sky
-@pytest.mark.skipif(not tools.find("klayout"), reason="KLayout is not installed")
-def test_klayout_lvs_of_a_row_of_standard_cells_matches_its_schematic():
-    """tap, inv_1, conb_1, decap_3, diode_2, tap abutted in a row: the rails join, inv_1 is a / y, the tie cell's HI is
-    an inner net (vdd in the layout), the diode on its own net d; the schematic draws them all."""
-    from undine.checks import verify
-    from undine.server.api import Server
-    root = Path(tempfile.mkdtemp())
-    srv = Server(root / "projects", {SKY.id: SKY}, [root])
-    srv.store.create("p", SKY.id).create_library("l")
+def _std_layout(rows):
+    """A layout `blk` of the PDK's hd cells abutted in rows: [(y, mirrored, [cell names])]; a mirrored row is flipped
+    about its top (the row above another, as a place-and-route run puts it). Returns it and {(row, name): x}."""
     gds = kdb.Layout()
     gds.read(str(SKY.root / "libs.ref/sky130_fd_sc_hd/gds/sky130_fd_sc_hd.gds"))
     ly = kdb.Layout()
     ly.dbu = gds.dbu
     top = ly.create_cell("blk")
-    x, at = 0.0, {}
-    for name in ("tapvpwrvgnd_1", "inv_1", "conb_1", "decap_3", "diode_2", "tapvpwrvgnd_1"):
-        full = f"sky130_fd_sc_hd__{name}"
-        c = ly.cell(full)
-        if c is None:
-            c = ly.create_cell(full)
-            c.copy_tree(gds.cell(full))
-        top.insert(kdb.DCellInstArray(c.cell_index(), kdb.DTrans(x, 0)))
-        at.setdefault(name, x)
-        x += round((gds.cell(full).dbbox().width() - 0.38) / 0.46) * 0.46          # the cell's sites
+    at = {}
+    for r, (y, mirrored, names) in enumerate(rows):
+        x = 0.0
+        for name in names:
+            full = f"sky130_fd_sc_hd__{name}"
+            c = ly.cell(full)
+            if c is None:
+                c = ly.create_cell(full)
+                c.copy_tree(gds.cell(full))
+            tr = kdb.DTrans(kdb.DTrans.M0, x, y + 2.72) if mirrored else kdb.DTrans(x, y)
+            top.insert(kdb.DCellInstArray(c.cell_index(), tr))
+            at.setdefault((r, name), x)
+            x += round((gds.cell(full).dbbox().width() - 0.38) / 0.46) * 0.46          # the cell's sites
+    return ly, top, at
+
+
+def _std_lvs(ly, sch, pdk=None, check=None):
+    """KLayout LVS (deep, as an Undine job) of layout `ly` (top blk) against the reference of netlist `sch`; `check`
+    (info) runs on what stdcells.reference did. Returns the job's status and log."""
+    from undine.checks import verify
+    from undine.server.api import Server
+    pdk = pdk or SKY
+    root = Path(tempfile.mkdtemp())
+    try:
+        srv = Server(root / "projects", {SKY.id: SKY}, [root])
+        srv.store.create("p", SKY.id).create_library("l")
+        ly.write(str(root / "blk.gds"))
+        srv.db("p", "l").import_oas(root / "blk.gds")
+        text, info = stdcells.reference(sch, pdk)
+        if check:
+            check(info)
+        job = verify.start_lvs(srv.jobs, srv.project("p").path, pdk, srv.db("p", "l").layout, "blk", "l", text,
+                               options={"schematic_simplify": True})
+        t0 = time.time()
+        while job.status()["state"] in ("queued", "running") and time.time() - t0 < 300:
+            time.sleep(0.5)
+        return job.status(), job.log(40)
+    finally:
+        shutil.rmtree(root)
+
+
+@needs_sky
+@pytest.mark.skipif(not tools.find("klayout"), reason="KLayout is not installed")
+def test_klayout_lvs_of_a_row_of_standard_cells_matches_its_schematic():
+    """tap, inv_1, conb_1, decap_3, diode_2, tap abutted in a row: the rails join, inv_1 is a / y, the tie cell's HI and
+    LO are inner nets nothing else is on, the diode on its own net d; the schematic draws them all."""
+    ly, top, at = _std_layout([(0, False, ["tapvpwrvgnd_1", "inv_1", "conb_1", "decap_3", "diode_2", "tapvpwrvgnd_1"])])
     li, m1 = ly.layer(67, 5), ly.layer(68, 5)
-    for t, layer, px, py in (("a", li, at["inv_1"] + 0.445, 1.19), ("y", li, at["inv_1"] + 0.905, 1.53),
-                             ("d", li, at["diode_2"] + 0.69, 1.53), ("vdd", m1, 0.23, 2.72), ("vss", m1, 0.23, 0)):
+    for t, layer, px, py in (("a", li, at[0, "inv_1"] + 0.445, 1.19), ("y", li, at[0, "inv_1"] + 0.905, 1.53),
+                             ("d", li, at[0, "diode_2"] + 0.69, 1.53), ("vdd", m1, 0.23, 2.72), ("vss", m1, 0.23, 0)):
         top.shapes(layer).insert(kdb.DText(t, px, py))
-    ly.write(str(root / "blk.gds"))
-    srv.db("p", "l").import_oas(root / "blk.gds")
     sch = (".subckt blk a y d vdd vss\nxt vss vss vdd vdd hi lo sky130_fd_sc_hd__conb_1\n"
            "x1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\nxc vss vss vdd vdd sky130_fd_sc_hd__decap_3\n"
            "xd d vss vss vdd vdd sky130_fd_sc_hd__diode_2\nxtap vdd vss sky130_fd_sc_hd__tapvpwrvgnd_1\n.ends\n")
-    text, info = stdcells.reference(sch, SKY)
-    assert info["ties"] == ["xt"] and info["physical"] == ["xc", "xd", "xtap"]
-    job = verify.start_lvs(srv.jobs, srv.project("p").path, SKY, srv.db("p", "l").layout, "blk", "l", text,
-                           options={"schematic_simplify": True})
-    t0 = time.time()
-    while job.status()["state"] in ("queued", "running") and time.time() - t0 < 300:
-        time.sleep(0.5)
-    st = job.status()
-    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), job.log(30))
-    shutil.rmtree(root)
+
+    def check(info):
+        assert info["ties"] == [] and info["physical"] == ["xc", "xd", "xtap"]
+        assert "sky130_fd_sc_hd__conb_1" in info["cells"]
+    st, log = _std_lvs(ly, sch, check=check)
+    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), log)
+
+
+@needs_sky
+@pytest.mark.skipif(not tools.find("klayout"), reason="KLayout is not installed")
+def test_klayout_lvs_of_ports_driven_by_a_tie_cell_matches_and_a_port_shorted_to_a_supply_does_not():
+    """tap, inv_1, conb_1, tap: the tie cell's HI is the port one and LO the port zero (LibreLane's `assign pready =
+    net625` from a conb_1). Its poly resistors are compared on both sides, so the ports are nets of their own and LVS
+    matches. An li1 bridge from HI to the VPWR rail is a real short of a port to a supply: LVS runs and does not match
+    (nothing hides it, nothing refuses it); so does a layout whose resistors carry no marker for the deck."""
+    sch = (".subckt blk a y one zero vdd vss\nxt vss vss vdd vdd one zero sky130_fd_sc_hd__conb_1\n"
+           "x1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\nxtap vdd vss sky130_fd_sc_hd__tapvpwrvgnd_1\n.ends\n")
+
+    def layout(short=False):
+        ly, top, at = _std_layout([(0, False, ["tapvpwrvgnd_1", "inv_1", "conb_1", "tapvpwrvgnd_1"])])
+        li, m1, x = ly.layer(67, 5), ly.layer(68, 5), at[0, "conb_1"]
+        for t, layer, px, py in (("a", li, at[0, "inv_1"] + 0.445, 1.19), ("y", li, at[0, "inv_1"] + 0.905, 1.53),
+                                 ("one", li, x + 0.42, 1.21), ("zero", li, x + 1.055, 1.53),
+                                 ("vdd", m1, 0.23, 2.72), ("vss", m1, 0.23, 0)):
+            top.shapes(layer).insert(kdb.DText(t, px, py))
+        if short:                                       # HI's li (to y 1.74) bridged to the VPWR rail's li (from 1.91)
+            top.shapes(ly.layer(67, 20)).insert(kdb.DBox(x + 0.30, 1.70, x + 0.58, 1.95))
+        return ly
+
+    st, log = _std_lvs(layout(), sch, check=lambda info: info["ties"] == [] or pytest.fail(str(info)))
+    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), log)
+    st, log = _std_lvs(layout(short=True), sch)
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
+    st, log = _std_lvs(layout(), sch, pdk=_sky_with(mark=()))
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
 
 
 @needs_sky

@@ -71,15 +71,22 @@ class StdcellLvs:
     """How the KLayout LVS of a layout with the PDK's standard cells reads them (checks/stdcells.py). The reference
     gets each standard cell it calls from the library's SPICE file (libs.ref/<lib>/spice/<lib>.spice): its transistor
     calls (`mos`, a regex of their models, case ignored) as M elements, the model renamed by `rename` ((regex,
-    replacement), as the deck does), W and L times `scale` (the file's 650000u is 0.65 um); a resistor of a `short`
-    model, which the deck does not extract (the layout's poly joins its ends), joins its two nets instead, so a tie
-    cell (conb_1: HI-VPWR, LO-VGND) leaves the reference and its nets join the supplies, as in the layout. In the
-    layout, the labels on `drop_labels` inside standard cells (sky130's pwell VNB: two per flop, joined by nothing the
-    deck connects) are left out, and the cells a place-and-route run adds for the layout alone (`physical`, a regex of
-    names: fill, tap, decap, antenna diode) lose their `strip` layers (their devices: a decap's transistors, a diode)
-    and keep their wells and rails."""
+    replacement), as the deck does), W and L times `scale` (the file's 650000u is 0.65 um); a 2-terminal resistor of
+    a `resistor` model (a regex, case ignored) as an R element of that model with its W and L scaled the same, which
+    the deck extracts from the layout once the standard cells carry its marker (`mark`, below: sky130's conb_1, whose
+    HI / LO resistors are compared as resistors, so HI and LO are nets of their own); a resistor of a `short` model,
+    which the deck does not extract (in a PDK whose layout joins its ends), joins its two nets instead, so a tie cell
+    made of them leaves the reference and its nets join the supplies, as in the layout. In the layout, the labels on
+    `drop_labels` inside standard cells (sky130's pwell VNB: two per flop, joined by nothing the deck connects) are
+    left out, `mark` ((source, target) profile layer names) draws the source layer's shapes inside the standard
+    cells on the target layer as well (sky130: conb_1's poly.short, Magic's rmp, as poly.res, the deck's resistor
+    marker), and the cells a place-and-route run adds for the layout alone (`physical`, a regex of names: fill, tap,
+    decap, antenna diode) lose their `strip` layers (their devices: a decap's transistors, a diode) and keep their
+    wells and rails."""
     mos: str
+    resistor: str = r"$^"
     short: str = r"$^"
+    mark: tuple[tuple[str, str], ...] = ()
     rename: tuple[tuple[str, str], ...] = ()
     scale: float = 1.0
     drop_labels: tuple[str, ...] = ()

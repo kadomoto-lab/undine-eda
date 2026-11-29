@@ -1136,8 +1136,10 @@ as a mismatch.
 
 ### LVS: `tie cell … joins the ports … and …`
 
-**Cause.** In the layout, the HI and LO outputs of `conb_1` are the supplies, so a tie cell on a port joins that port to
-another one, and LVS cannot compare one net with two pins.
+**Cause.** The PDK's profile reads the tie cell's resistors as shorts (`stdcell_lvs.short`: its layout gives the deck
+nothing to extract them on), so in the layout the HI and LO outputs are the supplies. A tie cell on a port then joins
+that port to another one, and LVS cannot compare one net with two pins. On sky130 this no longer happens: `conb_1`'s
+resistors are compared as resistors on both sides, and a port a tie cell drives is a net of its own.
 
 **Fix.** Give the constant port its own driver (a buffer from the tie cell's net), or take the port out. See
 *Standard cells in LVS* in [Verification](guide/verification.md).

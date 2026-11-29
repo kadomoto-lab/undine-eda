@@ -52,8 +52,9 @@ schematic; they are the power grid's pins (a side in the intent is not used: `ch
 - `signoff` lists max slew / capacitance / fanout violations and their corners. Nothing repairs them in such a run:
   fix them in the schematic (a stronger driver, a buffer drawn). Without an SDC of the design (`PNR_SDC_FILE`), the
   timing is LibreLane's generic one: report it as such.
-- Then `import_layout(lib, job)`, `run_checks` (LVS against the schematic reads the standard cells; tie cells'
-  HI / LO nets are the supplies in LVS), `extract_parasitics` and `check_specs(extracted=[...])`.
+- Then `import_layout(lib, job)`, `run_checks` (LVS against the schematic reads the standard cells; sky130's tie
+  cell keeps its HI / LO resistors on both sides, so a port it drives is a net of its own), `extract_parasitics` and
+  `check_specs(extracted=[...])`.
 
 **Caravel (ChipFoundry).** A flow with `caravel: {role: macro}` hardens a user-area macro. Its RTL needs `vccd1` and
 `vssd1` inside `` `ifdef USE_POWER_PINS ``. A flow with `caravel: {role: wrapper, template, macros}` hardens

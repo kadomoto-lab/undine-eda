@@ -57,10 +57,13 @@ elements the deck compares with the layout's (`special_nfet_01v8` as `nfet_01v8`
 um), and the reference's parallel fingers combined as the deck combines the layout's (`schematic_simplify`). The deck
 compares the cells one by one and then how they are wired. Three things in the layout would otherwise not match:
 
-- *Tie cells.* `conb_1` drives HI and LO through poly resistors the deck does not extract, so in the layout HI is
-  VPWR and LO is VGND. The reference does the same: the tie cell leaves it and the nets on HI / LO join the supplies
-  (the schematic's `hi9` is `vdd` in LVS). A tie cell that joins two ports (HI on an output port) is refused: in the
-  layout the two ports are one net, which LVS cannot compare with two pins. Drive such a port from a buffer instead.
+- *Tie cells.* `conb_1` drives HI and LO through two small poly resistors (`res_generic_po`, 0.48 x 0.045 um, VPWR
+  to HI and LO to VGND). The cell marks them with `poly.short` (66/15, Magic's resistor layer), while the deck
+  extracts `res_generic_po` only where `poly.res` (66/13) is drawn. LVS reads a copy of the layout in which the
+  standard cells' `poly.short` is drawn on `poly.res` as well, and the reference has the two resistors from the
+  cell's SPICE. Both sides then compare the resistors, HI and LO are nets of their own, and a port a tie cell drives
+  (LibreLane writes `assign pready = net625` from a `conb_1` HI) matches like any other net. A port that the layout
+  really shorts to a supply (metal from HI to the VPWR rail) is still a mismatch.
 - *Physical cells.* The cells a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode) are
   not in the schematic. For LVS they lose their devices (diffusion and poly) and keep their wells, taps and rails, so
   a row's n-well still reaches its taps; they then add nothing to compare. They also leave the reference, those the

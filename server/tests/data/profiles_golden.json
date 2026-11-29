@@ -232,6 +232,13 @@
       ]
      ],
      [
+      "poly.short",
+      [
+       66,
+       15
+      ]
+     ],
+     [
       "diff.res",
       [
        65,
@@ -935,7 +942,14 @@
    "stdcell_lvs": {
     "$": "StdcellLvs",
     "mos": "sky130_fd_pr__(special_)?[np]fet\\w*",
-    "short": "sky130_fd_pr__res_generic_\\w+",
+    "resistor": "sky130_fd_pr__res_generic_po",
+    "short": "$^",
+    "mark": [
+     [
+      "poly.short",
+      "poly.res"
+     ]
+    ],
     "rename": [
      [
       "special_nfet",

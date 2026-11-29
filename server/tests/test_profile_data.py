@@ -209,6 +209,8 @@ def test_undines_own_flags_are_not_profile_keys(key):
     (mini(tail='[profile.stdcell_lvs]\nmos = "x"\nclip = ["psdm"]'), ("stdcell_lvs.outline", "'' is not a layer")),
     (mini(tail='[profile.stdcell_lvs]\nmos = "x"\noutline = "met1"\nclip = ["psdm"]'),
      ("stdcell_lvs.clip[0]", "'psdm' is not a layer of this profile")),
+    (mini(tail='[profile.stdcell_lvs]\nmos = "x"\noutline = "met1"\nclip = ["met1"]\nkeep = ["diff"]'),
+     ("stdcell_lvs.keep[0]", "'diff' is not a layer of this profile")),
     (mini(tail='[profile.deck_vars]\ngf180mcuA = { metal_level = "3LM" }'),
      ("deck_vars.gf180mcuA", "not among this profile's variants")),
     (mini(tail='[profile.drc_options]\n"x.drc" = { list = [1, 2] }'), ('drc_options."x.drc".list',)),

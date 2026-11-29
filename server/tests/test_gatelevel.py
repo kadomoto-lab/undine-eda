@@ -582,7 +582,7 @@ def test_the_lvs_copy_keeps_each_standard_cells_implants_inside_it():
     from undine.pdks.pdkprofile import StdcellLvs
     assert StdcellLvs(mos="x").clip == () and StdcellLvs(mos="x").outline == ""          # no PDK trims by default
     rules = SKY.profile.stdcell_lvs
-    assert rules.outline == "areaid.sc" and rules.clip == ("psdm", "nsdm")
+    assert rules.outline == "areaid.sc" and rules.clip == ("psdm", "nsdm") and rules.keep == ("diff", "tap")
     ly, top, at = _std_layout([(0, False, ["or4b_2"]), (2.72, True, ["decap_3"])])
     mine = ly.create_cell("mine")                      # a user cell's psdm beyond its own shapes stays
     mine.shapes(ly.layer(94, 20)).insert(kdb.Box(-500, -500, 2000, 2000))

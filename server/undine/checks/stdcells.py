@@ -322,7 +322,7 @@ def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
     mark = [(src, ly.layer(*layers[dst])) for s, dst in rules.mark if (src := find(s)) is not None]
     outline = find(rules.outline) if rules.outline else None
     clip = [li for li in (find(n) for n in rules.clip) if li is not None] if outline is not None else []
-    own = [li for li in (find(n) for n in ("diff", "tap")) if li is not None]
+    own = [li for li in (find(n) for n in rules.keep) if li is not None]
     phys = re.compile(rules.physical, re.I)
     for c in ly.each_cell():
         if not pdk.profile.stdcell(c.name):

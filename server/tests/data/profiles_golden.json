@@ -955,6 +955,10 @@
      "psdm",
      "nsdm"
     ],
+    "keep": [
+     "diff",
+     "tap"
+    ],
     "rename": [
      [
       "special_nfet",

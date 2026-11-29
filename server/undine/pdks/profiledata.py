@@ -426,6 +426,7 @@ class _Reader:
             names = [(["mark", j, i], name) for j, pair in enumerate(s.mark) for i, name in enumerate(pair)]
             names += [(["outline"], s.outline)] if s.outline or s.clip else []      # clip trims to the outline
             names += [(["clip", j], name) for j, name in enumerate(s.clip)]
+            names += [(["keep", j], name) for j, name in enumerate(s.keep)]
             for where, name in names:
                 if name not in p.layers:
                     raise self.err(sp + where, f"{name!r} is not a layer of this profile",

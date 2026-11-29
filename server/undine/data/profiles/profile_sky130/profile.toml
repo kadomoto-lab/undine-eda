@@ -223,6 +223,7 @@ resistor = 'sky130_fd_pr__res_generic_po'
 mark = [["poly.short", "poly.res"]]
 outline = "areaid.sc"
 clip = ["psdm", "nsdm"]
+keep = ["diff", "tap"]
 rename = [["special_nfet", "nfet"]]
 scale = 1e-06
 drop_labels = ["pwell.label"]

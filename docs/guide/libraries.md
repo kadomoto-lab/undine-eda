@@ -586,7 +586,11 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
     - **LVS** of every cell with a layout and a schematic (KLayout), its ERC findings as warnings;
     - the **specs** of each exported cell's intent, at the corners and temperatures each spec names.
 
-  A PCell variant Undine generated is checked inside the cells that place it, not alone. The jobs are kept in
+  A PCell variant Undine generated, and a cell with a layout and nothing else that another layout cell of the package
+  places (the standard cells a hardened macro places, which the package holds one per `.oas`), are checked inside the
+  cells that place them, not alone (alone, a standard cell fails the latch-up and well rules its row's tap cells
+  meet), and are not exported unless `[exports]` names them; then they are checked alone, as a layout cell no cell
+  places is. The report says so already with `--no-run`. The jobs are kept in
   `work/runs/` (the report names them by id): a second `pkg check` reuses each run whose inputs are the same, and
   `--fresh` runs everything again. At most `--jobs N` DRC / LVS jobs run at once (default `UNDINE_PKG_CHECK_JOBS`, or
   half the cores, at most 4) and the simulations queue as any (`UNDINE_SIM_JOBS`); `--timeout SECONDS` (default

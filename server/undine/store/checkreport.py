@@ -28,7 +28,8 @@ user or password; build() replaces them, see _path_subs and public_url):
      "files": {count, bytes, limit, largest: {path, bytes}, over: [{path, bytes}]},
      "license": {expression, ok, ids},
      "dependencies": [{name, package, req, index, resolved, problem, checked_with?: {version, tree}}],
-     "cells": {"<cell>": {exported, views: [...], testbench, generated (null when the layouts cannot be read),
+     "cells": {"<cell>": {exported, views: [...], testbench, generated, placed (both null when the layouts cannot be
+               read; checked_inside: a PCell variant, a layout cell another cell places, checked inside its parents),
                symbol:  {state, applies, why?, passed, job, reused, problems: [{code, message}], warnings, error?},
                netlist: {state, applies, why?, passed, warnings, error?},
                drc:     {state, applies, why?, deck, options, passed, total, counted (not waived), job (KLayout's),
@@ -369,12 +370,12 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
         try:
             cas.install(files, tmp / "pkg")
             _local_names(r, src, tmp / "pkg", libs)
-            gen = _generated(tmp / "pkg")
+            inside = _inside(tmp / "pkg", cells, m, lambda c: f"{c}.intent.yaml" in files)
             for c, e in out["cells"].items():
-                if gen is not None:
-                    e["generated"] = c in gen and variant_candidate(c, e["views"], m, f"{c}.intent.yaml" in files)
-                if e["generated"]:
-                    mark_generated(e, m)
+                if inside is not None:
+                    e["generated"], e["placed"] = inside.get(c) == GENERATED_WHY, inside.get(c) == PLACED_WHY
+                if c in (inside or {}):
+                    mark_inside(e, m, inside[c])
             allowed, env = _model_env(src.prj.pdk)
             out["code"] = trust.listing(tmp / "pkg", allowed=allowed, env=env)
         finally:
@@ -388,35 +389,74 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
 
 
 GENERATED_WHY = "a PCell variant Undine generated: checked inside the cells that place it"
+PLACED_WHY = "a layout cell another cell of the package places: checked inside the cells that place it"
 
 
 def variant_candidate(cell: str, views, m: mf.Manifest, intent: bool) -> bool:
-    """Whether a cell the layout says is generated (sdl.generated_cells: its meta information, a meta information
-    the publisher's files carry) is taken as a PCell variant, which no check runs on: a layout and nothing else (no
-    schematic, symbol, RTL or intent file) and not named in [exports]. Any other cell is checked as any."""
+    """Whether a cell may be checked inside the cells that place it rather than alone (checked_inside): a layout and
+    nothing else (no schematic, symbol, RTL or intent file) and not named in [exports]. Any other cell is checked as
+    any."""
     return list(views) == ["layout"] and not intent and not (m.exports is not None and cell in m.exports)
 
 
-def mark_generated(e: dict, m: mf.Manifest) -> None:
-    """A cell entry made a generated PCell variant's: no check applies, and not exported unless [exports] names it
-    (variant_candidate: then it is not one)."""
-    e["generated"] = True
+def checked_inside(layout, cells: dict, m: mf.Manifest, intent) -> dict[str, str]:
+    """The cells of the package checked inside the cells that place them, not alone, each with why (GENERATED_WHY,
+    PLACED_WHY): of the cells variant_candidate takes (`cells`: {cell: views}; `intent(cell)`: whether it has an
+    intent file), the generated PCell variants (sdl.generated_cells), and the layout cells another layout cell of the
+    package places (a child in `layout`'s hierarchy: the standard cells a hardened macro places, held one per .oas).
+    A layout cell no cell of the package places (a top) is checked alone. The one rule of the static report and the
+    runs (pkgcheck._Run.layouts)."""
+    from undine.layouts import sdl
+    gen = sdl.generated_cells(layout)
+    ours = {c for c, v in cells.items() if "layout" in v}
+    out: dict[str, str] = {}
+    for c, views in cells.items():
+        if not variant_candidate(c, views, m, intent(c)):
+            continue
+        if c in gen:
+            out[c] = GENERATED_WHY
+            continue
+        cell = layout.cell(c)
+        if cell is not None and not cell.is_ghost_cell() and any(
+                (p := layout.cell(i).name) != c and p in ours for i in cell.each_parent_cell()):
+            out[c] = PLACED_WHY
+    return out
+
+
+def mark_inside(e: dict, m: mf.Manifest, why: str) -> None:
+    """A cell entry made one checked inside the cells that place it (checked_inside, `why`): no check applies, and not
+    exported unless [exports] names it (variant_candidate: then it is not one)."""
+    e["generated"], e["placed"] = why == GENERATED_WHY, why == PLACED_WHY
     for check in CHECKS:
         x = e.get(check) or {}
-        e[check] = {**x, "state": "not_run", "applies": False, "why": GENERATED_WHY, "passed": True}
+        e[check] = {**x, "state": "not_run", "applies": False, "why": why, "passed": True}
     if m.exports is None:
         e["exported"] = False
+
+
+def _read_layout(lib_dir: Path):
+    """A library's layouts as one klayout.db.Layout (layoutstore.read)."""
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(lib_dir, ly)
+    return ly
 
 
 def _generated(lib_dir: Path) -> set[str] | None:
     """The generated cells of a library's layouts (sdl.generated_cells), None when they cannot be read."""
     try:
-        import klayout.db as kdb
+        from undine.layouts import sdl
+        return sdl.generated_cells(_read_layout(lib_dir))
+    except Exception:
+        return None
 
-        from undine.layouts import layoutstore, sdl
-        ly = kdb.Layout()
-        layoutstore.read(lib_dir, ly)
-        return sdl.generated_cells(ly)
+
+def _inside(lib_dir: Path, cells: dict, m: mf.Manifest, intent) -> dict[str, str] | None:
+    """checked_inside of a library's layouts, None when they cannot be read."""
+    try:
+        return checked_inside(_read_layout(lib_dir), cells, m, intent)
     except Exception:
         return None
 
@@ -437,7 +477,7 @@ def _cell_entry(cell: str, views: list[str], m: mf.Manifest, testbench: bool = F
     sym_why = ("not exported" if not exported else "a testbench: no symbol needed" if testbench else
                "no symbol" if not sym else "no schematic: the symbol is checked against the schematic's ports")
     return {
-        "exported": exported, "views": views, "testbench": testbench, "generated": None,
+        "exported": exported, "views": views, "testbench": testbench, "generated": None, "placed": None,
         "symbol": entry(exported and sym and sch and not testbench, sym_why, job=None, reused=False, problems=[],
                         warnings=[]),
         "netlist": entry(exported and sch and not testbench, "not exported" if not exported else "no schematic"
@@ -592,10 +632,10 @@ CHECKS = ("symbol", "netlist", "drc", "lvs", "specs")
 
 def _merge(cells: dict, got: dict) -> None:
     """The runs' rows (pkgcheck.run's `cells`) into the static entries: each check entry the runs give replaces the
-    static one, and `generated` / `exported` are the runs' when they say."""
+    static one, and `generated` / `placed` / `exported` are the runs' when they say."""
     for c, rows in (got or {}).items():
         if c in cells:
-            cells[c].update({k: v for k, v in rows.items() if k in (*CHECKS, "generated", "exported")})
+            cells[c].update({k: v for k, v in rows.items() if k in (*CHECKS, "generated", "placed", "exported")})
 
 
 def judge(r: _Report, cells: dict, ran: bool) -> None:
@@ -608,7 +648,7 @@ def judge(r: _Report, cells: dict, ran: bool) -> None:
     measured with stand-ins are warnings. A check that does not apply adds nothing."""
     for c, e in cells.items():
         views = set(e["views"])
-        if e["exported"] and not e.get("generated"):
+        if e["exported"] and not (e.get("generated") or e.get("placed")):
             if "schematic" in views and "symbol" not in views and not e.get("testbench"):
                 r.problem("symbol", "exported with a schematic but no symbol: a consumer cannot place it: draw its "
                                     "symbol (sync_symbol makes one from the ports), or leave it out of [exports]", c)
@@ -904,6 +944,10 @@ def summary(report: dict, check: dict, line=None, *, warnings: list[str] = (), l
     for c, e in cells.items():
         if e.get("generated"):
             rows.append(f"| {_code(c, True)} | - | a generated PCell variant: checked where it is placed | | | | |")
+            continue
+        if e.get("placed"):
+            rows.append(f"| {_code(c, True)} | - | a layout cell another cell places: checked where it is placed "
+                        "| | | | |")
             continue
         rows.append(f"| {_code(c, True)} | {'yes' if e.get('exported') else 'no'} | {_state(e.get('symbol'))} | "
                     f"{_state(e.get('netlist'))} | {_drc_cell(e.get('drc') or {})} | {_lvs_cell(e.get('lvs') or {})} | "

@@ -1013,6 +1013,8 @@ def _cell_line(e: dict) -> str:
     3/3 met`; '-' for a check that does not apply."""
     if e.get("generated"):
         return "a generated PCell variant: checked where it is placed"
+    if e.get("placed"):
+        return "a layout cell another cell places: checked where it is placed"
 
     def state(x: dict, ok: str, bad: str) -> str:
         if not x.get("applies"):

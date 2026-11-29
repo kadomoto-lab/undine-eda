@@ -1109,11 +1109,79 @@ def test_a_generated_layout_with_other_views_or_exported_is_checked_and_no_run_k
     assert r.sc.lib_path == d
     r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=__import__("threading").Lock(), layout=ly))
     todo, gen = r.layouts()
-    assert gen == {"var"} and sorted(todo) == ["mimcap", "pad"]
+    assert gen == {"var": checkreport.GENERATED_WHY} and sorted(todo) == ["mimcap", "pad"]
     named = mf.from_dir(d, "test")
     r.m = SimpleNamespace(exports=("var", "mimcap"), checks=named.checks)
     todo, gen = r.layouts()
-    assert gen == set() and sorted(todo) == ["mimcap", "pad", "var"]
+    assert gen == {} and sorted(todo) == ["mimcap", "pad", "var"]
+
+
+def _hierarchy(d: Path, parents: dict[str, list[str]]) -> None:
+    """<cell>.oas files in library directory d: each cell of `parents` a box, placing the cells it lists."""
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    names = list(dict.fromkeys([*parents, *(k for v in parents.values() for k in v)]))
+    made = {n: ly.create_cell(n) for n in names}
+    for n, c in made.items():
+        c.shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+    for n, kids in parents.items():
+        for i, k in enumerate(kids):
+            made[n].insert(kdb.CellInstArray(made[k].cell_index(), kdb.Trans(kdb.Vector(2000 * (i + 1), 0))))
+    layoutstore.write(d, ly, {})
+
+
+def test_a_layout_only_cell_another_cell_places_is_checked_inside_it_and_no_run_knows_it(tmp_path, capsys):
+    """A hardened macro's standard cells (one .oas per cell): a layout-only cell another layout cell of the package
+    places is checked inside it, not alone, nested too, and not exported without [exports]; a layout-only top and a
+    cell with a schematic are checked alone; with [exports] naming one, that one is checked alone."""
+    pytest.importorskip("klayout.db")
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"mac.sch": _sch("devices/iopin.sym"), "mac.sym": SYM})
+    _hierarchy(d, {"mac": ["sc_inv", "sc_tap"], "sc_inv": ["sc_leaf"], "lone": []})
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    cells = rep["cells"]
+    for c in ("sc_inv", "sc_tap", "sc_leaf"):
+        e = cells[c]
+        assert (e["placed"], e["generated"], e["exported"]) == (True, False, False), (c, e)
+        assert all(e[k]["applies"] is False and e[k]["why"] == checkreport.PLACED_WHY for k in checkreport.CHECKS)
+    for c in ("mac", "lone"):
+        assert cells[c]["placed"] is False and cells[c]["exported"] is True and cells[c]["drc"]["applies"] is True
+    assert cells["mac"]["lvs"]["applies"] is True
+    warned = {(w["check"], w.get("cell")) for w in rep["warnings"]}
+    assert ("symbol", "lone") in warned and not {("symbol", c) for c in ("sc_inv", "sc_tap", "sc_leaf")} & warned
+    assert pkgcli._cell_line(cells["sc_inv"]) == "a layout cell another cell places: checked where it is placed"
+    body = checkreport.summary(rep, {"url": "https://example.org/undine-check.json", "sha256": "0" * 64})
+    assert "| `sc_inv` | - | a layout cell another cell places: checked where it is placed |" in body
+    # the runs take the same rule: the placed cells left to their parents, the tops checked alone
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(d, ly)
+    r = object.__new__(pkgcheck._Run)
+    r.m, r.warnings = mf.from_dir(d, "test"), []
+    r.cells = {c: {"views": e["views"]} for c, e in cells.items()}
+    r.sc = pkgcheck.Scratch(prj.path.parent, "p", prj.path, "analog_ip", [])
+    r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=__import__("threading").Lock(), layout=ly))
+    todo, inside = r.layouts()
+    assert sorted(todo) == ["lone", "mac"] and inside == dict.fromkeys(["sc_inv", "sc_leaf", "sc_tap"],
+                                                                         checkreport.PLACED_WHY)
+    # an exported cell is checked alone; the cell it places is still checked inside it
+    r.m = SimpleNamespace(exports=("mac", "sc_inv"), checks=r.m.checks)
+    todo, inside = r.layouts()
+    assert sorted(todo) == ["lone", "mac", "sc_inv"] and sorted(inside) == ["sc_leaf", "sc_tap"]
+    m = SimpleNamespace(exports=("mac", "sc_inv"))
+    views = {c: e["views"] for c, e in cells.items()}
+    assert checkreport.checked_inside(ly, views, m, lambda c: c == "sc_tap") == {"sc_leaf": checkreport.PLACED_WHY}
 
 
 def test_a_spec_naming_a_cell_with_a_symbol_or_of_another_library_keeps_its_checks(tmp_path, capsys):

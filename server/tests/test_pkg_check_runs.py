@@ -226,3 +226,61 @@ def test_an_lvs_mismatch_an_extra_deck_and_no_magic_are_problems(tmp_path, monke
     assert any(m.startswith("magic (magic drc(full)): Magic is not installed (sign-off needs Magic DRC on this PDK")
                for c, cell, m in got if c == "drc" and cell == "bad"), got
     assert mim["specs"]["results"][0]["status"] == "met"
+
+
+def _macro_package(tmp_path: Path, pdk):
+    """Project p on the installed sky130A with library analog_ip, held as a hardened macro's is (one .oas per cell):
+    sc_half, a layout-only cell with a met1 wire 0.1 um wide (alone, under met1's minimum width), and mac, the
+    exported top, placing it under a met1 box 0.5 um wide that covers the wire (clean as a whole). Tagged v1.0.0."""
+    from undine.layouts import layoutstore
+    store = ProjectStore(tmp_path / "projects", PDKS)
+    prj = store.create("p", pdk.id)
+    d = prj.create_library("analog_ip").path
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    half = ly.create_cell("sc_half")
+    half.shapes(ly.layer(68, 20)).insert(kdb.DBox(0.2, 0, 0.3, 2))
+    mac = ly.create_cell("mac")
+    mac.insert(kdb.DCellInstArray(half.cell_index(), kdb.DTrans(kdb.DVector(1, 1))))
+    mac.shapes(ly.layer(68, 20)).insert(kdb.DBox(1, 1, 1.5, 3))
+    layoutstore.write(d, ly, {})
+    _git(prj.path, "init", "-q")
+    (prj.path / ".gitignore").write_text(".undine/\n")
+    (d / mf.MANIFEST).write_text(_macro_manifest(pdk, "1.0.0", ["mac"]).replace("REPO", str(prj.path)))
+    _release(prj, tag="v1.0.0")
+    return store, prj, d
+
+
+def _macro_manifest(pdk, version: str, exports: list[str]) -> str:
+    return (f'[package]\nname = "analog_ip"\nversion = "{version}"\nlicense = "Apache-2.0"\n'
+            f'repository = "REPO"\n[pdk]\nfamily = "sky130"\nvariants = ["{pdk.variant}"]\ncommits = ["{pdk.commit}"]\n'
+            f'built_with = "{pdk.commit}"\n[exports]\ncells = {json.dumps(exports)}\n'
+            '[files]\ninclude = ["*.oas"]\n')
+
+
+def test_a_layout_only_cell_a_macro_places_is_checked_inside_it_not_alone(tmp_path, capsys):
+    """The standard cells a hardened macro places (layout-only, one .oas each) fail rules alone that the macro meets
+    (pkg check on a SKY130 digital IP: Magic's LU.2 / nwell.4 on every standard cell): checked inside the macro, the
+    report passes; exported, the same cell is checked alone and its DRC fails."""
+    pdk = _need()
+    store, prj, d = _macro_package(tmp_path, pdk)
+    assert _cli(store, "check", str(d)) == 0, capsys.readouterr().out
+    out = capsys.readouterr().out
+    rep = _report(prj)
+    assert rep["passed"] is True and rep["problems"] == [], rep["problems"]
+    half, mac = rep["cells"]["sc_half"], rep["cells"]["mac"]
+    assert (half["placed"], half["generated"], half["exported"]) == (True, False, False)
+    assert half["drc"]["applies"] is False and half["drc"]["why"] == checkreport.PLACED_WHY
+    assert not half["drc"].get("checkers") and half["drc"].get("job") is None
+    assert all(half[k]["applies"] is False for k in checkreport.CHECKS)
+    assert [k["checker"] for k in mac["drc"]["checkers"]] == ["klayout", "magic"]
+    assert all(k["state"] == "done" and k["counted"] == 0 for k in mac["drc"]["checkers"]), mac["drc"]
+    assert "a layout cell another cell places: checked where it is placed" in out
+    # exported, the cell is checked alone: met1 too narrow on both checkers
+    (d / mf.MANIFEST).write_text(_macro_manifest(pdk, "1.1.0", ["mac", "sc_half"]).replace("REPO", str(prj.path)))
+    _release(prj, tag="v1.1.0")
+    assert _cli(store, "check", str(d)) == 1
+    alone = _report(prj, "1.1.0")
+    half = alone["cells"]["sc_half"]
+    assert half["placed"] is False and half["drc"]["applies"] is True and half["drc"]["counted"], half["drc"]
+    assert {(p["check"], p.get("cell")) for p in alone["problems"]} == {("drc", "sc_half")}, alone["problems"]

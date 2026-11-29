@@ -1679,8 +1679,9 @@ repository and index local, none touching GitHub):
   problem naming `pkg update`. Before that the installed PDK is checked against the lock's tree (`pin.verify`):
   modified or another version is a problem, a lock that pins no tree a warning. A headless `Server(job_root=False)`
   (`sim.Jobs(root=None)`: no lock of the projects root, no queue journal, its jobs end with it) runs three phases: the
-  symbol check (a `symbol-check` job) and the netlist of each exported cell; DRC and LVS of each layout cell that is
-  not a generated PCell variant, launched as a changeset's checks are (prepare, reuse by provenance key unless
+  symbol check (a `symbol-check` job) and the netlist of each exported cell; DRC and LVS of each layout cell not
+  checked inside the cells that place it (`checkreport.checked_inside`: a generated PCell variant, a layout-only cell
+  another cell of the package places), launched as a changeset's checks are (prepare, reuse by provenance key unless
   `--fresh`, a refusal such as the trust gate the slot's error), at most `--jobs` at once (`UNDINE_PKG_CHECK_JOBS`,
   default half the cores, at most 4); then the specs (`specs.cell_probes`, each spec's own corners, one `specs.run`
   per cell, split per testbench group above `MAX_JOBS` and when the trust gate refuses one testbench, so only its
@@ -1698,10 +1699,12 @@ repository and index local, none touching GitHub):
   at one corner, the scratch project made of the tag's tree, the dependency versions the project locks installed with
   no fetch, also with a dependency's dependency the project declares directly, a package named `runs`, one check at a
   time, a link where the check writes refused with its target untouched, Ctrl-C, the trust gate's refusal as a row's error and as one testbench's specs' error, the store and PDK paths
-  scrubbed, also from a cut message, a generated layout with a schematic checked as any cell, a spec naming a cell
-  with a symbol or of another library, the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
+  scrubbed, also from a cut message, a generated layout with a schematic checked as any cell, a layout-only cell
+  another cell places checked inside it (with `--no-run` and in the runs; exported or a top: alone), a spec naming a
+  cell with a symbol or of another library, the headless server) and `test_pkg_check_runs.py` (sky130A with KLayout, Magic and ngspice: a clean package with a
   waived rule passes with its job ids, a second check reuses them, `--timeout` cancels a job and leaves no tool running when it returns, an LVS
-  mismatch, an extra deck and a missing Magic are problems).
+  mismatch, an extra deck and a missing Magic are problems, a standard cell a macro places that fails DRC alone is
+  checked inside the macro and the report passes).
 
 - **The semver report** (store/semvercheck.py, store/semverdiff.py, layouts/layoutpins.py; `semver.needed_part`,
   `bump_part`, `enough`, `next_version`; `manifest.renames_between`, which `depreview` now calls; `pkg check
@@ -1893,6 +1896,13 @@ Differences from the text above, and additions:
   says so (`sdl.generated_cells`) and it has a layout and nothing else (no schematic, symbol, RTL or intent file) and
   `[exports]` does not name it: any other cell is checked as any. The report says so already with `--no-run` (the
   tree's layouts read).
+- So is a layout-only cell another layout cell of the package places (a child in the layout hierarchy), by the same
+  rule (`checkreport.checked_inside`, which the static report and the runs share): a layout and nothing else, not
+  named in `[exports]`, and placed. Undine keeps a library's layout one cell per `.oas`, so a package of hardened
+  macros also holds the standard cells they place; alone, each fails Magic's latch-up and well rules (LU.2, LU.3,
+  nwell.4: the taps are in the rows' tap cells). Its entry has `placed` true and its own `why`; it is not exported
+  when `[exports]` is absent, and no symbol, netlist, LVS or spec check applies to it. A layout-only cell no cell
+  places (a top) and an exported one are checked alone. Its layout stays in the semver comparison and the tree.
 - An exported cell needs a symbol when it has a schematic, unless it is a testbench (a schematic without symbol and
   port, or a cell without symbol that a spec names as its testbench in the package: no library part, the publisher's
   library or the package); an exported symbol without schematic, and a layout-only export, are warnings (the guide

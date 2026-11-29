@@ -14,11 +14,12 @@ runs/, kept across checks: a run on exactly the inputs of an earlier one (proven
 
 What runs, in three phases (so the load is predictable): the symbol check and the netlist of each exported cell; DRC
 (the [checks] deck, default the PDK's first KLayout deck, with its options, plus Magic's drc(full) where the profile
-says magic_drc, as changesets call a layout DRC clean) and KLayout LVS of each layout cell that is not a PCell variant
-Undine generated, at most `jobs` at once; then the specs of each exported cell, their simulations queued as any
-(UNDINE_SIM_JOBS, specs.PARALLEL). Limits: each KLayout or Magic process 3 h (checks/verify.py), each ngspice run
-UNDINE_SIM_TIMEOUT, and the whole run `timeout_s` (UNDINE_PKG_CHECK_TIMEOUT, default 6 h): past it what still runs is
-cancelled and the run is incomplete.
+says magic_drc, as changesets call a layout DRC clean) and KLayout LVS of each layout cell that is not checked inside
+the cells that place it (a PCell variant Undine generated, or a layout-only cell another cell of the package places,
+such as a macro's standard cells: checkreport.checked_inside), at most `jobs` at once; then the specs of each
+exported cell, their simulations queued as any (UNDINE_SIM_JOBS, specs.PARALLEL). Limits: each KLayout or Magic
+process 3 h (checks/verify.py), each ngspice run UNDINE_SIM_TIMEOUT, and the whole run `timeout_s`
+(UNDINE_PKG_CHECK_TIMEOUT, default 6 h): past it what still runs is cancelled and the run is incomplete.
 """
 from __future__ import annotations
 
@@ -512,26 +513,28 @@ class _Run:
 
     # -------------------------------------------------------------- phase B: DRC and LVS
 
-    def layouts(self) -> tuple[list[str], set[str]]:
-        """(the layout cells to check, the generated PCell variants: checkreport.variant_candidate), and a warning
-        for the unused generated cells."""
+    def layouts(self) -> tuple[list[str], dict[str, str]]:
+        """(the layout cells to check alone, those checked inside the cells that place them with why: the generated
+        PCell variants and the layout-only cells another cell places, checkreport.checked_inside), and a warning for
+        the unused generated cells."""
         from undine.layouts import sdl
         cells = [c for c, e in self.cells.items() if "layout" in e["views"]]
         if not cells:
-            return [], set()
+            return [], {}
         from undine.design import intent as intentmod
         from undine.store import checkreport
         db = self.srv.db(self.sc.name, self.sc.lib)
         with db.lock:
-            gen = {c for c in sdl.generated_cells(db.layout) if c in self.cells and checkreport.variant_candidate(
-                c, self.cells[c]["views"], self.m, (self.sc.lib_path / f"{c}{intentmod.SUFFIX}").is_file())}
+            inside = checkreport.checked_inside(
+                db.layout, {c: e["views"] for c, e in self.cells.items()}, self.m,
+                lambda c: (self.sc.lib_path / f"{c}{intentmod.SUFFIX}").is_file())
             unused = sdl.unused_generated(db.layout)
             here = {c for c in cells if db.layout.cell(c) is not None}
         if unused:
             self.warn("layout", f"unused generated cells {', '.join(unused[:10])}"
                                 + (f" and {len(unused) - 10} more" if len(unused) > 10 else "")
                                 + ": delete_unused_cells takes them out")
-        return [c for c in cells if c in here and c not in gen], gen
+        return [c for c in cells if c in here and c not in inside], inside
 
     def deck(self) -> tuple[str | None, dict, str | None]:
         """(the DRC deck, its options, why DRC cannot run) of [checks], and a warning per switch turned off."""
@@ -837,18 +840,19 @@ class _Run:
 
     def go(self) -> None:
         from undine.store import checkreport
-        layout_cells, generated = self.layouts()
+        layout_cells, inside = self.layouts()
         for cell, e in self.cells.items():
             o = self.out[cell]
-            if cell in generated:
-                why = checkreport.GENERATED_WHY
-                o.update({"generated": True, "symbol": _na(why), "netlist": _na(why),
+            if cell in inside:
+                why = inside[cell]
+                o.update({"generated": why == checkreport.GENERATED_WHY, "placed": why == checkreport.PLACED_WHY,
+                          "symbol": _na(why), "netlist": _na(why),
                           "drc": _na(why, deck=None, job=None), "lvs": _na(why, deck=None, job=None, match=None),
                           "specs": _na(why, results=[])})
                 if self.m.exports is None:
                     o["exported"] = False
                 continue
-            o["generated"] = False
+            o["generated"] = o["placed"] = False
             o["symbol"] = self.symbol(cell, e)
             o["netlist"] = self.netlist(cell, e)
             if "layout" not in e["views"]:
@@ -868,7 +872,7 @@ class _Run:
                             "match": None, "errors": [], "error": why} if "schematic" in e["views"] else \
                     _na("no schematic", deck=None, job=None, match=None)
         for cell, e in self.cells.items():
-            if cell not in generated:
+            if cell not in inside:
                 self.out[cell]["specs"] = self.specs(cell, e)
 
 

@@ -545,6 +545,15 @@ def test_an_index_url_with_a_password_or_a_local_path_is_not_published(tmp_path,
     assert [x["index"] for x in rep["dependencies"]] == ["https://example.invalid/idx.git", "<local index>"]
     assert any("https://example.invalid/idx.git has no local copy" in p for p in _problems(rep, "dependencies"))
     assert checkreport.public_url("ssh://git:pw@host/x.git") == "ssh://host/x.git"
+    # the git user alone is everyone's (publish._userinfo): kept, so the report's repository is the line's git
+    assert checkreport.public_url("ssh://git@host/x.git") == "ssh://git@host/x.git"
+    assert checkreport.public_url("https://git@github.com/o/r.git") == "https://git@github.com/o/r.git"
+    assert checkreport.public_url("ssh://gitx@host/x.git") == "ssh://host/x.git"
+    assert checkreport._scrub({"repository": "ssh://git@host/x.git", "m": "see ssh://me@host/x"}, []) == \
+        {"repository": "ssh://git@host/x.git", "m": "see ssh://host/x"}
+    from undine.store import publish, semvercheck
+    assert not publish._userinfo("ssh://git@host/x.git") and publish._userinfo("ssh://me@host/x.git")
+    assert semvercheck._same_repository("ssh://git@host/x.git", "ssh://host/x")
     assert checkreport.public_url("git@github.com:me/idx.git") == "git@github.com:me/idx.git"
     assert checkreport.public_url("file:///srv/idx") == "<local index>"
 

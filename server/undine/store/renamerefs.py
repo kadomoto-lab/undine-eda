@@ -98,18 +98,33 @@ def _befores(before) -> list[dict]:
     return [b for b in (before if isinstance(before, list) else [before]) if b is not None]
 
 
+def every_name(man, version: str | None) -> dict[str, str]:
+    """{name: newest name} of every name a cell had in `man`'s [renames] for the versions up to `version`, composed
+    from each version on (a -> b at 1.1.0 then b -> c at 1.2.0 gives {a: c, b: c}: a schematic may place b, placed
+    while 1.1.0 was locked). A name used twice (a -> b at 1.1.0, a new a -> x at 1.2.0) keeps its oldest meaning;
+    `pkg renames NAME --from VERSION` tells the newer one. Reference rewriting only: the semver and update reports
+    compare two fixed versions (celldiff.renames_between)."""
+    from undine.store import celldiff
+    out: dict[str, str] = {}
+    starts = [None] + [str(v) for v in sorted((man.renames or {}) if man is not None else {})]
+    for start in starts:
+        for old, new in celldiff.renames_between(None, man, start, version).items():
+            out.setdefault(old, new)
+    return out
+
+
 def renames_locked(prj_path: Path, name: str, entry: dict, before: dict | list[dict] | None = None
                    ) -> tuple[dict[str, str], dict[str, str], str | None]:
     """({old: new} the references to which are broken and can be rewritten, {old: new} whose new cell the locked tree
-    lacks, the locked version) for dependency `name` locked as `entry`: the locked manifest's [renames] for every
-    version up to its own, composed, and, for each of `before` (older lock entries, oldest first: a changeset's update
+    lacks, the locked version) for dependency `name` locked as `entry`: every name the locked manifest's [renames]
+    gave a cell up to its own version, to its newest name (every_name), and, for each of `before` (older lock entries, oldest first: a changeset's update
     and then its downgrade back) that is a newer version (a downgrade), the renames between it and the locked one, a
     later one's winning; kept where the tree has no `old` symbol."""
     from undine.store import celldiff
     from undine.store import locked
     man = _manifest(prj_path, name, entry)
     version = str(man.version) if man is not None else entry.get("version")
-    ren = celldiff.renames_between(None, man, None, version) if man is not None else {}
+    ren = every_name(man, version) if man is not None else {}
     for b in _befores(before):
         if b == entry:
             continue

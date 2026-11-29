@@ -83,6 +83,7 @@ FORMAT = 1
 KIND = "undine-check"
 FILE = "undine-check.json"
 FILE_MAX = 50 * 1024 * 1024
+REPORT_MAX = 16 * 1024 * 1024  # a check report at most: publish, the index CI and a consumer each read up to it
 
 
 def file_max() -> int:
@@ -523,13 +524,16 @@ def _unpublished_specs(r: _Report, src, files: dict, cells: dict) -> None:
 # ------------------------------------------------------------------ the report
 
 
-_USERINFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@'\"]+@")
+# a user or password in a URL, dropped from what is published; the `git` user without a password (ssh://git@host/...)
+# is everyone's, as publish._userinfo has it, and stays (the line's git and the report's repository then agree)
+_USERINFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)(?!git@)[^/\s@'\"]+@")
+_ANY_USERINFO = re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://)[^/\s@'\"]+@")   # the git user too: to compare URLs
 _PATH_END = r"(?=$|[/\s'\"():,;\]}>])"          # a path ends at a separator, never inside a longer name
 
 
 def public_url(url, local: str = "<local index>"):
-    """A URL fit for the published report: user and password dropped (https://user:token@host/... -> https://host/...),
-    a local path (or file:// URL) replaced by `local`. Anything else as it is."""
+    """A URL fit for the published report: user and password dropped (https://user:token@host/... -> https://host/...;
+    the `git` user alone kept), a local path (or file:// URL) replaced by `local`. Anything else as it is."""
     if not isinstance(url, str):
         return url
     if url.startswith(("/", "~", ".", "file:")) or re.match(r"^[A-Za-z]:[\\/]", url):
@@ -957,16 +961,16 @@ def summary(report: dict, check: dict, line=None, *, warnings: list[str] = (), l
 # SHA-256 (keep), put there by the command line (`pkg update` fetches it, best effort, `--no-reports` not). `store gc`
 # removes such objects (no tree names them): a review after one says not_in_store.
 
-FETCH_MAX = 5 * 1024 * 1024        # a check report fetched at most
-
 
 class FetchError(Exception):
     """A check report that could not be fetched, or not the one the line names."""
 
 
-def fetch(check: dict, *, timeout: float = 30, max_bytes: int = FETCH_MAX) -> bytes:
-    """The bytes of the report an index line's `check` links: an https GET of check["url"] (no redirect to another
-    scheme or host, at most `max_bytes`), refused unless their SHA-256 is check["sha256"]. Raises FetchError."""
+def fetch(check: dict, *, timeout: float = 30, max_bytes: int = REPORT_MAX) -> bytes:
+    """The bytes of the report an index line's `check` links: an https GET of check["url"] (redirects followed to https
+    only, to any host: GitHub serves a release asset from another host, and the SHA-256 names the content; at most
+    `max_bytes`), refused unless their SHA-256 is check["sha256"]. Raises FetchError. The index CI and publish read
+    the same way (publish.fetch_url)."""
     import urllib.error
     import urllib.parse
     import urllib.request
@@ -979,13 +983,13 @@ def fetch(check: dict, *, timeout: float = 30, max_bytes: int = FETCH_MAX) -> by
     if os.environ.get("UNDINE_OFFLINE") == "1":
         raise FetchError("offline (UNDINE_OFFLINE=1): nothing is fetched")
 
-    class _Same(urllib.request.HTTPRedirectHandler):
+    class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             to = urllib.parse.urlsplit(newurl)
-            if to.scheme != "https" or to.hostname != first.hostname:
-                raise FetchError(f"the report's URL redirects to another host or scheme ({data_url(newurl)})")
+            if to.scheme != "https" or not to.hostname:
+                raise FetchError(f"the report's URL redirects to another scheme ({data_url(newurl)})")
             return super().redirect_request(req, fp, code, msg, headers, newurl)
-    opener = urllib.request.build_opener(_Same)
+    opener = urllib.request.build_opener(_HttpsOnly)
     try:
         with opener.open(urllib.request.Request(url, headers={"user-agent": "undine"}), timeout=timeout) as r:
             body = r.read(max_bytes + 1)
@@ -1053,7 +1057,7 @@ def stored(check: dict | None, entry: dict) -> tuple[dict | None, str]:
         return None, f"invalid: cannot read it ({e})"
     if not stat.S_ISREG(st.st_mode):
         return None, "invalid: the store's copy is damaged"
-    if st.st_size > FETCH_MAX:
+    if st.st_size > REPORT_MAX:
         return None, "invalid: larger than a report may be"
     if not cas.check_object(h, size=st.st_size, repair_mode=True):
         return None, "invalid: the store's copy is damaged"

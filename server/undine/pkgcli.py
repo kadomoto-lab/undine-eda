@@ -431,7 +431,7 @@ def _update(prj, args) -> None:
     if args.version and len(names) != 1:
         raise deps.DepError("--version is for one NAME")
     if not names:
-        print("no package from an index in project.json")
+        print("[]" if args.json else "no package from an index in project.json")    # --json: always JSON
         return
     dry, out = getattr(args, "dry_run", False), []
     for name in names:
@@ -1117,7 +1117,8 @@ def _deliver(plan, args) -> int:
     elif r.pr_url:
         print(f"opened {r.pr_url}")
     else:
-        print(f"{'pushed' if not plan.pushed else 'the branch is at'} {plan.branch} "
-              f"{'to' if not plan.pushed else 'in'} {plan.push_url}: open a pull request from it into {plan.base} of "
-              f"{plan.index_url}" + (f" ({plan.compare_url})" if plan.compare_url else ""))
+        # a push this run made has printed `pushed BRANCH to URL` already (carry_out): not said twice
+        where = (f"open a pull request from {plan.branch}" if not plan.pushed
+                 else f"the branch is at {plan.branch} in {plan.push_url}: open a pull request from it")
+        print(f"{where} into {plan.base} of {plan.index_url}" + (f" ({plan.compare_url})" if plan.compare_url else ""))
     return 0

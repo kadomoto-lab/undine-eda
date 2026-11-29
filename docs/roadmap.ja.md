@@ -25,13 +25,16 @@ commit 全体と木のハッシュで固定し、確認した後に ciel で取�
   できるが、取得するのは人だけ。結果に、それを作ったパッケージと PDK のバージョンを記録する。ここまでにできたもの:
   `project.json` と `undine.lock` を `git merge` でも changeset の採用でもエントリ単位でマージし、マージした lock が
   `project.json` の求めるものを固定していない採用を拒否する([merge.ja.md](design/merge.ja.md))。
-- [ ] **段階 5: 公開。** パッケージを検証し、まとめ、公開するコマンド。その検証の報告を index からリンクする。2 つのバージョンの
-  間で何が変わったかを、セル単位まで示す報告。ここまでにできたもの: manifest の `[checks]`(DRC の deck、オプション、理由つきの
+- [x] **段階 5: 公開。** パッケージを検証し、まとめ、公開するコマンド。その検証の報告を index からリンクする。2 つのバージョンの
+  間で何が変わったかを、セル単位まで示す報告。できたもの: manifest の `[checks]`(DRC の deck、オプション、理由つきの
   免除)と `[renames]`、`pkg init`(ライブラリから manifest の下書きを作る)、`pkg pack`(タグを付けたリリースの index の行)、
   `pkg check`(検証の報告: PDK の要らない検証と、タグの木の上で実行するシンボルの検証、ネットリスト、免除つきの DRC、LVS、
   スペック。入力が同じなら再利用する)、`pkg publish`(index のブランチに行を置き、報告をリンクするプルリクエストを開く。
   書き込みはそれぞれ先に尋ねる)、`pkg yank`、index 自身の CI である `pkg index check` と index が加えるワークフローの
-  ファイル([ライブラリを公開する](guide/libraries.ja.md#publishing-a-library))。
+  ファイル([ライブラリを公開する](guide/libraries.ja.md#publishing-a-library))。`pkg check` の semver の報告(公開する
+  セルを前のバージョンと比べ、変更に要るバージョンと、変わったスペックの結果を示す)。`pkg update` のセル単位の更新の報告
+  (セルごとのビュー、シンボルのピン、スペックの結果。`[renames]` は改名として示す)と、改名したセルへの参照の書き換え
+  (`pkg renames`、`pkg update --rewrite-refs`)。依存を更新したときのレイアウトのコピーの更新。
 - [ ] **段階 6: PDK プロファイル。** 各 PDK family のプロセスの知識を、対応する PDK のバージョンを名前で示すデータのパッケージにする。
   ここまでにできたもの: 各 family のプロファイルはデータになりました。Undine に組み込んだ ciel の family ごとのプロファイルの
   パッケージにある `profile.toml` で(置き換えた Python と欄ごとに照らしてあります)、`./setup.sh`、`pixi run pdk`、Undine による

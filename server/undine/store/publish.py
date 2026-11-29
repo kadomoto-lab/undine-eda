@@ -45,7 +45,7 @@ from undine.store import index as ix
 from undine.store import manifest as mf
 from undine.store.semver import Version
 
-MAX_REPORT = 16 * 1024 * 1024           # a report read from disk or from a URL
+MAX_REPORT = checkreport.REPORT_MAX     # a report read from disk or from a URL: what a consumer reads too
 GH_TIMEOUT = 120
 WRITE_PERMISSIONS = ("ADMIN", "MAINTAIN", "WRITE")
 _PART = re.compile(r"^[A-Za-z0-9_.-]+$")

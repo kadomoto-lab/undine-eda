@@ -511,8 +511,9 @@ def test_publish_push_url_pushes_there_and_asks_github_nothing_about_the_index(t
     out = capsys.readouterr().out
     assert _branches(mirror) == f"refs/heads/{BRANCH}" and _branches(g.w.index) == "" and not g.fork.exists()
     assert [c for c in g.gh.calls() if c.startswith(("repo", "api", "pr"))] == []
-    assert f"pushed {BRANCH} to {mirror}: open a pull request from it into {_default_branch(g.w.index)} of " \
+    assert f"pushed {BRANCH} to {mirror}\nopen a pull request from {BRANCH} into {_default_branch(g.w.index)} of " \
            f"{INDEX_GH}" in out
+    assert out.count(f"pushed {BRANCH} to {mirror}") == 1                     # said once, not again in the summary
 
 
 def test_publish_refuses_a_branch_that_changes_more_than_the_package_file(tmp_path, monkeypatch, capsys):
@@ -600,8 +601,9 @@ def test_publish_to_a_file_index_without_gh_pushes_the_branch_and_prints_where(t
     served[url] = data
     assert _cli(store, "publish", str(d), "--check-url", url, "--yes") == 0
     out = capsys.readouterr().out
-    assert f"pushed {BRANCH} to {w.index}: open a pull request from it into {_default_branch(w.index)} of {w.index}" \
-        in out
+    assert f"pushed {BRANCH} to {w.index}\nopen a pull request from {BRANCH} into {_default_branch(w.index)} of " \
+           f"{w.index}" in out
+    assert out.count(f"pushed {BRANCH} to {w.index}") == 1
     line = ix.parse_line(_file(w.index, BRANCH).decode().strip(), "x")
     assert line.check == {"url": url, "sha256": sha} and line.git == str(prj.path)
 

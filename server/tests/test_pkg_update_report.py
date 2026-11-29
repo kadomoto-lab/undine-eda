@@ -180,6 +180,15 @@ def test_pkg_update_dry_run_changes_nothing(tmp_path):
     assert state() == was
 
 
+def test_pkg_update_json_is_json_when_there_is_nothing_to_update(tmp_path):
+    _world(tmp_path)
+    store, prj = _project(tmp_path)
+    code, out = _run_cli(tmp_path, "pkg", "update", "p", "--json")
+    assert code == 0 and json.loads(out) == []
+    code, out = _run_cli(tmp_path, "pkg", "update", "p")
+    assert code == 0 and "no package from an index in project.json" in out
+
+
 def test_renames_are_never_cut(tmp_path):
     w = _world(tmp_path)
     _release(w, "1.0.0", {"comp.sym": SYM})
@@ -270,6 +279,39 @@ def test_after_a_downgrade_of_a_package_another_brought_in_the_printed_command_r
     assert code != 0 and "nothere is not a dependency of p" in out
 
 
+def test_pkg_renames_finds_references_to_an_intermediate_name(tmp_path):
+    """a -> b at 1.1.0, then b -> c at 1.2.0, and the project locks 1.2.0 with no older lock to compare: a schematic
+    placing b (placed while 1.1.0 was locked) is found and rewritten too, not only one placing a."""
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"a.sym": SYM})
+    _release(w, "1.1.0", {"a.sym": None, "b.sym": SYM}, renames='\n[renames]\n"1.1.0" = { a = "b" }\n')
+    _release(w, "1.2.0", {"b.sym": None, "c.sym": SYM},
+             renames='\n[renames]\n"1.1.0" = { a = "b" }\n"1.2.0" = { b = "c" }\n')
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
+    sch = _top(store.get("p"), ("ip/b.sym", "x1"), ("ip/a.sym", "x2"))
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p")
+    assert code == 1, out
+    assert "l/top x1: ip/b.sym -> ip/c.sym (version 1.2.0)" in out and "l/top x2: ip/a.sym -> ip/c.sym" in out
+    code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--rewrite")
+    assert code == 0 and "rewrote 2 reference(s) in l/top" in out, out
+    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/c.sym", "ip/c.sym"]
+
+
+def test_every_name_a_cell_had_maps_to_its_newest():
+    from undine.store import manifest as mf
+    man = SimpleNamespace(renames={Version.parse("1.1.0"): {"a": "b"}, Version.parse("1.2.0"): {"b": "c"},
+                                   Version.parse("2.0.0"): {"c": "d"}})
+    assert renamerefs.every_name(man, "1.2.0") == {"a": "c", "b": "c"}
+    assert renamerefs.every_name(man, "2.0.0") == {"a": "d", "b": "d", "c": "d"}
+    assert renamerefs.every_name(man, "1.0.0") == {}
+    # the reports compare two fixed versions: first name to last only
+    assert mf.renames_between(man, None, Version.parse("1.2.0")) == {"a": "c"}
+    # a name used twice keeps its oldest meaning (--from tells the newer one)
+    reused = SimpleNamespace(renames={Version.parse("1.1.0"): {"a": "b"}, Version.parse("1.2.0"): {"a": "x"}})
+    assert renamerefs.every_name(reused, "1.2.0") == {"a": "b"}
+
+
 def test_a_swap_is_said_in_the_package_row(tmp_path):
     """{a = "b", b = "a"}: both names remain, so the cells are changed rows and no reference is rewritten; the row
     says so (renamed_in_place) and the terminal too."""
@@ -326,7 +368,7 @@ def test_pkg_update_fetches_the_reports_and_shows_their_spec_results(tmp_path, m
     assert "  spec     bandgap s1: met 62.1 -> met 61.0" in out
 
 
-def test_a_report_url_never_redirects_to_another_host_or_scheme(monkeypatch):
+def test_a_report_url_redirects_only_to_https(monkeypatch):
     import urllib.request
     handlers = []
 
@@ -338,18 +380,71 @@ def test_a_report_url_never_redirects_to_another_host_or_scheme(monkeypatch):
         checkreport.fetch({"url": "https://example.invalid/r.json", "sha256": "0" * 64})
     [h] = handlers
     req = urllib.request.Request("https://example.invalid/r.json")
-    for to in ("http://example.invalid/r.json", "https://other.invalid/r.json", "file:///etc/passwd"):
-        with pytest.raises(checkreport.FetchError, match="another host or scheme"):
+    for to in ("http://example.invalid/r.json", "file:///etc/passwd", "ftp://other.invalid/r.json"):
+        with pytest.raises(checkreport.FetchError, match="another scheme"):
             h().redirect_request(req, None, 302, "Found", {}, to)
-    assert h().redirect_request(req, None, 302, "Found", {}, "https://example.invalid/r2.json").full_url == \
-        "https://example.invalid/r2.json"
+    for to in ("https://example.invalid/r2.json", "https://other.invalid/r.json"):   # any https host: the SHA-256
+        assert h().redirect_request(req, None, 302, "Found", {}, to).full_url == to   # names the bytes
+
+
+def _github_assets(monkeypatch, body: bytes) -> list[str]:
+    """urllib's https answered as GitHub does a release asset's URL: a 302 to another host, which serves the bytes.
+    Returns the URLs asked for."""
+    import email.message
+    import io
+    import urllib.request
+    import urllib.response
+    asked = []
+
+    class Https(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            asked.append(req.full_url)
+            headers = email.message.Message()
+            if req.full_url.startswith("https://github.com/"):
+                headers["Location"] = "https://release-assets.githubusercontent.com/github-production-release-asset/1"
+                r = urllib.response.addinfourl(io.BytesIO(b""), headers, req.full_url, 302)
+            else:
+                r = urllib.response.addinfourl(io.BytesIO(body), headers, req.full_url, 200)
+            r.msg = "OK"
+            return r
+    real = urllib.request.build_opener
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: real(*a, Https))
+    return asked
+
+
+def test_a_github_release_asset_report_is_fetched_through_its_redirect_on_both_sides(monkeypatch):
+    """pkg publish links the release asset (publish.asset_url), which GitHub answers with a redirect to another host:
+    the consumer's fetch follows it as the index CI's does (publish.fetch_url)."""
+    from undine.store import indexcheck, publish
+    body = b'{"kind": "undine-check"}'
+    asked = _github_assets(monkeypatch, body)
+    url = publish.asset_url(SimpleNamespace(slug="me/analog_ip"), "v1.0.0")
+    assert url == "https://github.com/me/analog_ip/releases/download/v1.0.0/undine-check.json"
+    assert checkreport.fetch({"url": url, "sha256": hashlib.sha256(body).hexdigest()}) == body
+    assert asked == [url, "https://release-assets.githubusercontent.com/github-production-release-asset/1"]
+    assert publish.fetch_url(url) == body and indexcheck.fetch_report(url) == body
+
+
+def test_publish_the_index_ci_and_a_consumer_take_reports_of_one_size(monkeypatch):
+    """One limit: a report publish accepts and the index CI downloads, the update report can read."""
+    from undine.store import indexcheck, publish
+    assert publish.MAX_REPORT == indexcheck.REPORT_MAX == checkreport.REPORT_MAX == 16 * 1024 * 1024
+    import inspect
+    assert inspect.signature(checkreport.fetch).parameters["max_bytes"].default == checkreport.REPORT_MAX
+    body = b" " * (6 * 1024 * 1024) + b"{}"                       # over the 5 MB the consumer once took
+    _github_assets(monkeypatch, body)
+    url = "https://github.com/me/analog_ip/releases/download/v1.0.0/undine-check.json"
+    assert checkreport.fetch({"url": url, "sha256": hashlib.sha256(body).hexdigest()}) == body
+    h = checkreport.keep(body, {"sha256": hashlib.sha256(body).hexdigest()})
+    rep, state = checkreport.stored({"sha256": h}, {})
+    assert rep is None and state.startswith("invalid") and "larger than a report may be" not in state
 
 
 def test_a_large_store_object_named_as_a_report_is_not_hashed(monkeypatch):
     """An index line's check may name any store object (a package's GDS): its size is looked at before its hash."""
     data = b"x" * 11
     h = checkreport.keep(data, {"sha256": hashlib.sha256(data).hexdigest()})
-    monkeypatch.setattr(checkreport, "FETCH_MAX", 10)
+    monkeypatch.setattr(checkreport, "REPORT_MAX", 10)
     monkeypatch.setattr(cas, "check_object", lambda *a, **k: (_ for _ in ()).throw(AssertionError("hashed")))
     assert checkreport.stored({"sha256": h}, {}) == (None, "invalid: larger than a report may be")
 

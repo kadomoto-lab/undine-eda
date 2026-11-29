@@ -549,15 +549,15 @@ changed, added or removed by hand is refused, and nothing is imported. The lock 
 ### Publishing a library
 
 A library of your project becomes a package others can add once it has a manifest, sits in a git repository with a
-release tag, and passes `pkg check`. Publishing is being built (phase 5 of the
-[design](../design/packages.md#phase-5-status)); what works so far is on the command line:
+release tag, and passes `pkg check`. Publishing is done on the command line (phase 5 of the
+[design](../design/packages.md#phase-5-status)):
 
 ```sh
 pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # writes undine-package.toml
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
-pixi run python -m undine pkg check demo/analog_ip            # the checks and the runs (needs the PDK installed)
-pixi run python -m undine pkg pack demo/analog_ip             # prints the index line
 (cd ~/undine-projects/demo && git push origin HEAD v0.1.0)      # the repository consumers fetch serves the tag
+pixi run python -m undine pkg check demo/analog_ip            # the checks and the runs (needs the PDK installed)
+pixi run python -m undine pkg pack demo/analog_ip             # prints the index line, without its check link
 pixi run python -m undine pkg publish demo/analog_ip --dry-run  # every check, and what it would run
 pixi run python -m undine pkg publish demo/analog_ip            # asks before each write
 ```
@@ -603,9 +603,10 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   report passes.
 - **`pkg check --no-run`** makes the first part only, on a machine without the PDK; such a report never passes.
 - **The semver report** (with `--no-run` too: it needs no PDK) compares the exported cells with the previous version:
-  the index's newest lower version that is not yanked, else the repository's newest lower release tag. Removing or
-  unexporting an exported cell, removing, renaming, moving or adding a symbol pin, removing a symbol parameter, and
-  changing a layout's outline or a layout pin's shapes or metal are breaking: they need a major version (from 1.0; at
+  the index's newest lower version that is neither yanked nor a pre-release, else the repository's newest lower
+  release tag (not a pre-release). Removing or unexporting an exported cell, removing an exported cell's symbol,
+  schematic or layout, removing, renaming, moving or adding a symbol pin, removing a symbol parameter, changing a
+  layout's outline or a layout pin's shapes or metal, and dropping a `[pdk]` variant are breaking: they need a major version (from 1.0; at
   0.y the minor part, at 0.0.z the patch part). A new exported cell, layout pin or view, and a cell renamed through
   `[renames]`, need a minor version (a patch before 1.0); other edits a patch. A version raised too little fails the
   check, and the problem names the version to use (`semver.next`): `1.0.1 after 1.0.0 (index) raises the patch part,
@@ -625,7 +626,9 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   addition, and can rewrite their schematics' references. Keep the pins as they were where you can: a consumer is told about each
   instance whose new symbol's pins differ. The spec results in your check report are shown to consumers when they
   update, as the results of your runs on your `built_with` PDK.
-- **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute.
+- **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute,
+  but without its `check` link to the report unless both `--check FILE` and `--check-url URL` are given: `pkg
+  publish` adds that link (`check: {url, sha256}`).
 - **`pkg publish`** adds that line to the index (`--index`, default `undine`) as a pull request. It pushes nothing to
   your package's repository; first it checks everything, and only then writes:
     - the `repository` URL serves the tag at HEAD (push the tag first), and the tree read back from it;

@@ -542,15 +542,14 @@ vendor したディレクトリは、どのファイルもストアに入れる�
 ### ライブラリを公開する
 
 プロジェクトのライブラリは、マニフェストを持ち、リリースのタグを付けた git のリポジトリにあり、`pkg check` に通れば、
-ほかの人が追加できるパッケージになります。公開は作っている途中です([設計](../design/packages.ja.md#phase-5-status)の段階 5)。
-今使えるのはコマンドラインの次のものです:
+ほかの人が追加できるパッケージになります。公開はコマンドラインで行います([設計](../design/packages.ja.md#phase-5-status)の段階 5):
 
 ```sh
 pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # undine-package.toml を書く
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
-pixi run python -m undine pkg check demo/analog_ip            # 検証と実行(PDK のインストールが要る)
-pixi run python -m undine pkg pack demo/analog_ip             # インデックスの行を表示する
 (cd ~/undine-projects/demo && git push origin HEAD v0.1.0)      # 利用する側が取得するリポジトリにタグを置く
+pixi run python -m undine pkg check demo/analog_ip            # 検証と実行(PDK のインストールが要る)
+pixi run python -m undine pkg pack demo/analog_ip             # インデックスの行を表示する(報告へのリンクは含まない)
 pixi run python -m undine pkg publish demo/analog_ip --dry-run  # すべての確認と、実行するものの表示
 pixi run python -m undine pkg publish demo/analog_ip            # 書き込みのたびに尋ねる
 ```
@@ -596,9 +595,10 @@ pixi run python -m undine pkg publish demo/analog_ip            # 書き込み�
   0 で終わります。
 - **`pkg check --no-run`** は最初の部分だけを作ります。PDK のない機械のためで、その報告は決して通りません。
 - **semver の報告**(PDK が要らないので `--no-run` でも作る)は、公開するセルを前のバージョンと比べます。前のバージョンは、
-  インデックスにある、取り下げられていない、いちばん新しい下のバージョンで、なければリポジトリのいちばん新しい下のリリース
-  タグです。公開するセルの削除や公開の取りやめ、シンボルのピンの削除、改名、移動、追加、シンボルの引数の削除、レイアウトの
-  外形やレイアウトのピンの図形やメタルの変更は破壊的で、メジャーバージョンが要ります(1.0 から。0.y ではマイナー、0.0.z
+  インデックスにある、取り下げられてもプレリリースでもない、いちばん新しい下のバージョンで、なければリポジトリのいちばん
+  新しい下のリリースタグ(プレリリースでないもの)です。公開するセルの削除や公開の取りやめ、公開するセルのシンボル、
+  回路図、レイアウトの削除、シンボルのピンの削除、改名、移動、追加、シンボルの引数の削除、レイアウトの外形やレイアウトの
+  ピンの図形やメタルの変更、`[pdk]` のバリアントの削除は破壊的で、メジャーバージョンが要ります(1.0 から。0.y ではマイナー、0.0.z
   ではパッチの部分)。新しく公開するセル、レイアウトのピン、ビューと、`[renames]` による改名にはマイナーバージョン(1.0 より
   前はパッチ)が、ほかの編集にはパッチが要ります。上げ方の足りないバージョンは検証に通らず、問題が使うべきバージョン
   (`semver.next`)を示します: `1.0.1 after 1.0.0 (index) raises the patch part, but the changes need a major version
@@ -618,6 +618,8 @@ pixi run python -m undine pkg publish demo/analog_ip            # 書き込み�
   できるだけピンは元のままにします。新しいシンボルのピンが違うインスタンスは、一つずつ利用する側に伝えられます。チェックの
   報告のスペックの結果は、利用する側が更新するときに、あなたが `built_with` の PDK で走らせた結果として示されます。
 - **`pkg pack`** は、`pkg publish` がインデックスに加える行を、利用する側が計算するのと同じ木のハッシュとともに表示します。
+  ただし `--check FILE` と `--check-url URL` の両方を与えないかぎり、報告への `check` のリンクは含みません。そのリンク
+  (`check: {url, sha256}`)は `pkg publish` が加えます。
 - **`pkg publish`** はその行をインデックス(`--index`、既定は `undine`)にプルリクエストとして加えます。パッケージの
   リポジトリには何も push しません。まずすべてを確かめ、それから書き込みます:
     - `repository` の URL が HEAD でタグを渡すこと(先にタグを push する)と、そこから読み直した木。

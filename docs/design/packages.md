@@ -3,8 +3,8 @@
 Status: design, decided on 2026-11-05 ([Decisions](#decisions)).
 **Phases 0, 1** (the store and lock format 2), **2** (manifests, transitive dependencies, PDK compatibility and the
 trust rule) **and 3** (packages from an index, the remote-host policy, licences and vendoring, the library browser's
-Packages section) **are done**; **phase 4** (changesets and agents) **is in progress**; **phases 5 and 6 are not
-implemented**. [Phases](#phases) says what each phase delivers and, per phase, what exists today; what a user can do with PDKs now is in the [PDKs guide](../guide/pdks.md), and with dependencies and packages
+Packages section), **4** (changesets and agents) **and 5** (publishing) **are done**; **phase 6** (PDK profiles)
+**is in progress**. [Phases](#phases) says what each phase delivers and, per phase, what exists today; what a user can do with PDKs now is in the [PDKs guide](../guide/pdks.md), and with dependencies and packages
 in [Libraries and dependencies](../guide/libraries.md).
 
 The document has several baselines. [Today](#today) describes the code when this design was written, and its line
@@ -1207,8 +1207,9 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   matches the lock or the index.
 - **Check reports a consumer fetches** (phase 5). An index line's `check` URL comes from an index, so it is not
   trusted. Only the command line fetches one (`pkg update`, best effort; `--no-reports` skips it), never a review and
-  nothing over HTTP. The URL must be https. The fetch follows no redirect to another scheme or host and reads at most
-  5 MB (`checkreport.FETCH_MAX`). The bytes are kept only when their SHA-256 is the line's, and they go into the store
+  nothing over HTTP. The URL must be https. The fetch follows a redirect only to https (to any host: GitHub
+  answers a release asset's URL with a redirect to another host, and the SHA-256 names the bytes) and reads at most
+  16 MiB (`checkreport.REPORT_MAX`, the one limit publish and the index CI read a report with too). The bytes are kept only when their SHA-256 is the line's, and they go into the store
   under its shared lock. `UNDINE_OFFLINE=1` fetches none. A review reads the report only after
   `checkreport.verify` accepts it for the locked package, version, commit and tree. Its text is shown as data
   (`depreview.data`). `store gc` removes report objects, which no tree names: a review after one says `not_in_store`.
@@ -1663,7 +1664,7 @@ repository and index local, none touching GitHub):
   both a schematic and a layout) and specs entries are `not_run`; `runs.state` `not_run` is itself a problem, so a
   `--no-run` report never passes (exit code 1). The report holds no machine path or secret: the repository's, the
   project's, Undine's home's and the home directory's absolute paths are written as `<repository>`, `<project>`,
-  `<undine home>` and `~` (only as whole paths, so a name is never touched), a URL loses its user and password, and a
+  `<undine home>` and `~` (only as whole paths, so a name is never touched), a URL loses its user and password (the `git` user alone, everyone's, stays), and a
   local index or repository path becomes `<local index>` or `<local repository>` (and, since the runs, the store,
   the PDK's root and Undine's Python environment `<store>`, `<pdk root>` and `<undine env>`). `checkreport.verify`,
   for publish and the index CI, refuses another SHA-256, a format or kind it does not know, another name, version,
@@ -1818,7 +1819,8 @@ repository and index local, none touching GitHub):
   without `.git` checks its lines as `pkg pack` wrote them. A base file with no final newline may be yanked as
   `yank_rewrite` keeps it (no newline added). `--all` turns a yanked line's problems into warnings.
   Output: text lines that each start with a word or mark of the check's own (GitHub runs a log line starting with
-  `::` as a command), JSON format 1 ([data](../reference/data.md#index-check-result)), and a Markdown summary whose
+  `::` as a command) and hold no `##[` (the runner's legacy command form, run wherever it is in a line: it is
+  written `# #[`), JSON format 1 ([data](../reference/data.md#index-check-result)), and a Markdown summary whose
   package texts are inline code spans (`checkreport._code`), at most 200 rows and 900 000 characters. Exit code 0
   passes, 1 a problem or error, 2 usage. The workflow file (printed by `pkg index workflow`, `UNDINE_REF` validated
   and quoted) runs on `pull_request` (never `pull_request_target`) with `contents: read`, actions/checkout at

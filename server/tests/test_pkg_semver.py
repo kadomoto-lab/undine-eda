@@ -618,6 +618,31 @@ def test_spec_results_that_changed_are_listed(tmp_path, monkeypatch):
         [w["message"] for w in out["warnings"]]
 
 
+def test_a_swap_pairs_spec_results_as_the_changes_do(tmp_path, monkeypatch):
+    """[renames] {inv = "buf", buf = "inv"}: both names stay cells, so compare (and the update report) compare each
+    as itself; the spec results are paired the same way, not inv's old results under buf."""
+    from undine.checks import pkgcheck
+    store, prj, d = _lib(tmp_path, {**INV, "buf.sym": INV["inv.sym"], "buf.sch": _sch()})
+    _version(prj, d, "1.0.0", exports=("inv", "buf"))
+    value = {"inv": 40.0, "buf": 50.0}
+
+    def rows(c, e):
+        return {**_clean(c, e), "specs": _done(results=[_spec(value[c])])} if c in value else {}
+    monkeypatch.setattr(pkgcheck, "run", _runner(rows))
+    assert _cli(store, "check", str(d), "--offline") == 0
+    _version(prj, d, "1.1.0", exports=("inv", "buf"), more='[renames]\n"1.1.0" = { inv = "buf", buf = "inv" }\n')
+    assert _cli(store, "check", str(d), "--offline") == 0
+    rep = _report_of(prj, version="1.1.0")
+    sv = rep["semver"]
+    assert sv["renames"] == {"inv": "buf", "buf": "inv"} and not any(c["kind"] == "renamed" for c in sv["changes"])
+    assert sv["specs"] == {"state": "done", "report": "local"} and sv["specs_changed"] == []
+    assert "_paired" not in json.dumps(rep)
+    value["buf"] = 49.0                                         # buf's own results changed: said under buf
+    assert _cli(store, "check", str(d), "--offline") == 0
+    assert [(x["cell"], x["before"]["value"], x["after"]["value"])
+            for x in _report_of(prj, version="1.1.0")["semver"]["specs_changed"]] == [("buf", 50.0, 49.0)]
+
+
 def test_a_linked_previous_report_is_not_read(tmp_path, monkeypatch):
     from undine.checks import pkgcheck
     store, prj, d = _lib(tmp_path)

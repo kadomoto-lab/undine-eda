@@ -29,14 +29,18 @@ and RTL used only once a person trusts it; see [Libraries and dependencies](guid
   made with. Done so far: `project.json` and `undine.lock` merge entry by entry, in `git merge` and in a changeset's
   adopt, and an adopt whose merged lock no longer pins what `project.json` asks is refused
   ([merge.md](design/merge.md)).
-- [ ] **Phase 5: publishing.** Commands to check, pack and publish a package, with its check report linked from the
-  index, and a report of what changed between two versions down to each cell. Done so far: the manifest's `[checks]`
+- [x] **Phase 5: publishing.** Commands to check, pack and publish a package, with its check report linked from the
+  index, and a report of what changed between two versions down to each cell. Done: the manifest's `[checks]`
   (DRC deck, options, waivers with a reason) and `[renames]`, `pkg init` (a manifest drafted from a library),
   `pkg pack` (the index line of a tagged release) and `pkg check` (the check report: the checks that need no PDK,
   then the symbol check, netlist, DRC with waivers, LVS and the specs run on the tag's tree, reused when the inputs are
   the same), `pkg publish` (the line on a branch of the index and a pull request linking the report, each write asked
   first), `pkg yank`, and the index's own CI, `pkg index check` with the workflow file an index adds
-  ([Publishing a library](guide/libraries.md#publishing-a-library)).
+  ([Publishing a library](guide/libraries.md#publishing-a-library)); the semver report in `pkg check` (the exported
+  cells compared with the previous version, the version a change needs, the spec results that changed); the
+  cell-level update report of `pkg update` (each cell's views, symbol pins and spec results, `[renames]` shown as
+  renames), the rewriting of references to a renamed cell (`pkg renames`, `pkg update --rewrite-refs`); and the
+  layout copies refreshed when a dependency is updated.
 - [ ] **Phase 6: PDK profiles.** Each PDK family's process knowledge as a data package that names the PDK versions it
   supports. Done so far: each family's profile is data, a `profile.toml` in a profile package per ciel family built
   into Undine (checked field by field against the Python it replaced), and `./setup.sh`, `pixi run pdk` and Undine's

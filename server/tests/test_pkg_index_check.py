@@ -755,6 +755,27 @@ def test_the_output_never_lets_package_text_act(tmp_path):
     assert "| `analog_ip` | `1.0.0` | added | not read | - | - | failed |" in md
 
 
+def test_the_output_never_holds_a_legacy_workflow_command(tmp_path):
+    """The runner runs `##[cmd]` wherever it is in a line: a check URL, a git URL or a message a pull request
+    supplies never prints one."""
+    url = "https://evil.example/r#x##[error]pwned"
+    assert ix.check_problem({"url": url, "sha256": "0" * 64}) is None             # such a URL is a URL
+    lr = indexcheck.LineResult(path=REL, line=1, name="analog_ip", vers="1.0.0",
+                               git="https://e.example/r##[add-mask]x.git", commit="c" * 40,
+                               tree={"line": "sha256:" + "0" * 64, "got": None})
+    lr.report = {"url": url, "sha256": "0" * 64, "got": None, "passed": False}
+    lr.problem("report", f"cannot download {url}")
+    lr.warn("manifest", 'description "###[stop-commands]tok"')
+    r = indexcheck.Result(url="https://example.org/i.git", head="a" * 40, base="b" * 40, lines=[lr])
+    r.problem("lines", "x ####[add-matcher]m.json")
+    lines = indexcheck.text_lines(r, str(tmp_path))
+    text = "\n".join(lines)
+    assert "##[" not in text, text
+    assert "  report   https://evil.example/r#x# #[error]pwned: not downloaded" in lines
+    assert "  git      https://e.example/r# #[add-mask]x.git @ " + "c" * 12 in lines
+    assert indexcheck._safe("a ##[stop-commands]tok b") == "a # #[stop-commands]tok b"
+
+
 def test_the_index_workflow_file_runs_pkg_index_check(capsys):
     text = pkgcli.workflow_text()
     doc = yaml.safe_load(text)

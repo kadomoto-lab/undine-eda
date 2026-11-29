@@ -47,7 +47,7 @@ from undine.store import manifest as mf
 FORMAT = 1
 KIND = "undine-index-check"
 CONFIG = "config.json"
-REPORT_MAX = 16 * 1024 * 1024                  # bytes of a check report the CI downloads
+REPORT_MAX = checkreport.REPORT_MAX             # bytes of a check report the CI downloads: what a consumer reads
 VIRTUAL_PDK = Path("/undine-index-check/pdk")  # the PDK root the code listing is judged against: never read
 TEXT_MAX = 300
 LISTED = 20                                    # refused code shown per line; the rest is counted
@@ -72,9 +72,18 @@ Fetch = Callable[[str], bytes]
 
 def _safe(text, limit: int = TEXT_MAX) -> str:
     """A text a package, a line or a report supplies, fit for one line of a log: control characters (line breaks
-    among them) as spaces, cut at `limit` characters."""
-    s = _CONTROL.sub(" ", str(text))
+    among them) as spaces, `##[` broken (_no_command), cut at `limit` characters."""
+    s = _no_command(_CONTROL.sub(" ", str(text)))
     return s if len(s) <= limit else s[: limit - 3] + "..."
+
+
+_LEGACY_COMMAND = re.compile(r"#(?=#\[)")
+
+
+def _no_command(line: str) -> str:
+    """`line` with every `##[` written `# #[`: the GitHub Actions runner runs the legacy workflow command `##[cmd]`
+    found anywhere in a log line (`##[error]`, `##[add-mask]`, `##[stop-commands]`), not only at its start."""
+    return _LEGACY_COMMAND.sub("# ", line)
 
 
 # ------------------------------------------------------------------ results
@@ -876,7 +885,8 @@ def _name_rules(r: LineResult, line: ix.Line, earlier: ix.Line | None, listed: L
 
 def text_lines(r: Result, d: str) -> list[str]:
     """The text `pkg index check` prints. No line starts with a text the index or a package supplies (GitHub runs a
-    log line starting `::` as a command): each starts with a word of its own or a mark."""
+    log line starting `::` as a command): each starts with a word of its own or a mark. No line holds `##[` (the
+    runner's legacy command form, run wherever it is in a line): each line goes through _no_command, URLs too."""
     added = sum(1 for x in r.lines if x.change == "added")
     yanked = sum(1 for x in r.lines if x.change == "yanked")
     unyanked = sum(1 for x in r.lines if x.change == "unyanked")
@@ -917,7 +927,7 @@ def text_lines(r: Result, d: str) -> list[str]:
     for p in r.problems:
         out.append(f"! {p['check']}: {_safe(p['message'], 2000)}")
     out.append("passes" if r.passed else f"{r.count()} problem(s): the index CI does not pass")
-    return out
+    return [_no_command(x) for x in out]
 
 
 SUMMARY_ROWS = 200

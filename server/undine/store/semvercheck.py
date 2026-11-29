@@ -90,10 +90,10 @@ def release_tags(src) -> list[tuple[Version, str, str]]:
 def _same_repository(a: str | None, b: str | None) -> bool:
     """Whether two repository URLs or paths name one repository: user and password, a trailing / and .git and a
     file:// prefix aside; local paths resolved."""
-    from undine.store.checkreport import _USERINFO
+    from undine.store.checkreport import _ANY_USERINFO
 
     def norm(u: str) -> str:
-        u = _USERINFO.sub(r"\1", u.strip()).rstrip("/").removesuffix(".git")
+        u = _ANY_USERINFO.sub(r"\1", u.strip()).rstrip("/").removesuffix(".git")
         u = u.removeprefix("file://")
         if u.startswith(("/", "~", ".")):
             try:
@@ -312,6 +312,9 @@ def _report(r, src, version: Version, tree, out: dict, *, want, index_url: str, 
     for w in warnings:
         r.warn("semver", w)
     out["renames"] = mf.renames_between(src.manifest, prev.version, version)
+    # the renames compare paired (a swap, or an old name still a cell, is compared as itself): add_specs pairs the
+    # spec results the same way; dropped there
+    out["_paired"] = {c.was: c.cell for c in changes if c.kind == "renamed" and c.was}
     out["changes"] = [c.as_dict(prev.version) for c in changes]
     needs = [c["needs"] for c in out["changes"]] or ["patch"]
     required = max(needs, key=semver.PARTS.index)
@@ -368,7 +371,8 @@ def _results(cells) -> dict[tuple[str, str], dict]:
 def specs_changed(before: dict, after: dict, renames: dict[str, str] | None = None) -> list[dict]:
     """A row {cell, id, before, after} per (cell, spec id) whose status, value or margin differs between two reports'
     cells (the margin alone: the limit moved), ids added (before null) or removed (after null) too; a renamed cell's
-    results count under its new name."""
+    results count under its new name. `renames` are the renames semverdiff.compare paired ({old: new}, the old name
+    no cell of the new version, the new name none of the old): any other cell is compared as itself."""
     renames = renames or {}
     a = {(renames.get(c, c), i): v for (c, i), v in _results(before).items()}
     b = _results(after)
@@ -384,14 +388,14 @@ def _read_report(path: Path, nofollow: bool = False) -> dict | None:
     """The report at `path` (`nofollow`: not through a link as its last part), None when it is no check report."""
     import os
 
-    from undine.store.checkreport import FILE_MAX
+    from undine.store.checkreport import REPORT_MAX
     try:
         fd = os.open(path, os.O_RDONLY | (getattr(os, "O_NOFOLLOW", 0) if nofollow else 0))
         with os.fdopen(fd, "rb") as f:
-            data = f.read(FILE_MAX + 1)
+            data = f.read(REPORT_MAX + 1)
     except OSError:
         return None
-    if len(data) > FILE_MAX:
+    if len(data) > REPORT_MAX:
         return None
     try:
         rep = json.loads(data.decode("utf-8"))
@@ -415,6 +419,7 @@ def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: P
     not used. Information only."""
     from undine.store import checkreport
     prev = field.pop("_prev", None)
+    paired = field.pop("_paired", {})
     if prev is None:
         return field
     # the option's file is named by its file name only (the report is published; the path can be anywhere)
@@ -438,12 +443,12 @@ def add_specs(field: dict, r, src, cells: dict, *, ran: bool, previous_report: P
         if not path.is_file():
             continue
         rep = _read_report(path, nofollow=source == "local")
-        why = "not a check report (JSON, at most FILE_MAX bytes)" if rep is None else _identity(rep, prev, name)
+        why = "not a check report (JSON, at most REPORT_MAX bytes)" if rep is None else _identity(rep, prev, name)
         if why is not None:
             r.warn("semver", f"the previous report {label.get(path, path)} is not used: {why}")
             continue
         field["specs"] = {"state": "done", "report": source}
-        field["specs_changed"] = specs_changed(rep.get("cells"), cells, field.get("renames"))
+        field["specs_changed"] = specs_changed(rep.get("cells"), cells, paired)
         return field
     field["specs"] = {"state": "no_previous_report", "report": None}
     return field

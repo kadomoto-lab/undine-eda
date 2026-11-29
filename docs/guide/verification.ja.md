@@ -63,7 +63,9 @@ layout has 2 in parallel where the schematic has 1*)。幅を `W` で指定す�
 
 レイアウトのファイルは変えません。LVS が読むコピーの話です。規則はプロファイルの `stdcell_lvs` です。PDK に SPICE がないセル
 (`sky130_ef_sc_hd__decap_12.spice` のように専用のファイルにあるセルは、そこから読みます)や、デッキが比べないデバイスを持つセルは、
-名前を挙げて断ります。
+名前を挙げて断ります。セルにピンごとに 1 つのネットを渡さない呼び出し(`x1 calls sky130_fd_sc_hd__nand4b_1 with 8 nets; the cell
+has 9 pins`)も、補わずに断ります。PDK の `nand4b_*` / `nand4bb_*` のシンボルはピン `A_N` を `@@A` と書きますが、ネットリストは
+そこに A_N のネットを書きます([回路図](schematic.md#the-schematic-and-its-netlist))。
 
 <a id="second-opinion-magic-drc-and-magic-netgen-lvs"></a>
 ## もう一つの判断材料: Magic の DRC と Magic + Netgen の LVS

@@ -12,7 +12,8 @@ joins two ports (HI on an output port y, VPWR on vdd) is refused: the layout has
 a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode: `physical`) leave the reference too,
 those the schematic draws as well: the layout's lose their devices (below), and a run adds more of the same cells. A
 cell the PDK has no SPICE of, or one with a device the deck does not compare (a diode in a logic cell), is refused
-with its name, never left as a call of an undefined subcircuit.
+with its name, never left as a call of an undefined subcircuit; so is a call that does not give the cell one net per
+pin (a symbol whose format lost a node), never padded.
 
 The layout: a copy of it, in which the labels the profile names (`drop_labels`, sky130's pwell VNB) are taken out of
 the standard cells, and the cells a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode:
@@ -161,7 +162,7 @@ def reference(text: str, pdk) -> tuple[str, dict]:
     was done: {"cells": [cell], "ties": [instance], "joined": {net: the net it joined}, "physical": [instance],
     "libraries": [file]}. Unchanged (and {}) without Profile.stdcell_lvs or without a call of a standard cell.
     ValueError when a cell it calls cannot be read: no SPICE of it in the PDK, a device the deck does not compare, a
-    tie cell between two ports (module docstring)."""
+    tie cell between two ports (module docstring), a call with not one net per pin of the cell."""
     rules = pdk.profile.stdcell_lvs if pdk is not None else None
     if rules is None:
         return text, {}
@@ -182,10 +183,13 @@ def reference(text: str, pdk) -> tuple[str, dict]:
     phys = re.compile(rules.physical, re.I)
     physical = {low for low, (name, _) in calls.items() if phys.search(name)}   # left out, as their devices are
     cells, ties, files, missing = [], {}, [], []
+    pins_of: dict[str, list[str]] = {}
     for low, (name, lib) in sorted(calls.items()):
+        d, where = _definition(pdk, name, lib)
+        if d is not None:
+            pins_of[low] = d[0]
         if low in physical:
             continue
-        d, where = _definition(pdk, name, lib)
         if d is None:
             missing.append(f"{name} (looked in {', '.join(f.name for f in where)})")
             continue
@@ -198,6 +202,14 @@ def reference(text: str, pdk) -> tuple[str, dict]:
             files.append(str(where[0]))
     if missing:
         raise ValueError("the PDK has no SPICE of the standard cells " + "; ".join(missing))
+    for ln in lines:                                    # a call with a node too many or too few is never padded
+        t = ln.split()
+        if not t or t[0][:1] not in "xX":
+            continue
+        args = [x for x in t[1:] if "=" not in x]
+        if args and (pins := pins_of.get(args[-1].lower())) is not None and len(args) - 1 != len(pins):
+            raise ValueError(f"{t[0]} calls {args[-1]} with {len(args) - 1} nets; the cell has {len(pins)} pins "
+                             f"({' '.join(pins)}): the instance's symbol does not write a node for each pin")
     # tie cells: out of the reference, their joined nets one net in the circuit that places them; physical cells out
     out: list[str] = []
     joined: dict[str, str] = {}

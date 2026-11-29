@@ -177,7 +177,7 @@ def test_standard_cells_in_the_lvs_reference_and_layout():
            "xt vss vss vdd vdd hi net1 sky130_fd_sc_hd__conb_1\n"
            "x1 a vss vss vdd vdd n1 sky130_fd_sc_hd__inv_1\n"
            "x2 n1 hi vss vss vdd vdd y sky130_fd_sc_hd__nand2_1\n"
-           "x3 hi vss vss vdd vdd n2 sky130_fd_sc_hd__dfxtp_1\n.ends\n")
+           "x3 clk hi vss vss vdd vdd n2 sky130_fd_sc_hd__dfxtp_1\n.ends\n")
     text, info = stdcells.reference(ref, SKY)
     assert info["ties"] == ["xt"] and info["joined"] == {"hi": "vdd", "net1": "vss"}
     assert info["cells"] == ["sky130_fd_sc_hd__dfxtp_1", "sky130_fd_sc_hd__inv_1", "sky130_fd_sc_hd__nand2_1"]
@@ -372,6 +372,68 @@ def test_standard_cells_the_lvs_reference_cannot_take_are_refused_clearly():
         stdcells.reference(".subckt blk a\nx1 a sky130_fd_sc_hd__nosuch_1\n.ends\n", SKY)
     with pytest.raises(ValueError, match="sky130_fd_sc_hd__macro_sparecell: LVS cannot read"):
         stdcells.reference(".subckt blk a b c d e f\nx1 a b c d e f sky130_fd_sc_hd__macro_sparecell\n.ends\n", SKY)
+
+
+@needs_sky
+def test_every_standard_cell_symbol_netlists_one_node_per_pin_of_its_cell():
+    """Each sky130_stdcells symbol writes the nets of its pins (and its supply properties) in the order of the PDK's
+    .subckt: nand4b_* (@@A for A_N) and nand4bb_* (@@A @@B for A_N / B_N) as well, through the pin no @@ names."""
+    from undine.schematics import schematic, xschem
+    if SKY.xschem_dir is None or not (SKY.xschem_dir / "sky130_stdcells").is_dir():
+        pytest.skip("Xschem's sky130 symbols are not installed")
+    spice = SKY.root / "libs.ref/sky130_fd_sc_hd/spice"
+    defs = dict(stdcells.definitions(spice / "sky130_fd_sc_hd.spice"))
+    for f in spice.glob("sky130_ef_sc_hd__*.spice"):
+        defs.update(stdcells.definitions(f))
+    bad, n, repaired = [], 0, set()
+    for f in sorted((SKY.xschem_dir / "sky130_stdcells").glob("*.sym")):
+        sym = xschem.parse(f.read_text())
+        pins = [p.name for p in schematic.sym_pins(sym)]
+        comp = xschem.XComp(f"sky130_stdcells/{f.name}", 0, 0, 0, 0, {"name": "x1"})
+        dev = schematic.Device("x1", comp, 0, sym, f.stem, sym.global_props.get("type", ""),
+                               [(p, 0, 0) for p in pins], {p: f"N_{p}" for p in pins})
+        alias, loose = schematic._format_pins(sym.global_props["format"], tuple(pins))
+        line = schematic._fmt(sym.global_props["format"], schematic.inst_props(comp, sym), dev, {"savecurrent": ""}, alias)
+        t = line.split()
+        if (d := defs.get(t[-1].lower())) is None:
+            continue
+        n += 1
+        if alias:
+            repaired.add(f.stem)
+        if loose or t != ["x1", *(f"N_{p}" if p in pins else p for p in d[0]), t[-1]]:
+            bad.append(f"{f.name}: {line}")
+    assert n > 400 and bad == [], bad
+    assert {"nand4b_1", "nand4b_2", "nand4bb_1"} <= repaired and len(repaired) <= 6, repaired
+
+
+@needs_sky
+def test_a_nand4b_drawn_from_its_symbol_is_in_the_lvs_reference_with_its_a_n():
+    root, srv, ctx = _logic()
+    sup = {"VPWR": "vdd", "VPB": "vdd", "VGND": "vss", "VNB": "vss"}
+    for i, (sym, name) in enumerate([("nand4b_2", "x4"), ("nand4bb_1", "x5")]):
+        _call(ctx, "add_instance", lib="l", cell="blk", symbol=f"sky130_stdcells/{sym}.sym", x=300 * i, y=600,
+              params={"name": name, **sup})
+    for net, pins in {"an": ["x4:A_N", "x5:A_N"], "bn": ["x5:B_N", "x4:B"], "c": ["x4:C", "x5:C"],
+                      "d": ["x4:D", "x5:D"], "o4": ["x4:Y"], "o5": ["x5:Y"]}.items():
+        _call(ctx, "connect_pins", lib="l", cell="blk", net=net, pins=pins, style="label")
+    info = {}
+    text, warnings = srv.reference_netlist(srv.project(ctx.work), "l", "blk", "blk", "lvs", stdcell_info=info)
+    assert "x4 an bn c d vss vss vdd vdd o4 sky130_fd_sc_hd__nand4b_2" in text, text
+    assert "x5 an bn c d vss vss vdd vdd o5 sky130_fd_sc_hd__nand4bb_1" in text, text
+    assert ".subckt sky130_fd_sc_hd__nand4b_2 A_N B C D VGND VNB VPB VPWR Y" in text
+    assert {"sky130_fd_sc_hd__nand4b_2", "sky130_fd_sc_hd__nand4bb_1"} <= set(info["cells"])
+    assert any("nand4b_2.sym: its format names @@A, a pin it does not have; netlisted as its pin A_N" in w
+               for w in warnings), warnings
+    assert any("nand4bb_1.sym: its format names @@A, a pin it does not have; netlisted as its pin A_N" in w
+               and "@@B, a pin it does not have; netlisted as its pin B_N" in w for w in warnings), warnings
+    # a call that lost a node (as the symbol wrote it before) is refused with the cell's pins, never padded
+    with pytest.raises(ValueError, match=r"x1 calls sky130_fd_sc_hd__nand4b_1 with 8 nets; the cell has 9 pins "
+                                         r"\(A_N B C D VGND VNB VPB VPWR Y\)"):
+        stdcells.reference(".subckt blk b c d y vdd vss\nx1 b c d vss vss vdd vdd y sky130_fd_sc_hd__nand4b_1\n"
+                           ".ends\n", SKY)
+    with pytest.raises(ValueError, match="x9 calls sky130_fd_sc_hd__decap_3 with 3 nets; the cell has 4 pins"):
+        stdcells.reference(".subckt blk vdd vss\nx9 vss vdd vdd sky130_fd_sc_hd__decap_3\n.ends\n", SKY)
+    shutil.rmtree(root)
 
 
 @needs_sky

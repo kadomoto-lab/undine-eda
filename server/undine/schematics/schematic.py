@@ -9,6 +9,7 @@ graph into a VLSIR package for `vlsirtools` (SPICE / Xyce / Spectre dialects).
 from __future__ import annotations
 
 import ast
+import functools
 import json
 import math
 import re
@@ -259,14 +260,35 @@ def _py_extract(path: Path, resolver: xschem.SymbolResolver, cell: str | None = 
 _FMT_TOKEN = re.compile(r"\\(.)|@@([A-Za-z0-9_\[\]\.]+)|@([A-Za-z_][A-Za-z0-9_]*)", re.S)
 
 
-def _fmt(fmt: str, props: dict[str, str], dev: Device, extra: dict[str, str]) -> str:
+@functools.lru_cache(maxsize=4096)
+def _format_pins(fmt: str, pins: tuple[str, ...]) -> tuple[dict[str, str], tuple[str, ...]]:
+    """The `@@NAME` tokens of a symbol's format that name none of its pins: ({token: the pin it stands for}, the
+    tokens left with no pin). Xschem writes such a token as nothing, and the line loses a node: sky130's nand4b_*
+    write @@A for their pin A_N, nand4bb_* @@A @@B for A_N / B_N. When the tokens naming no pin and the pins no token
+    names (in their orders) are as many, each token a prefix of its pin, each stands for that pin. A bit of a bus
+    (@@A[3]) is not judged here, nor are the tokens of a format with @pinlist."""
+    toks = [m.group(2) for m in _FMT_TOKEN.finditer(fmt) if m.group(2)]
+    have = set(pins)
+    loose = list(dict.fromkeys(t for t in toks if t not in have and "[" not in t))
+    if not loose:
+        return {}, ()
+    named = set(toks)
+    free = [p for p in pins if p not in named]
+    if "@pinlist" not in fmt and len(loose) == len(free) and all(p.startswith(t) for t, p in zip(loose, free)):
+        return dict(zip(loose, free)), ()
+    return {}, tuple(loose)
+
+
+def _fmt(fmt: str, props: dict[str, str], dev: Device, extra: dict[str, str],
+         alias: dict[str, str] | None = None) -> str:
     pinlist = " ".join(dev.nets.get(pn, "0") for pn, _, _ in dev.pins)
+    alias = alias or {}
 
     def rep(m: re.Match) -> str:
         if m.group(1) is not None:
             return m.group(1)
         if m.group(2):
-            return dev.nets.get(m.group(2), "")
+            return dev.nets.get(alias.get(m.group(2), m.group(2)), "")
         k = m.group(3)
         if k == "pinlist":
             return pinlist
@@ -577,6 +599,7 @@ def spice(path: Path, resolver: xschem.SymbolResolver, env: dict[str, str] | Non
     sources: list[Source] = []
     files: set[Path] = set()
     found: dict[tuple[str, Path], Path | None] = {}       # resolver.find, once per (symbol, directory)
+    said: set = set()                                     # symbols whose format @@ was read as another pin
 
     def sym_file(name: str, base: Path) -> Path | None:
         """The resolved .sym an instance or code block of `base` names, recorded as read."""
@@ -729,13 +752,26 @@ def spice(path: Path, resolver: xschem.SymbolResolver, env: dict[str, str] | Non
             if not fmt:
                 warnings.append(f"{cell}: symbol {d.symname} has no netlist format")
                 continue
+            alias, loose = _format_pins(fmt, tuple(pn for pn, _, _ in d.pins))
+            where = f"symbol {d.comp.sym}" if d.comp.embedded is None else f"the symbol embedded in {d.name}"
+            if alias and (key := (where, tuple(alias.items()))) not in said:
+                said.add(key)
+                warnings.append(f"{cell}: {where}: its format names " + ", ".join(
+                    f"@@{t}, a pin it does not have; netlisted as its pin {p} (the pin no @@ names)" for t, p in alias.items()))
+            if loose:
+                what = (f"{cell}: instance {d.name} ({where}): its format names " + ", ".join(f"@@{t}" for t in loose)
+                        + ", which " + ("is not a pin" if len(loose) == 1 else "are not pins") + " of the symbol")
+                if mode in ("lvs", "netgen"):
+                    raise ValueError(what + ": the netlist line would lose its node, so it is not compared; correct "
+                                     "the symbol's format (name its pins)")
+                warnings.append(what + ": written as nothing, as Xschem does (the line has a node fewer)")
             extra = {"savecurrent": ""}
             if mode == "lvs" and d.type in _LVS_PREFIX:
                 # KLayout's SPICE reader builds device objects from M/Q/D elements, not X (subckt) calls
                 pre = _LVS_PREFIX[d.type]
                 nm = props.get("name", "")
                 props = {**props, "spiceprefix": "" if nm[:1].upper() == pre else pre}
-            lines.append(_tidy(_subst_vars(_fmt(fmt, props, d, extra), env)))
+            lines.append(_tidy(_subst_vars(_fmt(fmt, props, d, extra, alias), env)))
             if lines[-1]:
                 if formed is not None:
                     files.add(formed)

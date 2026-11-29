@@ -446,3 +446,49 @@ def test_the_xschem_backend_refuses_only_what_xschem_itself_would_netlist_as_one
         return
     text = schematic.xschem_netlist(tb, [a, b, *paths], {})
     assert text.count(".subckt inv ") == 1 and "R1 a y 1k" in text and "2k" not in text, text     # a/inv, as above
+
+
+def _gate_sym(d: Path, name: str, pins: list[str], fmt: str) -> None:
+    """A subcircuit symbol `name` with pins `pins` (inputs at the left, the last at the right) and format `fmt`."""
+    boxes = [f"B 5 -22.5 {20 * i - 2.5} -17.5 {20 * i + 2.5} {{name={p} dir=in}}" for i, p in enumerate(pins[:-1])]
+    boxes.append(f"B 5 17.5 -2.5 22.5 2.5 {{name={pins[-1]} dir=out}}")
+    (d / f"{name}.sym").write_text(f'v {{xschem version=3.4.5 file_version=1.2}}\nK {{type=subcircuit\nformat="{fmt}"\n'
+                                   'template="name=x1 VGND=VGND"}\n' + "\n".join(boxes) + "\n")
+    lines = [f"C {{{name}.sym}} 0 0 0 0 {{name=x1}}"]
+    for i, p in enumerate(pins[:-1]):
+        lines.append(f"C {{devices/lab_pin.sym}} -20 {20 * i} 0 0 {{name=l{i} lab=n_{p.lower()}}}")
+    lines.append(f"C {{devices/lab_pin.sym}} 20 0 0 0 {{name=lo lab=n_{pins[-1].lower()}}}")
+    (d / f"tb_{name}.sch").write_text(V + "\n".join(lines) + "\n")
+
+
+def test_a_format_that_names_a_pin_the_symbol_lacks_is_read_as_that_pin_or_refused(tmp_path):
+    """sky130's nand4b_* write @@A for their pin A_N (nand4bb_* @@A @@B for A_N / B_N): Xschem writes nothing there,
+    and the line loses a node. Undine netlists the pin no @@ names, with a warning; a token it cannot pair is a warning
+    in a simulation netlist and refused in an LVS one."""
+    res = xschem.SymbolResolver([tmp_path, *_devices()])
+    _gate_sym(tmp_path, "nand2b", ["A_N", "B", "Y"], "@name @@A @@B @VGND @@Y nand2b")
+    r = schematic.spice(tmp_path / "tb_nand2b.sch", res, top_subckt=False)
+    assert "x1 n_a_n n_b VGND n_y nand2b" in r.text, r.text
+    assert [w for w in r.warnings if "@@A" in w] == [
+        "tb_nand2b: symbol nand2b.sym: its format names @@A, a pin it does not have; netlisted as its pin A_N "
+        "(the pin no @@ names)"]
+    _gate_sym(tmp_path, "nand3bb", ["A_N", "B_N", "C", "Y"], "@name @@A @@B @@C @@Y nand3bb")
+    r = schematic.spice(tmp_path / "tb_nand3bb.sch", res, top_subckt=False, mode="lvs")
+    assert "x1 n_a_n n_b_n n_c n_y nand3bb" in r.text, r.text
+    # no pin to pair it with: every pin is named already, or the two are not a prefix and its pin
+    for name, pins, fmt in (("g1", ["A", "Y"], "@name @@A @@Z @@Y g1"), ("g2", ["A_N", "Y"], "@name @@B @@Y g2")):
+        _gate_sym(tmp_path, name, pins, fmt)
+        r = schematic.spice(tmp_path / f"tb_{name}.sch", res, top_subckt=False)
+        tok = "@@Z" if name == "g1" else "@@B"
+        assert any(f"instance x1 (symbol {name}.sym): its format names {tok}, which is not a pin" in w
+                   for w in r.warnings), r.warnings
+        for mode in ("lvs", "netgen"):
+            with pytest.raises(ValueError, match=f"instance x1 .symbol {name}.sym.: its format names {tok}"):
+                schematic.spice(tmp_path / f"tb_{name}.sch", res, top_subckt=False, mode=mode)
+    # a symbol that names its pins, and one with @pinlist, netlist as before, without a word
+    _gate_sym(tmp_path, "and2", ["A", "B", "Y"], "@name @@A @@B @VGND @@Y and2")
+    _gate_sym(tmp_path, "or2", ["A", "B", "Y"], "@name @pinlist @symname")
+    for name, line in (("and2", "x1 n_a n_b VGND n_y and2"), ("or2", "x1 n_a n_b n_y or2")):
+        r = schematic.spice(tmp_path / f"tb_{name}.sch", res, top_subckt=False, mode="lvs")
+        assert line in r.text and not [w for w in r.warnings if "format" in w], (r.text, r.warnings)
+    assert schematic._format_pins("@name @@A[3] @@Y", ("A[3:0]", "Y")) == ({}, ())    # a bus bit is not judged

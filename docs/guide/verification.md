@@ -70,7 +70,10 @@ compares the cells one by one and then how they are wired. Three things in the l
 
 The layout file is not changed: this is the copy LVS reads. The rules are the profile's `stdcell_lvs`. A cell that the
 PDK has no SPICE of (a cell in a file of its own, such as `sky130_ef_sc_hd__decap_12.spice`, is found there), or one
-with a device the deck does not compare, is refused with its name.
+with a device the deck does not compare, is refused with its name, and so is a call that does not give a cell one
+net per pin (`x1 calls sky130_fd_sc_hd__nand4b_1 with 8 nets; the cell has 9 pins`), never padded. The PDK's
+`nand4b_*` / `nand4bb_*` symbols name their pin `A_N` as `@@A`; the netlist writes A_N's net there
+([schematic](schematic.md#the-schematic-and-its-netlist)).
 
 ## Second opinion: Magic DRC and Magic + Netgen LVS
 

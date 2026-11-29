@@ -551,7 +551,8 @@ def test_klayout_lvs_of_ports_driven_by_a_tie_cell_matches_and_a_port_shorted_to
     """tap, inv_1, conb_1, tap: the tie cell's HI is the port one and LO the port zero (LibreLane's `assign pready =
     net625` from a conb_1). Its poly resistors are compared on both sides, so the ports are nets of their own and LVS
     matches. An li1 bridge from HI to the VPWR rail is a real short of a port to a supply: LVS runs and does not match
-    (nothing hides it, nothing refuses it); so does a layout whose resistors carry no marker for the deck."""
+    (nothing hides it, nothing refuses it); so does a layout whose resistors carry no marker for the deck. Two conb_1s
+    whose HI share the port one, which also drives the inv_1's input, match too."""
     sch = (".subckt blk a y one zero vdd vss\nxt vss vss vdd vdd one zero sky130_fd_sc_hd__conb_1\n"
            "x1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\nxtap vdd vss sky130_fd_sc_hd__tapvpwrvgnd_1\n.ends\n")
 
@@ -571,6 +572,29 @@ def test_klayout_lvs_of_ports_driven_by_a_tie_cell_matches_and_a_port_shorted_to
     st, log = _std_lvs(layout(short=True), sch)
     assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
     st, log = _std_lvs(layout(), sch, pdk=_sky_with(mark=()))
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
+    # two conb_1s whose HI are one net, which is a port and also the inv_1's input (LibreLane's net625 feeds logic
+    # too): parallel res_generic_po on both sides, combined alike; the HIs and the inv_1's A joined by met1 over mcons
+    ly, top, at = _std_layout([(0, False, ["tapvpwrvgnd_1", "inv_1", "conb_1", "conb_1", "tapvpwrvgnd_1"])])
+    li, m1, ct = ly.layer(67, 5), ly.layer(68, 20), ly.layer(67, 44)
+    xs = sorted(i.dcplx_trans.disp.x for i in top.each_inst() if i.cell.name == "sky130_fd_sc_hd__conb_1")
+    pins = [(at[0, "inv_1"] + 0.445, 1.19)] + [(x + 0.42, 1.21) for x in xs]
+    for px, py in pins:
+        top.shapes(ct).insert(kdb.DBox(px - 0.085, py - 0.085, px + 0.085, py + 0.085))
+        top.shapes(m1).insert(kdb.DBox(px - 0.15, py - 0.15, px + 0.15, 1.36))
+    top.shapes(m1).insert(kdb.DBox(pins[0][0] - 0.15, 1.06, pins[-1][0] + 0.15, 1.36))
+    for t, layer, px, py in (("y", li, at[0, "inv_1"] + 0.905, 1.53), ("one", li, xs[0] + 0.42, 1.21),
+                             ("zero", li, xs[0] + 1.055, 1.53), ("vdd", ly.layer(68, 5), 0.23, 2.72),
+                             ("vss", ly.layer(68, 5), 0.23, 0)):
+        top.shapes(layer).insert(kdb.DText(t, px, py))
+    two = (".subckt blk y one zero vdd vss\nxt vss vss vdd vdd one zero sky130_fd_sc_hd__conb_1\n"
+           "xu vss vss vdd vdd one lo2 sky130_fd_sc_hd__conb_1\nx1 one vss vss vdd vdd y sky130_fd_sc_hd__inv_1\n"
+           "xtap vdd vss sky130_fd_sc_hd__tapvpwrvgnd_1\n.ends\n")
+    st, log = _std_lvs(ly, two, check=lambda info: info["ties"] == [] or pytest.fail(str(info)))
+    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), log)
+    # the same layout against a schematic that leaves the second tie cell's HI off the net does not match
+    loose = two.replace("one lo2 sky130", "hi2 lo2 sky130")
+    st, log = _std_lvs(ly, loose)
     assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), log)
 
 

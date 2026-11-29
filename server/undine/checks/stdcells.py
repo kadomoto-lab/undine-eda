@@ -7,7 +7,8 @@ compares with the layout's (the model renamed and W / L scaled as the profile sa
 profile's `resistor` models as R elements (sky130's conb_1: res_generic_po, 0.48 x 0.045 um, between VGND and LO and
 between HI and VPWR), which the deck extracts from the layout's marked copy (below): HI and LO are nets of their own,
 and a port a tie cell drives (LibreLane's `assign pready = net625` from conb_1's HI) is a net like any other. In a
-PDK whose layout joins a resistor's ends (a `short` model), its two nets are one in the reference too. A cell made of
+PDK whose layout joins a resistor's ends (a `short` model: the fallback for a tie cell with no resistor marker, which
+no shipped profile uses), its two nets are one in the reference too. A cell made of
 such resistors alone is then a tie cell (HI joined to VPWR, LO to VGND): it leaves the reference, and in the circuit
 that places it the nets on the joined pins become one, named after the one with the most connections (the supply). A
 tie cell that joins two ports (HI on an output port y, VPWR on vdd) is refused: the layout has one net there, LVS two

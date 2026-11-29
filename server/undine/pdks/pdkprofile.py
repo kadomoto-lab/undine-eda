@@ -68,26 +68,27 @@ PHYSICAL_CELLS = r"(^|_)(tapvpwrvgnd|tapvgnd|tapvpwr|filltie|fill|decap|decapkap
 
 @dataclass(frozen=True)
 class StdcellLvs:
-    """How the KLayout LVS of a layout with the PDK's standard cells reads them (checks/stdcells.py). The reference
-    gets each standard cell it calls from the library's SPICE file (libs.ref/<lib>/spice/<lib>.spice): its transistor
-    calls (`mos`, a regex of their models, case ignored) as M elements, the model renamed by `rename` ((regex,
-    replacement), as the deck does), W and L times `scale` (the file's 650000u is 0.65 um); a 2-terminal resistor of
-    a `resistor` model (a regex, case ignored) as an R element of that model with its W and L scaled the same, which
-    the deck extracts from the layout once the standard cells carry its marker (`mark`, below: sky130's conb_1, whose
-    HI / LO resistors are compared as resistors, so HI and LO are nets of their own); a resistor of a `short` model,
-    which the deck does not extract (in a PDK whose layout joins its ends), joins its two nets instead, so a tie cell
-    made of them leaves the reference and its nets join the supplies, as in the layout. In the layout, the labels on
-    `drop_labels` inside standard cells (sky130's pwell VNB: two per flop, joined by nothing the deck connects) are
-    left out, `mark` ((source, target) profile layer names) draws the source layer's shapes inside the standard
-    cells on the target layer as well (sky130: conb_1's poly.short, Magic's rmp, as poly.res, the deck's resistor
-    marker), each standard cell's `clip` layers (its implants: sky130's psdm / nsdm) are kept only inside its `outline`
-    layer (the cell's boundary: sky130's areaid.sc) and over its own `keep` layers (sky130: diff / tap, its diffusion
-    and taps, whose implant may reach past the outline), and
-    the cells a place-and-route run adds for the layout alone (`physical`, a regex of names: fill, tap, decap, antenna
-    diode) lose their `strip` layers (their devices: a decap's transistors, a diode) and keep their wells and rails.
-    The implants of abutting rows overlap a neighbour's diffusion (sky130 hd: the row above puts its psdm 0.19 um into
-    the top of or4b_2's and the sdfr*'s p-diffusion), and KLayout's deep extraction then builds that cell's transistors
-    in the parent, so the cell does not match; trimmed, a cell is extracted the same in every placement."""
+    """How the KLayout LVS of a layout with the PDK's standard cells reads them (checks/stdcells.py). The reference gets
+    each standard cell it calls from the library's SPICE file (libs.ref/<lib>/spice/<lib>.spice): its transistor calls
+    (`mos`, a regex of their models, case ignored) as M elements, the model renamed by `rename` ((regex, replacement),
+    as the deck does), W and L times `scale` (the file's 650000u is 0.65 um); a 2-terminal resistor of a `resistor`
+    model (a regex, case ignored) as an R element of that model with its W and L scaled the same, which the deck
+    extracts from the layout once the standard cells carry its marker (`mark`, below: sky130's conb_1, whose HI / LO
+    resistors are compared as resistors, so HI and LO are nets of their own); a resistor of a `short` model, which the
+    deck does not extract (in a PDK whose layout joins its ends), joins its two nets instead, so a tie cell made of them
+    leaves the reference and its nets join the supplies, as in the layout (`short` is the fallback for a PDK whose tie
+    cell has no resistor marker to `mark`; no shipped profile uses it: sky130 sets `resistor`). In the layout, the
+    labels on `drop_labels` inside standard cells (sky130's pwell VNB: two per flop, joined by nothing the deck
+    connects) are left out, `mark` ((source, target) profile layer names) draws the source layer's shapes inside the
+    standard cells on the target layer as well (sky130: conb_1's poly.short, Magic's rmp, as poly.res, the deck's
+    resistor marker), each standard cell's `clip` layers (its implants: sky130's psdm / nsdm) are kept only inside its
+    `outline` layer (the cell's boundary: sky130's areaid.sc) and over its own `keep` layers (sky130: diff / tap, its
+    diffusion and taps, whose implant may reach past the outline), and the cells a place-and-route run adds for the
+    layout alone (`physical`, a regex of names: fill, tap, decap, antenna diode) lose their `strip` layers (their
+    devices: a decap's transistors, a diode) and keep their wells and rails. The implants of abutting rows overlap a
+    neighbour's diffusion (sky130 hd: the row above puts its psdm 0.19 um into the top of or4b_2's and the sdfr*'s
+    p-diffusion), and KLayout's deep extraction then builds that cell's transistors in the parent, so the cell does not
+    match; trimmed, a cell is extracted the same in every placement."""
     mos: str
     resistor: str = r"$^"
     short: str = r"$^"

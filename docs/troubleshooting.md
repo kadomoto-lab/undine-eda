@@ -1138,11 +1138,36 @@ as a mismatch.
 
 **Cause.** The PDK's profile reads the tie cell's resistors as shorts (`stdcell_lvs.short`: its layout gives the deck
 nothing to extract them on), so in the layout the HI and LO outputs are the supplies. A tie cell on a port then joins
-that port to another one, and LVS cannot compare one net with two pins. On sky130 this no longer happens: `conb_1`'s
-resistors are compared as resistors on both sides, and a port a tie cell drives is a net of its own.
+that port to another one, and LVS cannot compare one net with two pins. No shipped profile does this: `short` is the
+fallback for a PDK whose tie cell has no resistor marker. On sky130, `conb_1`'s resistors are compared as resistors on
+both sides, and a port a tie cell drives is a net of its own.
 
 **Fix.** Give the constant port its own driver (a buffer from the tie cell's net), or take the port out. See
 *Standard cells in LVS* in [Verification](guide/verification.md).
+
+### LVS: `instance … (symbol …): its format names @@…, which is not a pin of the symbol`
+
+**Cause.** The symbol's `format` (or `lvs_format`) writes a pin's net as `@@<name>`, and that name is no pin of the
+symbol. Xschem writes such a token as nothing, so the instance's line would have a node fewer and compare wrongly;
+an LVS or Netgen netlist refuses it (a simulation netlist only warns). Undine repairs it by itself only when the
+tokens that name no pin and the pins that no token names are as many and each token is the start of its pin's name
+(sky130's `nand4b_*`: `@@A` for `A_N`); a bus pin is never paired.
+
+**Fix.** Correct the symbol's format so that each `@@` token is the name of one of its pins (in the symbol editor, or
+the `.sym` file's `format` / `lvs_format`), or rename the pin to match. See *A format that names a pin the symbol
+lacks* in [Schematic editor](guide/schematic.md).
+
+### LVS: `x… calls … with … nets; the cell has … pins (…)`
+
+**Cause.** A call of a PDK standard cell in the reference netlist does not give one net per pin of the cell's SPICE
+definition (the PDK's `libs.ref/<lib>/spice/<lib>.spice`, whose pins the message lists in order). The instance's
+symbol writes a node too few or too many: a format token that names no pin, a pin missing from the symbol, or a
+symbol of another cell. Undine never pads the call, since that would compare a wrong circuit (KLayout would stop
+with `Pin count mismatch`).
+
+**Fix.** Correct the symbol so that its format writes each of the cell's pins once, in the cell's order, and
+netlist again; an instance drawn from the PDK's own `sky130_stdcells` symbols already does. See *Standard cells in
+LVS* in [Verification](guide/verification.md).
 
 ### `LibreLane is not available`
 

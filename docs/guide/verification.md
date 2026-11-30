@@ -55,22 +55,34 @@ placed by hand) is checked against a schematic of them. The schematic's netlist 
 them, so Undine adds each cell it calls from the library's SPICE file (`sky130_fd_sc_hd.spice`): its transistors as
 elements the deck compares with the layout's (`special_nfet_01v8` as `nfet_01v8`, as the deck reads it; W and L in
 um), and the reference's parallel fingers combined as the deck combines the layout's (`schematic_simplify`). The deck
-compares the cells one by one and then how they are wired. Three things in the layout would otherwise not match:
+compares the cells one by one and then how they are wired. Four things in the layout would otherwise not match:
 
-- *Tie cells.* `conb_1` drives HI and LO through poly resistors the deck does not extract, so in the layout HI is
-  VPWR and LO is VGND. The reference does the same: the tie cell leaves it and the nets on HI / LO join the supplies
-  (the schematic's `hi9` is `vdd` in LVS). A tie cell that joins two ports (HI on an output port) is refused: in the
-  layout the two ports are one net, which LVS cannot compare with two pins. Drive such a port from a buffer instead.
+- *Tie cells.* `conb_1` drives HI and LO through two small poly resistors (`res_generic_po`, 0.48 x 0.045 um, VPWR
+  to HI and LO to VGND). The cell marks them with `poly.short` (66/15, Magic's resistor layer), while the deck
+  extracts `res_generic_po` only where `poly.res` (66/13) is drawn. LVS reads a copy of the layout in which the
+  standard cells' `poly.short` is drawn on `poly.res` as well, and the reference has the two resistors from the
+  cell's SPICE. Both sides then compare the resistors, HI and LO are nets of their own, and a port a tie cell drives
+  (LibreLane writes `assign pready = net625` from a `conb_1` HI) matches like any other net. A port that the layout
+  really shorts to a supply (metal from HI to the VPWR rail) is still a mismatch.
 - *Physical cells.* The cells a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode) are
   not in the schematic. For LVS they lose their devices (diffusion and poly) and keep their wells, taps and rails, so
   a row's n-well still reaches its taps; they then add nothing to compare. They also leave the reference, those the
   schematic draws as well (a decap, an antenna diode): a run adds more of the same cells, so they are not compared.
 - *Pwell labels.* A flop has two `VNB` labels on its pwell (64/59) that nothing the deck connects joins (an error
   that stops the extraction). They are left out of the standard cells.
+- *Implants of the next row.* Each cell draws its psdm 0.19 um past its top edge and its nsdm past its bottom edge,
+  into the cell of the mirrored row next to it. Where that psdm meets a neighbour's p-diffusion (`or4b_2`, the scan
+  flops `sdfrbp_*`, `sdfrtn_1`, `sdfrtp_*`), KLayout's hierarchical extraction builds that cell's PFETs in the
+  macro instead of in the cell, and the cell does not match. In the copy LVS reads, each cell's psdm and nsdm are kept
+  inside its outline (`areaid.sc`, 81/4) and over its own diffusion and taps, so a cell is extracted the same in
+  every placement. Wells are left as drawn, and DRC reads the layout as drawn.
 
 The layout file is not changed: this is the copy LVS reads. The rules are the profile's `stdcell_lvs`. A cell that the
 PDK has no SPICE of (a cell in a file of its own, such as `sky130_ef_sc_hd__decap_12.spice`, is found there), or one
-with a device the deck does not compare, is refused with its name.
+with a device the deck does not compare, is refused with its name, and so is a call that does not give a cell one
+net per pin (`x1 calls sky130_fd_sc_hd__nand4b_1 with 8 nets; the cell has 9 pins`), never padded. The PDK's
+`nand4b_*` / `nand4bb_*` symbols name their pin `A_N` as `@@A`; the netlist writes A_N's net there
+([schematic](schematic.md#the-schematic-and-its-netlist)).
 
 ## Second opinion: Magic DRC and Magic + Netgen LVS
 

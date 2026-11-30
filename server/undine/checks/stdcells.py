@@ -3,21 +3,30 @@ hand) checked against a schematic of them (Profile.stdcell_lvs; docs/guide/verif
 
 The reference: the schematic's netlist calls the cells (`xg1 a b vss vss vdd vdd y sky130_fd_sc_hd__nand2_1`) without
 defining them. Each cell it calls is added from the library's SPICE file, its transistors as M elements the deck
-compares with the layout's (the model renamed and W / L scaled as the profile says). A resistor of a model the deck
-does not extract (sky130's res_generic_po in conb_1) is a short in the layout: its two nets are one in the reference
-too. A cell made of such resistors alone is a tie cell (conb_1: HI joined to VPWR, LO to VGND): it leaves the
-reference, and in the circuit that places it the nets on the joined pins become one, named after the one with the
-most connections (the supply): the schematic's hi9 is vdd in the reference, as it is in the layout. A tie cell that
-joins two ports (HI on an output port y, VPWR on vdd) is refused: the layout has one net there, LVS two pins. The cells
-a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode: `physical`) leave the reference too,
-those the schematic draws as well: the layout's lose their devices (below), and a run adds more of the same cells. A
-cell the PDK has no SPICE of, or one with a device the deck does not compare (a diode in a logic cell), is refused
-with its name, never left as a call of an undefined subcircuit.
+compares with the layout's (the model renamed and W / L scaled as the profile says), and its resistors of the
+profile's `resistor` models as R elements (sky130's conb_1: res_generic_po, 0.48 x 0.045 um, between VGND and LO and
+between HI and VPWR), which the deck extracts from the layout's marked copy (below): HI and LO are nets of their own,
+and a port a tie cell drives (LibreLane's `assign pready = net625` from conb_1's HI) is a net like any other. In a
+PDK whose layout joins a resistor's ends (a `short` model: the fallback for a tie cell with no resistor marker, which
+no shipped profile uses), its two nets are one in the reference too. A cell made of
+such resistors alone is then a tie cell (HI joined to VPWR, LO to VGND): it leaves the reference, and in the circuit
+that places it the nets on the joined pins become one, named after the one with the most connections (the supply). A
+tie cell that joins two ports (HI on an output port y, VPWR on vdd) is refused: the layout has one net there, LVS two
+pins. The cells a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode: `physical`) leave
+the reference too, those the schematic draws as well: the layout's lose their devices (below), and a run adds more of
+the same cells. A cell the PDK has no SPICE of, or one with a device the deck does not compare (a diode in a logic
+cell), is refused with its name, never left as a call of an undefined subcircuit; so is a call that does not give the
+cell one net per pin (a symbol whose format lost a node), never padded.
 
 The layout: a copy of it, in which the labels the profile names (`drop_labels`, sky130's pwell VNB) are taken out of
-the standard cells, and the cells a place-and-route run adds for the layout alone (fill, tap, decap, antenna diode:
-`physical`) lose their devices (`strip` layers: diffusion and poly) and keep their wells, taps and rails, so the
-n-wells of a row still reach their taps and nothing the schematic does not have is compared.
+the standard cells, the shapes of each `mark` source layer inside them (sky130's poly.short, Magic's rmp, on conb_1's
+resistors) are drawn on its target layer too (poly.res, the deck's resistor marker; the PDK's cells only, never a
+user cell), each cell's implants (`clip`: psdm / nsdm) are kept inside its outline (areaid.sc) and over its own
+diffusion and tap, so that one cell's implant reaching into the abutting row does not change how its neighbour is
+extracted (KLayout's deep mode builds the transistors of an or4b_2 whose p-diffusion a psdm from above overlaps in
+the parent, which then does not match), and the cells a place-and-route run adds for the layout alone (fill, tap,
+decap, antenna diode: `physical`) lose their devices (`strip` layers: diffusion and poly) and keep their wells, taps
+and rails, so the n-wells of a row still reach their taps and nothing the schematic does not have is compared.
 """
 from __future__ import annotations
 
@@ -106,7 +115,8 @@ def _renamed(line: str, u: _Union) -> str:
 
 def _cell(name: str, pins: list[str], body: list[str], rules) -> tuple[list[str] | None, list[tuple[str, str]]]:
     """A cell's definition for the reference (None: a tie cell) and the pairs of pins its shorts join. ValueError for
-    a call the deck cannot compare (a subcircuit that is no transistor and no short: a diode, a cell inside a cell)."""
+    a call the deck cannot compare (a subcircuit that is no transistor, no resistor and no short: a diode, a cell
+    inside a cell; a resistor whose W or L is no number)."""
     u = _Union()
     elements, pairs = [], []
     for ln in body:
@@ -114,6 +124,16 @@ def _cell(name: str, pins: list[str], body: list[str], rules) -> tuple[list[str]
             el, nodes, model, params = _split(ln)
         except ValueError:
             elements.append(ln)
+            continue
+        if re.fullmatch(rules.resistor, model, re.I) and len(nodes) == 2:
+            w, l = _num(params.get("w", "")), _num(params.get("l", ""))
+            if w is None or l is None:
+                raise ValueError(f"{name}: its resistor {el} ({model}) has no numeric W and L "
+                                 f"(w={params.get('w', '?')} l={params.get('l', '?')}), which LVS compares")
+            m = params.get("m") or params.get("mult")
+            rn = el[1:] if el[:1] in "xX" else el           # XR0 -> R0, X7 -> R7
+            elements.append(f"{rn if rn[:1] in 'rR' else 'R' + rn} {' '.join(nodes)} {model} "
+                            f"W={w * rules.scale * 1e6:.6g} L={l * rules.scale * 1e6:.6g}" + (f" m={m}" if m else ""))
             continue
         if re.fullmatch(rules.short, model, re.I) and len(nodes) == 2:
             pairs.append((nodes[0], nodes[1]))
@@ -161,7 +181,7 @@ def reference(text: str, pdk) -> tuple[str, dict]:
     was done: {"cells": [cell], "ties": [instance], "joined": {net: the net it joined}, "physical": [instance],
     "libraries": [file]}. Unchanged (and {}) without Profile.stdcell_lvs or without a call of a standard cell.
     ValueError when a cell it calls cannot be read: no SPICE of it in the PDK, a device the deck does not compare, a
-    tie cell between two ports (module docstring)."""
+    tie cell between two ports (module docstring), a call with not one net per pin of the cell."""
     rules = pdk.profile.stdcell_lvs if pdk is not None else None
     if rules is None:
         return text, {}
@@ -182,10 +202,13 @@ def reference(text: str, pdk) -> tuple[str, dict]:
     phys = re.compile(rules.physical, re.I)
     physical = {low for low, (name, _) in calls.items() if phys.search(name)}   # left out, as their devices are
     cells, ties, files, missing = [], {}, [], []
+    pins_of: dict[str, list[str]] = {}
     for low, (name, lib) in sorted(calls.items()):
+        d, where = _definition(pdk, name, lib)
+        if d is not None:
+            pins_of[low] = d[0]
         if low in physical:
             continue
-        d, where = _definition(pdk, name, lib)
         if d is None:
             missing.append(f"{name} (looked in {', '.join(f.name for f in where)})")
             continue
@@ -198,6 +221,14 @@ def reference(text: str, pdk) -> tuple[str, dict]:
             files.append(str(where[0]))
     if missing:
         raise ValueError("the PDK has no SPICE of the standard cells " + "; ".join(missing))
+    for ln in lines:                                    # a call with a node too many or too few is never padded
+        t = ln.split()
+        if not t or t[0][:1] not in "xX":
+            continue
+        args = [x for x in t[1:] if "=" not in x]
+        if args and (pins := pins_of.get(args[-1].lower())) is not None and len(args) - 1 != len(pins):
+            raise ValueError(f"{t[0]} calls {args[-1]} with {len(args) - 1} nets; the cell has {len(pins)} pins "
+                             f"({' '.join(pins)}): the instance's symbol does not write a node for each pin")
     # tie cells: out of the reference, their joined nets one net in the circuit that places them; physical cells out
     out: list[str] = []
     joined: dict[str, str] = {}
@@ -289,14 +320,31 @@ def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
     find = lambda name: ly.find_layer(*layers[name]) if name in layers else None      # noqa: E731
     drop = [li for li in (find(n) for n in rules.drop_labels) if li is not None]
     strip = [li for li in (find(n) for n in rules.strip) if li is not None]
+    mark = [(src, ly.layer(*layers[dst])) for s, dst in rules.mark if (src := find(s)) is not None]
+    outline = find(rules.outline) if rules.outline else None
+    clip = [li for li in (find(n) for n in rules.clip) if li is not None] if outline is not None else []
+    own = [li for li in (find(n) for n in rules.keep) if li is not None]
     phys = re.compile(rules.physical, re.I)
     for c in ly.each_cell():
         if not pdk.profile.stdcell(c.name):
             continue
+        if clip and c.child_cells() == 0 and not (box := kdb.Region(c.shapes(outline))).is_empty():
+            keep = box + sum((kdb.Region(c.shapes(li)) for li in own), kdb.Region())
+            for li in clip:
+                shapes = c.shapes(li)
+                texts = [s.text for s in shapes.each() if s.is_text()]
+                kept = kdb.Region(shapes) & keep
+                shapes.clear()
+                shapes.insert(kept)
+                for t in texts:
+                    shapes.insert(t)
         for li in drop:
             for sh in [x for x in c.shapes(li).each() if x.is_text()]:
                 c.shapes(li).erase(sh)
         if phys.search(c.name):
             for li in strip:
                 c.shapes(li).clear()
+        else:
+            for src, dst in mark:
+                c.shapes(dst).insert(c.shapes(src))
     return ly

@@ -798,7 +798,18 @@ class LayoutDB:
                 raise ValueError(f"PCell {src['pcell']} now generates {name}, not {e['cell']}")
             self._import_file(path)
         elif src.get("lib") and self.lib_resolver:
-            self._copy_cell_from(self.lib_resolver(src["lib"]).layout, e["cell"])
+            other = self.lib_resolver(src["lib"]).layout
+            there = src.get("cell") if isinstance(src.get("cell"), str) else e["cell"]
+            if there == e["cell"]:
+                self._copy_cell_from(other, e["cell"])
+            else:                                          # copied under another name (unit$1 of unit): as it was
+                sc = other.cell(there)
+                if sc is None or sc.is_ghost_cell():
+                    raise KeyError(f"no cell {there}")
+                made = self._copy_cell(other, sc)
+                if made[there] != e["cell"]:
+                    self.cell(made[there]).name = e["cell"]
+                self._changed()
         elif src.get("stdcell"):
             if (hit := stdcell_layout(self.pdk, e["cell"])) is None:
                 raise KeyError(f"no standard cell {e['cell']} in the PDK")
@@ -1354,30 +1365,31 @@ class LayoutDB:
         `oc`'s first. A cell under it that this layout has by that name, with the same content, is used as it is (a
         device or standard cell placed before; copy_tree made cell$1 of it); one with other content is copied under a
         new name, as copy_tree does."""
-        lm = self._layer_map(other, oc)
-        done: dict[int, kdb.Cell] = {}
         made: dict[str, str] = {}
-
-        def copy(c: kdb.Cell, top: bool) -> kdb.Cell:
-            if c.cell_index() in done:
-                return done[c.cell_index()]
-            for ci in c.each_child_cell():                 # the cells under it first: their names in this layout count
-                copy(other.cell(ci), False)
-            have = self.layout.cell(c.name)
-            if have is not None and have.is_ghost_cell():
-                nc = have                                  # placed by name before its own file came: filled now
-            elif not top and have is not None and \
-                    _content(self.layout, have) == _content(other, c, {i: x.name for i, x in done.items()}):
-                done[c.cell_index()] = have
-                return have
-            else:
-                nc = self.layout.create_cell(c.name)       # cell$1 when the name is taken
-            self._fill(nc, other, c, lm, done)
-            done[c.cell_index()] = nc
-            made[c.name] = nc.name
-            return nc
-        copy(oc, True)
+        self._copy_under(other, oc, self._layer_map(other, oc), {}, made, True)
         return dict(reversed(made.items()))
+
+    def _copy_under(self, other: kdb.Layout, c: kdb.Cell, lm: kdb.LayerMapping, done: dict[int, kdb.Cell],
+                    made: dict[str, str], top: bool) -> kdb.Cell:
+        """_copy_cell's step: the cell of this layout that stands for `other`'s cell `c` (`done`: those found or made
+        so far, by the other's index; a caller may seed it), its children first; the cells it makes go into `made`."""
+        if c.cell_index() in done:
+            return done[c.cell_index()]
+        for ci in c.each_child_cell():                 # the cells under it first: their names in this layout count
+            self._copy_under(other, other.cell(ci), lm, done, made, False)
+        have = self.layout.cell(c.name)
+        if have is not None and have.is_ghost_cell():
+            nc = have                                  # placed by name before its own file came: filled now
+        elif not top and have is not None and \
+                _content(self.layout, have) == _content(other, c, {i: x.name for i, x in done.items()}):
+            done[c.cell_index()] = have
+            return have
+        else:
+            nc = self.layout.create_cell(c.name)       # cell$1 when the name is taken
+        self._fill(nc, other, c, lm, done)
+        done[c.cell_index()] = nc
+        made[c.name] = nc.name
+        return nc
 
     def _copy_cell_from(self, src: kdb.Layout, name: str) -> dict[str, str]:
         """The cells copied (_copy_cell), none when this layout has `name`."""
@@ -1405,14 +1417,20 @@ class LayoutDB:
             if (have := self.layout.cell(name)) is None or have.is_ghost_cell():
                 self._refuse_stale()   # before the cell comes in: it is saved right away
             if (made := self._copy_cell_from(src, name)):
-                self._log(name, self._brought(list(made.values()), origin or ({"lib": src_lib} if src_lib else {})))
+                self._log(name, self._brought(list(made.values()), origin or ({"lib": src_lib} if src_lib else {}),
+                                              {b: a for a, b in made.items()}))
                 self.save()
             return {a: b for a, b in made.items() if a != b}
 
-    def _brought(self, cells: list[str], src: dict) -> list[dict]:
+    def _brought(self, cells: list[str], src: dict, there: dict[str, str] | None = None) -> list[dict]:
         """The effects of cells brought in with their content (a copy, an import), parents first: "sha" is the content
-        they came with (_content), by which a changeset's restore knows them unchanged (changeset.py, _drop_made)."""
-        return [{"k": "c", "do": "add", "cell": n, "src": src, "sha": _content(self.layout, self.cell(n))} for n in cells]
+        they came with (_content), by which a changeset's restore knows them unchanged (changeset.py, _drop_made).
+        `there`: {name here: name in the source} of a copy; a cell copied under another name (unit$1 of unit) has
+        its source's name in src["cell"] (layouts/refresh.py, _make_cell)."""
+        there = there or {}
+        return [{"k": "c", "do": "add", "cell": n,
+                 "src": {**src, "cell": there[n]} if src and there.get(n, n) != n else src,
+                 "sha": _content(self.layout, self.cell(n))} for n in cells]
 
     def add_stdcell(self, name: str) -> str | None:
         """Copies the PDK's standard cell `name` in (as copy_cell_from), unless the layout has it; returns its library,
@@ -1476,33 +1494,94 @@ class LayoutDB:
                 self._log(next((n for n in tops if n in {c.name for c in new}), new[0].name),
                           self._brought([c.name for c in new], src))
             for c in differ:                               # the old content out, the file's in: recorded, not searched for
-                mine = self.cell(c.name)
-                old = [("del", li, obj, s.prop_id) for li in self.layout.layer_indexes() for s in mine.shapes(li).each()
-                       for _, obj in [self._shape_obj(s)] if obj is not None]
-                old += [("idel", i.cell_inst, i.prop_id) for i in mine.each_inst()]
-                ops = []
-                for li in other.layer_indexes():
-                    info = other.get_info(li)
-                    tli = self.layout.layer(info.layer, info.datatype)
-                    for s in c.shapes(li).each():
-                        _, obj = self._shape_obj(s)
-                        if obj is not None:
-                            ops.append(("ins", tli, obj, self.layout.properties_id(other.properties(s.prop_id)) if s.prop_id else 0))
-                for i in c.each_inst():
-                    arr = i.cell_inst.dup()
-                    arr.cell_index = cells[i.cell_index].cell_index()
-                    ops.append(("iins", arr, self.layout.properties_id(other.properties(i.prop_id)) if i.has_prop_id() else 0))
-                effects = [self._op_effect(c.name, op) for op in old + ops]
-                mine.clear_shapes()
-                mine.clear_insts()
-                for op in ops:
-                    self._apply(mine, op)
-                self._changed()
-                self._log(c.name, effects)
+                self._log(c.name, self._replace_content(self.cell(c.name), other, c, cells))
             if new or differ:
                 self.save()
             return {"top": tops, "added": [c.name for c in new], "unchanged": same, "replaced": [c.name for c in differ],
                     "stdcells": std}
+
+    def _replace_content(self, mine: kdb.Cell, other: kdb.Layout, oc: kdb.Cell, cells: dict[int, kdb.Cell]) -> list[dict]:
+        """Gives `mine` the shapes and instances of `other`'s cell `oc` (its children as `cells` maps them, by the
+        other's index; layers by layer / datatype) in place of its own; returns the effects: every old shape and
+        instance deleted, the new ones inserted. Its meta information stays (no effect could take it back)."""
+        old = [("del", li, obj, s.prop_id) for li in self.layout.layer_indexes() for s in mine.shapes(li).each()
+               for _, obj in [self._shape_obj(s)] if obj is not None]
+        old += [("idel", i.cell_inst, i.prop_id) for i in mine.each_inst()]
+        ops = []
+        for li in other.layer_indexes():
+            info = other.get_info(li)
+            tli = self.layout.layer(info.layer, info.datatype)
+            for s in oc.shapes(li).each():
+                _, obj = self._shape_obj(s)
+                if obj is not None:
+                    ops.append(("ins", tli, obj, self.layout.properties_id(other.properties(s.prop_id)) if s.prop_id else 0))
+        for i in oc.each_inst():
+            arr = i.cell_inst.dup()
+            arr.cell_index = cells[i.cell_index].cell_index()
+            ops.append(("iins", arr, self.layout.properties_id(other.properties(i.prop_id)) if i.has_prop_id() else 0))
+        effects = [self._op_effect(mine.name, op) for op in old + ops]
+        mine.clear_shapes()
+        mine.clear_insts()
+        for op in ops:
+            self._apply(mine, op)
+        self._changed()
+        return effects
+
+    def refresh_copies(self, src: kdb.Layout, pairs: list[tuple[str, str]], origin: dict) -> dict:
+        """Replaces this layout's cells by `src`'s (a dependency's new version): `pairs` [(cell here, its source cell
+        in src)], children first (layouts/refresh.py, plan). The cells under a source cell are those of _copy_cell's
+        rule: a refreshed one stands for its source cell, one this layout has under that name with the same content
+        is used, another is copied in (as name$1 when the name is taken). One operation, saved right away: a record of
+        the cells brought in (_brought with `origin`, parents first), then a record per replaced cell (its shapes and
+        instances out, src's in, as import_cells replaces one), args gaining `refresh: true` (no undo takes one back:
+        oplog's stacks; a changeset's restore does), `cell`, `src` (its new origin) and `placed_by` (the cells of this
+        layout above it), on the recording's args. Returns {"replaced", "added": [cells brought in], "placed_by":
+        {cell: [...]}}. Refused, nothing changed: a read-only library or one layout file, another database unit, a
+        cell either side lacks (KeyError), a stale library (_refuse_stale), another writer (live.WriteLocked)."""
+        if self.log is not None:
+            self.log.guard()   # one writer per changeset (live.py)
+        self._writable()
+        if self.lib.layout_file:
+            raise PermissionError("library is read-only")
+        if not math.isclose(src.dbu, self.layout.dbu, rel_tol=1e-9):
+            raise ValueError(f"the new version's database unit is {src.dbu:g} um, the library's {self.layout.dbu:g} um")
+        with self.lock:
+            for here, there in pairs:
+                c, sc = self.layout.cell(here), src.cell(there)
+                if c is None or c.is_ghost_cell():
+                    raise KeyError(f"no cell {here} in {self.lib.name}")
+                if sc is None or sc.is_ghost_cell():
+                    raise KeyError(f"no cell {there} in the new version")
+            if not pairs:
+                return {"replaced": [], "added": [], "placed_by": {}}
+            self._refuse_stale()   # before the cells change: they are saved right away
+            done: dict[int, kdb.Cell] = {}
+            for here, there in pairs:                      # a refreshed cell stands for its source cell
+                done.setdefault(src.cell(there).cell_index(), self.cell(here))
+            made: dict[str, str] = {}
+            lm = kdb.LayerMapping()
+            for li in src.layer_indexes():
+                i = src.get_info(li)
+                lm.map(li, self.layout.layer(i.layer, i.datatype))
+            for _, there in pairs:
+                for ci in src.cell(there).each_child_cell():
+                    self._copy_under(src, src.cell(ci), lm, done, made, False)
+            ghosts = {c.cell_index() for c in self.layout.each_cell() if c.is_ghost_cell()}
+            placed_by = {here: sorted(self.layout.cell(ci).name for ci in self.cell(here).caller_cells()
+                                      if ci not in ghosts) for here, _ in pairs}
+            records = [(here, self._replace_content(self.cell(here), src, src.cell(there), done), there)
+                       for here, there in pairs]
+            self._changed()
+            args = self._meta.get("args") or {}
+            if made:
+                self._log(pairs[-1][0], self._brought(list(reversed(made.values())), origin,
+                                                      {b: a for a, b in made.items()}),
+                          args={**args, "refresh": True})
+            for here, effects, there in records:
+                self._log(here, effects, args={**args, "refresh": True, "cell": here, "placed_by": placed_by[here],
+                                               "src": {**origin, "cell": there} if there != here else dict(origin)})
+            self.save()
+            return {"replaced": [h for h, _ in pairs], "added": list(made.values()), "placed_by": placed_by}
 
     def drop_cells(self, names: list[str]) -> list[str]:
         """Takes cells nothing places out of the layout, parents first, as one record: for each cell the deletion of

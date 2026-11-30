@@ -5,7 +5,7 @@ description = "Undine: an AI-native, web-based EDA environment for custom IC des
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = ["klayout>=0.30", "fastapi>=0.110", "uvicorn>=0.27", "numpy", "anthropic>=1.0", "orjson>=3.9",
-                "tomli>=1.1; python_version < '3.11'"]
+                "pyyaml>=6", "tomli>=1.1; python_version < '3.11'"]
 
 [project.optional-dependencies]
 pdk = ["ciel>=3"]

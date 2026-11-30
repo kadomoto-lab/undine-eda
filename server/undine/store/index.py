@@ -20,8 +20,9 @@ has it), fits the project's PDK and that every requirement on it accepts, its ow
 It is pure: the deps layer gives it the index lines and turns its choice into git requirements pinned at the commits
 the index names (store/deps.py), which store/resolve.py walks as any other.
 
-line_text() writes a line as `pkg pack` prints it and `pkg publish` will append it (phase 5); yank_rewrite() marks
-one version yanked by rewriting its line in place."""
+line_text() writes a line as `pkg pack` prints it and `pkg publish` appends it with append_line() (phase 5);
+yank_rewrite() marks one version yanked by rewriting its line in place; name_problem() is the index's name rule for a
+new version."""
 from __future__ import annotations
 
 import contextlib
@@ -281,6 +282,8 @@ def parse_line(text: str, where: str, index: str = "") -> Line:
         d = json.loads(text)
     except json.JSONDecodeError as e:
         raise IndexReadError(f"{where}: not JSON: {e.msg}") from None
+    except RecursionError:
+        raise IndexReadError(f"{where}: not JSON: nested too deeply") from None
     if not isinstance(d, dict):
         raise IndexReadError(f"{where}: not a JSON object")
     unknown = sorted(set(d) - _LINE_KEYS)
@@ -479,6 +482,77 @@ def yank_rewrite(data: bytes, name: str, vers: Version | str, yanked: bool = Tru
     raise IndexReadError(f"{where}: no line for {name} {v}: only a listed version is yanked")
 
 
+def append_line(data: bytes | None, line: Line, where: str = "") -> bytes:
+    """The package file `data` (None: no file yet) with `line` appended as line_text writes it, every byte before it
+    kept: a "\n" added first when the file does not end in one, the line ending in "\n". Refused (IndexReadError)
+    when the file does not parse, lists that version already, or `line` is for another package; the result is parsed
+    again and must list the new version as `line`."""
+    where = where or rel_path(line.name)
+    old = data or b""
+    listed = parse_file(old, line.name, where, line.index) if old else []
+    same = next((x for x in listed if x.vers == line.vers), None)
+    if same is not None:
+        raise IndexReadError(f"{where}: {line.label} is listed already" + (" (yanked)" if same.yanked else "")
+                             + ": a version is never replaced")
+    text = line_text(line).encode("utf-8")
+    out = old + (b"\n" if old and not old.endswith(b"\n") else b"") + text + b"\n"
+    after = {x.vers: x for x in parse_file(out, line.name, where, line.index)}
+    if after.get(line.vers) != line or len(after) != len(listed) + 1:
+        raise IndexReadError(f"{where}: {line.label}: the file with the line appended does not read back as it")
+    return out
+
+
+def reserved_names() -> dict[str, str]:
+    """{name: what it is} that no package of an index may be named: Xschem's `devices` (every project has it), and
+    what the built-in PDK profiles name: each family (sky130, gf180mcu, ihp_sg13g2, ...), its PCell library and its
+    standard-cell libraries written without a pattern. The PDK's own Xschem libraries (sky130_fd_pr, ...) are known
+    only where the PDK is installed: there a consumer's resolution refuses them as local names (Resolution 5)."""
+    out = {"devices": "Xschem's devices library"}
+    try:
+        from undine.pdks import pdkprofile
+        profiles = pdkprofile.profiles()
+    except Exception:                                    # a profile that does not load: the rest of the rule stands
+        profiles = {}
+    for fam, p in profiles.items():
+        out.setdefault(fam.replace("-", "_").casefold(), f"the PDK family {fam}")
+        if p.pcell_lib is not None:
+            out.setdefault(p.pcell_lib.library.casefold(), f"the PCell library of {fam}")
+        for _, lib in p.stdcells:
+            if "\\" not in lib:
+                out.setdefault(lib.casefold(), f"a standard-cell library of {fam}")
+    return out
+
+
+def _squashed(name: str) -> str:
+    return name.replace("_", "")
+
+
+def name_problem(name: str, git: str, idx: "Index") -> tuple[str | None, list[str]]:
+    """The index's name rule for a new version of `name` from repository `git` (pkg publish; the index CI shares it):
+    (why it may not be listed, or None; warnings). Refused: not a package name, a reserved name (reserved_names), and a
+    name not listed yet that equals a listed one once its '_' are removed (analogip, analog_ip) when that one comes
+    from another repository. Warned: the newest listed version comes from another repository."""
+    if not mf.NAME.match(name or ""):
+        return f"{name!r} is not a package name ({mf._NAME_FIX})", []
+    why = reserved_names().get(name.casefold())
+    if why is not None:
+        return f"{name} is reserved ({why}): a package of that name would be mistaken for it; choose another name", []
+    listed = idx.versions(name)
+    if listed:
+        if listed[0].git != git:
+            return None, [f"the repository changed: {listed[0].label} comes from {listed[0].git}, this version from "
+                          f"{git}"]
+        return None, []
+    for other in idx.names():
+        if other != name and _squashed(other) == _squashed(name):
+            vs = idx.versions(other)
+            if vs and vs[0].git != git:
+                return (f"{name} is too close to {other}, which the index lists from another repository "
+                        f"({vs[0].git}): names that differ only in '_' would be mistaken for each other; choose "
+                        "another name"), []
+    return None, []
+
+
 # ------------------------------------------------------------------ local copies
 
 
@@ -564,6 +638,12 @@ class Index:
             if not self.fetch:
                 raise IndexNotFetched(self.url)
             self.update()
+
+    def raw(self, path: str) -> bytes | None:
+        """The bytes of `path` in the local copy as last fetched (REF), None when the index has no such file. The copy
+        must exist (ensure or update first)."""
+        with _lock(self.repo, shared=True):
+            return self._read(REF, path)
 
     def _read(self, commit: str, path: str) -> bytes | None:
         try:

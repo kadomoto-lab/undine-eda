@@ -48,6 +48,16 @@ giving them. A new proposal on a dependency that already has one waiting
 replaces it. Then place the cells and run the checks. A fetch that shows more to fetch (a git library naming another)
 is a second round for the person; you wait again.
 
+## Cells a dependency renamed
+
+An update's row in `get_changeset` lists per package the cells it changed (`cells`: renamed with `from`, changed with
+the `views` that differ, added, removed) and `renamed` (every rename, with how many of your schematics place the old
+name). When your working copy still places a renamed cell's old symbol, `get_changeset` gives `renamed_refs` (and
+`next`). `rewrite_renamed_references(reason=...)` (optionally `name=` one dependency) sets those instances' symbol to
+the new name, nothing else, as records of your changeset. Its `left` lists instances whose new symbol's pins differ
+from the old one's: check their wiring, then `run_checks`. `other` lists what is not rewritten (an intent naming the
+old cell, a layout copy of it): fix those by hand. Not allowed in `batch`.
+
 A restore past a proposal takes it back: a person can no longer fetch it. Applying or discarding the changeset ends
 it too. `propose_dependency` is not allowed in `batch`, and is refused while a person's fetch of your changeset runs
 (propose again once it has finished).

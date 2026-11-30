@@ -436,3 +436,16 @@ def test_spdx_refusals_say_where(expr, msg):
     with pytest.raises(spdx.SpdxError, match=re.escape(msg)):
         spdx.parse(expr)
     assert spdx.problem(expr)
+
+
+def test_renames_between_composes_chains_in_the_range():
+    m = parse((MINIMAL.replace('version = "0.1.0"', 'version = "1.2.0"')
+               + '[renames]\n"1.0.0" = { z = "y" }\n"1.1.0" = { a = "b" }\n"1.2.0" = { b = "c" }\n').encode(), "t",
+              strict=True)
+    assert manifest.renames_between(m, Version(1, 0, 0), Version(1, 2, 0)) == {"a": "c"}
+    assert manifest.renames_between(m, None, Version(1, 1, 0)) == {"z": "y", "a": "b"}
+    assert manifest.renames_between(m, Version(1, 1, 0), None) == {"b": "c"}
+    assert manifest.renames_between(None, None, None) == {}
+    swap = parse((MINIMAL.replace('version = "0.1.0"', 'version = "1.1.0"')
+                  + '[renames]\n"1.1.0" = { a = "b", b = "a" }\n').encode(), "t", strict=True)
+    assert manifest.renames_between(swap, Version(1, 0, 0), None) == {"a": "b", "b": "a"}      # one table at once

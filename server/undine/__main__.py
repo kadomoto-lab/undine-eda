@@ -896,6 +896,10 @@ def main() -> None:
     if args.cmd == "pdk" and args.pdk_cmd in ("tested", "enable"):   # the built-in profiles: no PDK scan
         raise SystemExit(pdk_profile_command(args))
 
+    if args.cmd == "pkg" and args.pkg_cmd == "index" and args.index_cmd in ("check", "workflow"):
+        from undine.pkgcli import run as pkg_run       # the index CI: a checkout of an index, no PDK, no project
+        raise SystemExit(pkg_run(args, None))
+
     pdks = discover(args.pdk_root or default_pdk_roots())
     store = ProjectStore(args.root.expanduser(), pdks)
 

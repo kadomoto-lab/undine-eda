@@ -49,6 +49,7 @@ working copy starts from the files). A `restore` (live.py) takes back its own ch
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import threading
@@ -448,6 +449,10 @@ class OpLog:
                     continue  # a torn last line must not make the history unreadable
         return out
 
+    def history(self) -> list[dict]:
+        """Every record, the floor's too: who brought a layout cell in, whenever (layouts/refresh.py, origins)."""
+        return self._read_all()
+
     def own(self) -> list[dict]:
         """The records after the floor (all of them but in a changeset's working copy)."""
         recs = self._read_all()
@@ -465,19 +470,22 @@ class OpLog:
         return 0
 
     def append(self, rec: dict) -> dict:
+        """Appends `rec` with the next seq. An flock on the log file, held from reading the last seq to the write,
+        keeps the seqs one order when another process appends to the same log (the command line's rewrite of
+        references beside a running server)."""
         with self.lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            rec = {"v": VERSION, "seq": self._last_seq() + 1,
-                   "t": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **rec}
-            if self.hooks is None:
-                with self.path.open("a") as fh:
+            with self.path.open("a") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                rec = {"v": VERSION, "seq": self._last_seq() + 1,
+                       "t": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **rec}
+                if self.hooks is None:
+                    fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                    return rec
+                with self.hooks.lock:                # one order across the changeset's libraries
+                    rec.update(self.hooks.stamp())
                     fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
                 return rec
-            with self.hooks.lock:                    # one order across the changeset's libraries
-                rec.update(self.hooks.stamp())
-                with self.path.open("a") as fh:
-                    fh.write(json.dumps(rec, separators=(",", ":")) + "\n")
-            return rec
 
     def read(self, cell: str | None = None, view: str | None = None, limit: int | None = 200,
              after: int = 0) -> list[dict]:
@@ -501,6 +509,12 @@ class OpLog:
             redo = []
             for r in level[start:]:
                 if (cell is not None and r.get("cell") != cell) or r.get("view") != view:
+                    continue
+                if r["op"] == "dep_update" and (r.get("args") or {}).get("refresh"):
+                    # a dependency update's refresh of a layout copy (LayoutDB.refresh_copies): no undo takes it, nor
+                    # what came before it in that cell, back on its own (the lock moved with it); a restore does
+                    done = [d for d in done if d.get("cell") != r.get("cell")]
+                    redo = [d for d in redo if d.get("cell") != r.get("cell")]
                     continue
                 if r["op"] == "undo":
                     x = next((d for d in done if d["seq"] == r["of"]), None)

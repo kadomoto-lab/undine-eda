@@ -282,6 +282,32 @@ Undine が入れたものではなく、`lib sync` が削除するか入れ直�
 にあります。Undine はこれを 256 KiB 以下の UTF-8 の TOML の通常のファイルとして読み(シンボリックリンクは拒否)、知らないテーブルや
 キーを拒否します。
 
+<a id="index-check-result"></a>
+### インデックスの確認の結果
+
+`pkg index check --json` の表示するもの(store/indexcheck.py、format 1)。`files` はプルリクエストの変えるパスごとに
+一つ(`--all` では指摘のあるパッケージのファイルごと)、`lines` は確かめた行ごとに一つです。パッケージや報告から来た
+`message` は制御文字を空白にします。
+
+```json
+{"format": 1, "kind": "undine-index-check",
+ "index": {"url": "https://github.com/acme/undine-index.git", "head": "<commit>", "base": "<merge base> | null",
+           "mode": "changes | all"},
+ "files": [{"path": "an/al/analog_ip.jsonl", "status": "added | modified | deleted | type | unchanged",
+            "warnings": [{"check": "path", "message": "..."}], "problems": []}],
+ "lines": [{"path": "an/al/analog_ip.jsonl", "line": 3, "name": "analog_ip", "vers": "1.2.0",
+            "change": "added | yanked | unyanked | listed", "git": "https://...", "commit": "<commit>",
+            "yanked": false, "tag": "v1.2.0 | null", "tree": {"line": "sha256:...", "got": "sha256:... | null"},
+            "size": {"line": 1843200, "got": 1843200},
+            "report": {"url": "https://...", "sha256": "<the line's>", "got": "<the bytes' | null>", "passed": true},
+            "code": {"blocks": 4, "rtl": 1, "refused": 1, "refused_items": [{"cell": "tb", "kind": "control", "...": ""}]},
+            "warnings": [], "problems": [], "passed": true}],
+ "warnings": [], "problems": [], "passed": true}
+```
+
+yank した、または取り消した行には `report` も `code` もありません(何も取得しない)。最上位の `passed` は、どこにも問題が
+ないとき true です。
+
 <a id="the-store"></a>
 ## ストア
 
@@ -356,6 +382,27 @@ changeset 自身の記録は、起点での最後の `seq`(記録の `base_seq`)
 採用すると、それらの記録を番号を付け直して(`merged_seq` はブランチでの `seq`)プロジェクトのログに追加し、続けて
 `{"op": "merge", "args": {"changeset": <id>, "action": "apply"}}` の記録を書きます。取り消しでは `"action": "revert"` のその記録だけを書きます。
 Undo は `merge` の記録で止まります。[ライブ changeset](../design/live-changesets.md) を参照してください。
+
+依存が名前を変えたセルへの参照の書き換え(レビューの **参照を書き換える**、ツール `rewrite_renamed_references`、
+`pkg update --rewrite-refs`、`pkg renames --rewrite`)は、回路図ごとに 1 つの記録です:
+`{"op": "rewrite_refs", "args": {"dep": "ip", "renames": {"ip/comp": "ip/comparator"}, "version": "1.1.0"},
+"cell": "top", "view": "schematic", "effects": [{"k": "i", "do": "mod", "id": "x1", "changes": {"sym":
+["ip/comp.sym", "ip/comparator.sym"]}}]}`。changeset の中では、1 回の書き換えの記録は同じ `opid` を持ちます。コマンドラインからは
+`changeset` が null です。元に戻すは回路図 1 つ分の記録を戻します。
+
+ほかのライブラリからコピーしたレイアウトのセル(パッケージのセルを配置したとき)は、作ったセルごとの `{"k": "c", "do": "add",
+"cell", "src", "sha"}` の効果で、`src` はコピー元を示します: 依存関係なら `{"lib": "ip", "package": "ip@1.0.0", "tree":
+"sha256:...", "commit": "<40 桁の 16 進>"}`(ロックのエントリが固定するもの。エントリにあるものだけ。プロジェクトのライブラリは
+`{"lib": name}` だけ)、コピーが別の名前(`unit$1`)なら `"cell": "unit"` も付きます。changeset の中の依存関係の更新は古いバージョンの
+コピーを新しくします([changeset](../guide/changesets.ja.md#reviewing-a-dependency-change)を参照): 使う側のライブラリのログに、
+持ち込んだセルの記録 1 つと、置き換えたセルごとの記録 `{"op": "dep_update", "args": {"name", "dep", "from", "to", "refresh": true,
+"cell", "placed_by": [その上のセル], "src": 新しいコピー元}, "cell", "view": "layout", "effects": [図形とインスタンスを除き、新しい
+バージョンのものを入れる]}`、続けてレイアウトの `save` を、依存関係の記録と同じ操作(`opid`)で書きます。元に戻すはこの記録も、
+そのセルでそれより前のものも戻しません。結果はプロジェクトログのメモ `{"op": "dep_refresh", "args": {"name"}, "of": <更新の記録の
+gseq>, "refresh": {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, added?}], copies_more,
+kept_count, refreshed_count, unchanged, unused, failed, skipped?}, "effects": null}`(失敗の `error` のマシンのパスは
+プレースホルダー: このメモは設計と一緒にコミットされる)で、復元、元に戻す、採用はこれを変更として読みません。閉じた changeset の
+証拠はそれをマニフェストの `refresh`(更新の gseq で引く)に残します。
 
 <a id="job-provenance"></a>
 ## ジョブの来歴

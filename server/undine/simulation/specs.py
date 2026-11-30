@@ -113,6 +113,33 @@ def probes(model: dict, lib: str, ids: list[str] | None = None) -> list[dict]:
     return out
 
 
+def check_corners(profile, corners, whose: str = "") -> list[str] | None:
+    """A spec's or a call's corners checked against the PDK's (`profile`: Pdk.profile, None without a PDK): "all" is
+    every corner; None when none is given. SpecError names an unknown corner and those the PDK has."""
+    if not corners:
+        return None
+    known = list(profile.corners) if profile is not None else []
+    corners = [corners] if isinstance(corners, str) else list(corners)
+    if corners == ["all"]:
+        corners = known
+    if (bad := [x for x in corners if x not in known]):
+        raise SpecError(f"{whose}no corner {', '.join(bad)} in this PDK; it has: {', '.join(known) or 'none'}")
+    return corners
+
+
+def cell_probes(srv, work: str, lib: str, cell: str, ids: list[str] | None = None) -> list[dict]:
+    """The probes of lib/cell's intent specs in project `work` (probes), each spec's own corners checked
+    (check_corners); [] when the intent has none. SpecError: a spec that cannot run as written; KeyError: no such
+    library or cell."""
+    model = srv.intent_view(work, lib, cell)["intent"]
+    found = probes(model, lib, [ids] if isinstance(ids, str) else ids)
+    prj = srv.project(work)
+    profile = prj.pdk.profile if prj.pdk else None
+    for p in found:
+        p["corners"] = check_corners(profile, p["corners"], f"spec {p['id']}: ")
+    return found
+
+
 def _num(v) -> float | None:
     if v is None or v == "":
         return None

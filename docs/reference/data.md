@@ -284,6 +284,31 @@ A package's manifest, at the top of its directory: `[package]` (`name`, `version
 each, with an example, is in [The manifest](../guide/libraries.md#the-manifest). Undine reads it as UTF-8 TOML of at
 most 256 KiB, a regular file (a symbolic link is refused), and refuses any table or key it does not know.
 
+### Index check result
+
+What `pkg index check --json` prints (store/indexcheck.py, format 1). `files` has one entry per path the pull request
+changes (`--all`: per package file with a finding), `lines` one per line checked; every `message` a package or report
+supplied has its control characters made spaces.
+
+```json
+{"format": 1, "kind": "undine-index-check",
+ "index": {"url": "https://github.com/acme/undine-index.git", "head": "<commit>", "base": "<merge base> | null",
+           "mode": "changes | all"},
+ "files": [{"path": "an/al/analog_ip.jsonl", "status": "added | modified | deleted | type | unchanged",
+            "warnings": [{"check": "path", "message": "..."}], "problems": []}],
+ "lines": [{"path": "an/al/analog_ip.jsonl", "line": 3, "name": "analog_ip", "vers": "1.2.0",
+            "change": "added | yanked | unyanked | listed", "git": "https://...", "commit": "<commit>",
+            "yanked": false, "tag": "v1.2.0 | null", "tree": {"line": "sha256:...", "got": "sha256:... | null"},
+            "size": {"line": 1843200, "got": 1843200},
+            "report": {"url": "https://...", "sha256": "<the line's>", "got": "<the bytes' | null>", "passed": true},
+            "code": {"blocks": 4, "rtl": 1, "refused": 1, "refused_items": [{"cell": "tb", "kind": "control", "...": ""}]},
+            "warnings": [], "problems": [], "passed": true}],
+ "warnings": [], "problems": [], "passed": true}
+```
+
+A yanked or un-yanked line has no `report` or `code` (nothing is fetched for it). `passed` at the top is true when no
+problem appears anywhere.
+
 ## The store
 
 Dependency files are kept once per user, in a content-addressed store, and installed into each project by hard link.
@@ -360,6 +385,28 @@ are those after the last `seq` at the base (`base_seq` in its record): numbering
 those. An apply appends them to the project's log, renumbered (`merged_seq`: their `seq` in the branch), then a record
 `{"op": "merge", "args": {"changeset": <id>, "action": "apply"}}`; a revert appends only such a record, with `"action":
 "revert"`. Undo stops at a `merge` record. See [Live changesets](../design/live-changesets.md).
+
+A rewrite of references to cells a dependency renamed (the review's **Rewrite references**, the
+`rewrite_renamed_references` tool, `pkg update --rewrite-refs`, `pkg renames --rewrite`) is one record per schematic:
+`{"op": "rewrite_refs", "args": {"dep": "ip", "renames": {"ip/comp": "ip/comparator"}, "version": "1.1.0"},
+"cell": "top", "view": "schematic", "effects": [{"k": "i", "do": "mod", "id": "x1", "changes": {"sym":
+["ip/comp.sym", "ip/comparator.sym"]}}]}`. In a changeset the records of one rewrite share their `opid`; from the
+command line `changeset` is null. Undo takes back one schematic's record.
+
+A layout cell copied in from another library (placing a package's cell) is a `{"k": "c", "do": "add", "cell", "src",
+"sha"}` effect per cell it made, `src` saying where it came from: `{"lib": "ip", "package": "ip@1.0.0", "tree":
+"sha256:...", "commit": "<40 hex>"}` for a dependency (what its lock entry pins, each when the entry has it; a project
+library's `{"lib": name}` only), with `"cell": "unit"` when the copy has another name (`unit$1`). A dependency update in
+a changeset refreshes the copies of the old version (see [Changesets](../guide/changesets.md#reviewing-a-dependency-change)):
+in the consumer library's log, one record of the cells it brought in and one per replaced cell, `{"op": "dep_update",
+"args": {"name", "dep", "from", "to", "refresh": true, "cell", "placed_by": [cells above it], "src": its new origin},
+"cell", "view": "layout", "effects": [its shapes and instances out, the new version's in]}`, then a layout `save`, all in
+the dependency record's operation (`opid`). Undo does not take such a record back, nor what came before it in that cell.
+The outcome is a note in the project log, `{"op": "dep_refresh", "args": {"name"}, "of": <the update record's gseq>,
+"refresh": {copies: [{lib, cell, dep, from, to, do: refreshed | kept, why?, text?, placed_by?, added?}],
+copies_more, kept_count, refreshed_count, unchanged, unused, failed, skipped?}, "effects": null}` (a failure's `error`
+with the machine's paths as placeholders: the note is committed with the design), which no restore, undo or adopt reads as a change;
+a closed changeset's evidence keeps them in the manifest's `refresh` (by the update's gseq).
 
 ## Job provenance
 

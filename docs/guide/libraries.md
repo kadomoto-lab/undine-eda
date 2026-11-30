@@ -39,10 +39,17 @@ directly.
   libraries (your `inv` and a dependency's `inv`) that netlist to other lines, netlisting is refused, naming both;
   rename yours, or place the same cell in both places. Two that netlist to the same lines are written once
   ([troubleshooting](../troubleshooting.md#two-cells-named-inv-are-netlisted-ainv-and-binv-and-they-differ)).
-- **Update** reports the files that changed and the cells of the project that use them. Simulation and LVS results
-  of those cells become [outdated](verification.md#outdated-results), since their netlists change. Layout cells are
-  copied into the project's library when placed, so they keep the old geometry until placed again; the report
-  names them.
+- **Update** reports the files that changed and, per cell, what the update did to it: renamed (by the package's
+  `[renames]`), changed (which views; a symbol's pins added, removed or moved), added or removed, with the cells of
+  the project that place it. Simulation and LVS results of those cells become
+  [outdated](verification.md#outdated-results), since their netlists change. Layout cells are copied into the
+  project's library when placed (placing again keeps the copy). The browser's **Update**, and an update in a
+  proposal, refreshes the copies you did not edit to the new version and lists those it kept
+  ([Changesets](changesets.md#reviewing-a-dependency-change)); `lib update` and `pkg update` on the command line
+  refresh nothing, and their report names the copies (*not refreshed by this command*). When the
+  update renames a cell your schematics place, tick **Rewrite references to renamed cells** in the Update dialog: the
+  instances then take the new symbol before the change is adopted. Left unticked, the change stays open as a proposal,
+  and its review's **Rewrite references** does it ([Changesets](changesets.md)).
 - **Revert:** undine.lock and project.json are ordinary files of the project. Reverting their change (e.g.
   `git checkout HEAD~1 -- undine.lock project.json`) and running `lib sync` installs the previous version again.
   A dependency the reverted project.json no longer names is a *leftover*: `lib status` reports it as `leftover`
@@ -210,7 +217,14 @@ is another, `index` when it is not the default index):
 - **Moving.** `pkg update demo [NAME]` fetches the index again and moves a package, with what only it reaches, to the
   newest version its requirement accepts (every package from an index when no name is given); `--version ^2` gives
   it a new requirement too. `pkg outdated demo` lists each locked version with the newest its requirement accepts
-  and the newest listed.
+  and the newest listed. `pkg update` prints per cell what changed (`renamed  comp -> comparator`, `changed  buf: symbol (pins
+  + en)`, `added`, `removed`), the schematics that place each cell, and the publisher's spec results that moved, from
+  the check reports the index lines link (fetched into the store; `--no-reports` fetches none). `--dry-run` resolves
+  and fetches, prints the same report, and changes nothing. When the project places a cell the update renamed, it says
+  so. `--rewrite-refs` sets those instances' symbol to the new name (recorded in the library's history, so Undo takes
+  it back), and `pkg renames demo [NAME]` lists such references later (`--rewrite` rewrites them; it exits 1 while some
+  are left; after a downgrade, `pkg update` prints the `--from VERSION` to add). With Undine running, prefer the
+  review's **Rewrite references** in a changeset.
 - **Yanked versions.** A version its publisher yanked is skipped by every new resolution, but stays where it is
   locked; `lib status` warns about it.
 - **The graph.** `pkg tree demo` prints the dependencies as locked, `pkg why demo sar_common` the chains that bring a
@@ -317,9 +331,12 @@ include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**
   density = false } }` (a deck of the PDK by file name; the options are true, false, numbers or strings), and `waive
   = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean once arrayed" }]`: a waiver applies to
   that cell's own DRC run only, needs at least one rule and a reason, and names a cell among the package's files.
+  Where the PDK signs off with Magic too (sky130, GF180, IHP), a rule is named once per checker: the KLayout deck's
+  category (`m1.1`) and Magic's rule id (`met1.1`, the part in parentheses at the end of Magic's text, or its first
+  40 characters when it has none), so `rules = ["m1.1", "met1.1"]` waives the narrow met1 on both.
 - **`[renames]`**: old cell name to new, per version that renamed it: `"1.2.0" = { comp = "comparator" }`. The version
-  is at most the package's own; no two old names take one new name in one version. Updates will use it to report a
-  rename as a rename (see [Publishing a library](#publishing-a-library)).
+  is at most the package's own; no two old names take one new name in one version. Updates use it to report a rename
+  as a rename and to rewrite the consumers' references to the old cell (see [Publishing a library](#publishing-a-library)).
 - Any other table or key is refused, naming it and the known ones: a typo such as `revision =` would otherwise mean
   something else silently.
 
@@ -388,7 +405,8 @@ cell and both sides: `comparator: analog_ip 1.2.0 and sar_common 1.3.1`.
   dependency's cell, and netlisting a testbench that places both is refused, naming both
   ([troubleshooting](../troubleshooting.md#two-cells-named-inv-are-netlisted-ainv-and-binv-and-they-differ)).
 - Only **logic cells** count for the project: a cell with a `.sch`, `.sym`, `.sv` or `.v`. A layout copy of a
-  placed cell (an `.oas` alone, which placing a package's cell makes in your library) is not a clash.
+  placed cell (an `.oas` alone, which placing a package's cell makes in your library) is not a clash; an update in a
+  proposal refreshes it ([Changesets](changesets.md#reviewing-a-dependency-change)).
 - A package's own layout-only cells (copies of cells it places, subcells) clash only with a logic cell of a package
   it does not depend on.
 - One package under two local names is one package, not a clash.
@@ -531,14 +549,17 @@ changed, added or removed by hand is refused, and nothing is imported. The lock 
 ### Publishing a library
 
 A library of your project becomes a package others can add once it has a manifest, sits in a git repository with a
-release tag, and passes `pkg check`. Publishing is being built (phase 5 of the
-[design](../design/packages.md#phase-5-status)); what works so far is on the command line:
+release tag, and passes `pkg check`. Publishing is done on the command line (phase 5 of the
+[design](../design/packages.md#phase-5-status)):
 
 ```sh
 pixi run python -m undine pkg init demo/analog_ip --license Apache-2.0    # writes undine-package.toml
 (cd ~/undine-projects/demo && git add libs/analog_ip && git commit -m "analog_ip 0.1.0" && git tag v0.1.0)
-pixi run python -m undine pkg check demo/analog_ip --no-run   # the checks that need no PDK
-pixi run python -m undine pkg pack demo/analog_ip             # prints the index line
+(cd ~/undine-projects/demo && git push origin HEAD v0.1.0)      # the repository consumers fetch serves the tag
+pixi run python -m undine pkg check demo/analog_ip            # the checks and the runs (needs the PDK installed)
+pixi run python -m undine pkg pack demo/analog_ip             # prints the index line, without its check link
+pixi run python -m undine pkg publish demo/analog_ip --dry-run  # every check, and what it would run
+pixi run python -m undine pkg publish demo/analog_ip            # asks before each write
 ```
 
 The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
@@ -551,17 +572,150 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   `pkg check` want the package's directory without uncommitted or untracked changes (the rest of the repository is
   not looked at) and HEAD at that tag. `pkg check` also asks the `repository` URL whether it serves the tag at that
   commit, so push the tag first (`--offline` skips this, with a warning).
-- **`pkg check --no-run`** writes `<project>/.undine/check/<name>-<version>/undine-check.json`: the commit and tree
-  it ran on, file sizes (none over 50 MB, no Git LFS pointer), the licence (an SPDX expression), the dependencies
-  (only from an index, and resolvable), the PDK (`built_with` is the project's PDK), the libraries the schematics
-  place (the package itself, a declared dependency or a PDK library), and every code block and RTL file, marked where
-  the [trust rule](#trusting-a-dependencys-code) would refuse it in a consumer's project. DRC, LVS, the symbol and
-  netlist checks and the specs are not run yet, so the report does not pass yet.
-- **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute.
+- **`pkg check`** writes `<project>/.undine/check/<name>-<version>/undine-check.json`. First what needs no PDK: the
+  commit and tree it ran on, file sizes (none over 50 MB, no Git LFS pointer), the licence (an SPDX expression), the
+  dependencies (only from an index, and resolvable), the PDK (`built_with` is the project's PDK), the libraries the
+  schematics place (the package itself, a declared dependency or a PDK library), specs of an exported cell's intent
+  that the published files lack (its `.intent.yaml` outside `[files].include`), and every code block and RTL file,
+  marked where the [trust rule](#trusting-a-dependencys-code) would refuse it in a consumer's project. Then the runs,
+  on the tree at the tag (never on your working copy), in a project of their own beside the report,
+  `.undine/check/<name>-<version>/work/`, with the project's PDK and the dependency versions its `undine.lock` pins:
+    - the **symbol check** of each exported cell (its pins against its schematic's ports) and its **netlist**;
+    - **DRC** of every layout cell with the `[checks]` deck (default: the PDK's first KLayout deck) and options, and
+      Magic's `drc(full)` where the PDK signs off with Magic too: a cell is clean when both are, after its waivers;
+    - **LVS** of every cell with a layout and a schematic (KLayout), its ERC findings as warnings;
+    - the **specs** of each exported cell's intent, at the corners and temperatures each spec names.
 
-`pkg publish` and `pkg yank` (a branch and a pull request in the index, after asking), running DRC, LVS and the specs
-in `pkg check`, and the semver report against the previous version come later; nothing is published yet, and there
-is no button for it in the browser.
+  A PCell variant Undine generated, and a cell with a layout and nothing else that another layout cell of the package
+  places (the standard cells a hardened macro places, which the package holds one per `.oas`), are checked inside the
+  cells that place them, not alone (alone, a standard cell fails the latch-up and well rules its row's tap cells
+  meet), and are not exported unless `[exports]` names them; then they are checked alone, as a layout cell no cell
+  places is. The report says so already with `--no-run`. The jobs are kept in
+  `work/runs/` (the report names them by id): a second `pkg check` reuses each run whose inputs are the same, and
+  `--fresh` runs everything again. At most `--jobs N` DRC / LVS jobs run at once (default `UNDINE_PKG_CHECK_JOBS`, or
+  half the cores, at most 4) and the simulations queue as any (`UNDINE_SIM_JOBS`); `--timeout SECONDS` (default
+  `UNDINE_PKG_CHECK_TIMEOUT`, 6 h) stops what still runs, and the report is then incomplete. Ctrl-C stops the runs and
+  writes no report (exit code 130). It runs whether `undine serve` runs or not, one check of a version at a time.
+- **What fails a report**: any problem, among them a check that did not run or failed, a symbol that does not match
+  its schematic, an exported schematic without a symbol (a testbench, a schematic with no port, needs none), DRC
+  violations not waived on either checker, an LVS mismatch, a spec not met at any of its points or not measured
+  everywhere, a PDK whose files differ from the lock, a dependency that cannot be installed for the runs. **Warnings**
+  do not: a waiver that matched nothing (remove it), a waiver of a cell checked inside the cells that place it (it
+  does nothing: remove it), ERC findings, netlist warnings, symbol pins on other sides than
+  the intent says, a spec measured with stand-ins, an exported symbol without a schematic or layout-only cell, a
+  dependency checked with an older version than the index's newest accepted one. The command prints one line per cell
+  (`symbol ok  netlist ok  drc ok (klayout 0, magic 0; 1 waived)  lvs match  specs 2/2 met`) and exits 0 when the
+  report passes.
+- **`pkg check --no-run`** makes the first part only, on a machine without the PDK; such a report never passes.
+- **The semver report** (with `--no-run` too: it needs no PDK) compares the exported cells with the previous version:
+  the index's newest lower version that is neither yanked nor a pre-release, else the repository's newest lower
+  release tag (not a pre-release). Removing or unexporting an exported cell, removing an exported cell's symbol,
+  schematic or layout, removing, renaming, moving or adding a symbol pin, removing a symbol parameter, changing a
+  layout's outline or a layout pin's shapes or metal, and dropping a `[pdk]` variant are breaking: they need a major version (from 1.0; at
+  0.y the minor part, at 0.0.z the patch part). A new exported cell, layout pin or view, and a cell renamed through
+  `[renames]`, need a minor version (a patch before 1.0); other edits a patch. A version raised too little fails the
+  check, and the problem names the version to use (`semver.next`): `1.0.1 after 1.0.0 (index) raises the patch part,
+  but the changes need a major version (2.0.0): inv: symbol pin y removed: ...`. To rename a cell, say so in the new
+  version's manifest, and consumers' updates show it as renamed:
+
+  ```toml
+  [renames]
+  "1.1.0" = { comp = "comparator" }
+  ```
+
+  `--previous VERSION` compares with that version instead (`--previous none`: a first release). With the runs, the
+  spec results that changed since are listed from the previous version's report in the project
+  (`.undine/check/<name>-<previous>/`), or the one `--previous-report FILE` gives.
+- **Renaming a cell.** Rename its files, then list the rename under the new version in `[renames]` as above (a minor
+  version, a patch before 1.0). A consumer's update then reports `comp -> comparator` instead of a removal and an
+  addition, and can rewrite their schematics' references. Keep the pins as they were where you can: a consumer is told about each
+  instance whose new symbol's pins differ. The spec results in your check report are shown to consumers when they
+  update, as the results of your runs on your `built_with` PDK.
+- **`pkg pack`** prints the line `pkg publish` will add to the index, with the tree hash a consumer will compute,
+  but without its `check` link to the report unless both `--check FILE` and `--check-url URL` are given: `pkg
+  publish` adds that link (`check: {url, sha256}`).
+- **`pkg publish`** adds that line to the index (`--index`, default `undine`) as a pull request. It pushes nothing to
+  your package's repository; first it checks everything, and only then writes:
+    - the `repository` URL serves the tag at HEAD (push the tag first), and the tree read back from it;
+    - the index (fetched again) does not list the version yet, yanked or not (a version is never replaced), and the
+      name is not reserved (`devices`, a PDK family or library) nor equal to a listed one once its `_` are removed
+      when that one comes from another repository (a new version from another repository than the last is a
+      warning);
+    - a passing check report for this tree: `<project>/.undine/check/<name>-<version>/undine-check.json`, which
+      `pkg check` makes again when it is missing or for another commit (`--check FILE` names another one, never made
+      again); a failing report is refused, so fix what `pkg check` says;
+    - where the report is served: on GitHub it becomes the asset `undine-check.json` of the tag's release (`gh
+      release upload`, or `gh release create` when the tag has no release yet; a draft release is refused), and
+      publish reads the asset's URL back without a login. Elsewhere, put the file where it is served over https and
+      give `--check-url URL`: publish reads it and refuses other bytes. The index line links the report by that URL
+      and its SHA-256, and the index's CI checks it;
+    - git knows your name and email (`git config --global user.name ...`): the index commit is yours.
+
+  The line goes on a branch `undine/publish/<name>-<version>` of the index. With `gh` installed and logged in
+  (`gh auth login`): when you may push to the index (its owner), the branch is pushed there; otherwise to your fork
+  `<you>/<index>`, made with `gh repo fork` when you have none. Then `gh pr create` opens the pull request, whose body
+  sums the report up (cells, DRC, LVS, specs, waivers and their reasons, semver, flagged code) with the link and the
+  SHA-256; the reviewer reads it. Without gh, or for an index not on GitHub, the branch is pushed to the index URL (or
+  `--push-url URL`) and publish prints where to open the pull request. git asks for no password: use an ssh URL,
+  or let git use gh's login over https (`gh auth setup-git`).
+
+  Each write (creating the release or uploading to it, the fork, the push, the pull request) is printed with its
+  exact command and asked `[y/N]`. Without a terminal it is refused unless you pass `--yes`; nothing else, no
+  variable and no assistant, can say yes. `--dry-run` does every check and prints the commands and the pull request
+  body, running none. Answering no stops there, saying what ran before; run publish again: what is done (an asset
+  that serves these bytes, a branch with this line, your open pull request) is not done twice. A branch of that name
+  with another line, or with changes to other files, is refused: merge or close its pull request and delete the
+  branch first; one whose pull request was merged already is replaced (asked, as every push). A release asset
+  `undine-check.json` with other bytes (an earlier report, say) is never replaced, since an index line may link it:
+  publish with the report it serves (`--check FILE`), or delete the asset when nothing links it. The checks that need
+  no report come before `pkg check` runs, so such a refusal costs no DRC or LVS run. A new index must have its first commit, `config.json` with `{"name": ..., "format": 1}`, before anything
+  can be published to it.
+- **`pkg yank NAME@VERSION [--reason TEXT]`** marks a listed version yanked, the same way: a branch
+  `undine/yank/<name>-<version>` whose package file differs only in that line's `yanked`, and a pull request saying
+  why. Resolution then skips the version; a project that locks it keeps it and `pkg status` warns. `--undo` un-yanks
+  (`undine/unyank/...`). Anyone can ask for a yank; the index's reviewer decides.
+
+#### The index's CI
+
+An index checks the pull requests it gets itself, with `pkg index check` in GitHub Actions. It repeats what needs no
+PDK (DRC and LVS stay your `pkg check`'s):
+
+- the pull request changes package files only: a change to `config.json` or anything under `.github/`, a `.jsonl`
+  file that is not where its package lives (`an/al/analog_ip.jsonl`), a deleted file or a version removed are
+  refused; another file (a README) is a warning for the reviewer;
+- an existing line changes in nothing but its `yanked` value, byte for byte as `pkg yank` writes it; anything else
+  after the existing lines is new lines, each exactly as `pkg publish` writes it (no CR, no blank line, no key twice);
+- each new line: not yanked; its name not reserved nor too close to another repository's; from the repository of the
+  package's earlier versions (a move to another repository is refused, and the index's owner merges it by hand); URLs
+  a consumer can fetch (https, no user or password); its report downloaded from `check.url` with the line's SHA-256,
+  for its name, version, commit, tree and subdir, and passing; its tag (from the report) served at its commit; the
+  tree read at that commit with the line's hash and size; the manifest there giving the same line `pkg pack` would
+  (licence, exports, `[pdk]`, dependencies, `repository`); its dependencies on this index resolvable from its lines;
+  the code blocks and RTL files of the tree listed in the report, the ones the trust rule refuses shown as warnings.
+
+So a line passes only with a report that passes: `pkg check` with the runs. Run the check on your own clone first:
+
+```sh
+git -C ~/undine-index fetch origin
+pixi run python -m undine pkg index check ~/undine-index --base origin/main --url https://github.com/acme/undine-index.git
+pixi run python -m undine pkg index check ~/undine-index --all     # every line (a yanked one's problems are warnings)
+```
+
+`--base REV` checks what HEAD changes since its merge base with REV, `--all` every line; `--url` is the index's
+public URL (default: the clone's `origin`); `--json` prints the result as data, `--summary FILE` appends a Markdown
+summary. It exits 0 when it passes and 1 otherwise. To give an index this CI, its owner adds the workflow file and
+makes its `check` job a required status check of the default branch:
+
+```sh
+pixi run python -m undine pkg index workflow --undine-ref <undine-eda commit> > .github/workflows/undine-index.yml
+```
+
+It runs on every pull request (never `pull_request_target`, with read-only permissions and no secret) and, on
+request, over every line. A pull request that edits the workflow runs its own edited copy, so the check refuses any
+change under `.github/` and the owner keeps `.github/` to themselves (a `CODEOWNERS` entry and branch protection).
+The job installs Undine from GitHub at `UNDINE_REF`, building its Rust core, which takes a few minutes.
+
+There is no button for publishing in the browser, and no assistant tool: publishing is your own run of the command.
 
 ## undine.lock
 

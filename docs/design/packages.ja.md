@@ -1,8 +1,8 @@
 # パッケージと PDK(設計)
 
 状態: 設計です。2026-11-05 に決めました([決定事項](#decisions))。**段階 0、段階 1**(ストアと lock format 2)、**段階 2**(manifest、推移的な依存、PDK の互換性、信頼の規則)、
-**段階 3**(index のパッケージ、リモートのホストの方針、ライセンスと vendor、ライブラリブラウザのパッケージ欄)**は済んでいます**。
-**段階 4**(changeset とエージェント)**は進行中です**。**段階 5 と 6 は実装していません**。[段階](#phases)に、各段階でできることと、段階ごとに今あるものを書きました。
+**段階 3**(index のパッケージ、リモートのホストの方針、ライセンスと vendor、ライブラリブラウザのパッケージ欄)、
+**段階 4**(changeset とエージェント)、**段階 5**(公開)**は済んでいます**。**段階 6**(PDK のプロファイル)**は進行中です**。[段階](#phases)に、各段階でできることと、段階ごとに今あるものを書きました。
 今の PDK でユーザーができることは[PDK のガイド](../guide/pdks.ja.md)に、依存関係とパッケージについては
 [ライブラリと依存関係](../guide/libraries.ja.md)にあります。
 
@@ -194,10 +194,13 @@ tree で、署名はありません(署名は[後で](#decisions))。あるバ�
 (`description` は `license` の後)、値のないキーは省き、`deps` と `yanked` は常に書きます。`parse_line` で読み戻すと同じ行に
 なります。`check` はちょうど `{url, sha256}` でなければなりません。ユーザー名もパスワードも含まない https の URL と、64 文字の
 小文字の 16 進です。`index.yank_rewrite` は、1 つのバージョンの行をその場で書き換えて yank した(またはしていない)印を付け、
-ファイルのほかのバイトはそのまま残します。
+ファイルのほかのバイトはそのまま残します。`index.append_line` はバージョンの行をそのファイルの末尾に加え(`pkg publish`)、
+それより前のバイトはそのまま残し、すでに載っているバージョンは拒否します。`index.name_problem` は新しいバージョンについての
+名前の規則です([段階 5 の状況](#phase-5-status)を参照)。
 
 **既定の index** は `undine` です。GitHub の kadomoto-lab の organisation に置くリポジトリ
-`https://github.com/kadomoto-lab/undine-index.git` です(2026-11-20 に作成。まだパッケージはありません)。URL は
+`https://github.com/kadomoto-lab/undine-index.git` です(2026-11-20 に作成。まだパッケージはありません。最初の
+`pkg publish` の前に、持ち主が `config.json`、`{"name": "undine", "format": 1}` と CI のワークフローをコミットします)。URL は
 Undine の設定にあります。当面、その PR は kadomoto がレビューします。
 
 **複数の index。** ほかの index は `$UNDINE_HOME/config.toml`
@@ -482,6 +485,37 @@ undine pkg publish libs/analog_ip --index undine   # index の clone にブラ�
 壊れる)は、メジャーバージョン(1.0 より前はマイナー)が要ります。新しいセルにはマイナーバージョンが、ほかのレイアウトの変更には
 少なくともパッチが要ります。結果の変わったスペックも一覧にします。
 
+*実装済み(段階 5):* `pkg check` は semver の報告を作ります(store/semvercheck.py、store/semverdiff.py、
+layouts/layoutpins.py)。PDK のインストールは要らず、組み込みのプロファイルと KLayout だけを使うので、`--no-run` でも作ります。
+- **前のバージョン**は、index にある、取り下げられておらずプレリリースでもない、いちばん新しい下のバージョンです。その木は、
+  すべてのオブジェクトがあればストアから、なければ公開する人のリポジトリにその commit があればそこから(ネットワークなし)、
+  それもなければ行のリポジトリから読み、行の木と比べます(違う木は問題)。依存の解決が更新した index のコピーをそのまま
+  使います。ローカルの index(パスか `file:` の URL)は取得し、リモートの index(scp 形式の `git@host:path` も)はここにコピーがあるときだけ取得します(依存のないパッケージは
+  ネットワーク上の index に触れない。`pkg index update` で取得できる)。別のリポジトリからのその名前の行は取得しません
+  (警告。名前を誰が公開できるかは index の名前の規則が決める)。index がそのような下のバージョンを持たないとき、またはコピーが
+  ないとき(`--offline`、警告)は、いちばん新しい下のリリースタグ(`v<version>` か `<name>-v<version>` の、このパッケージの
+  そのバージョンの manifest を持つ方。別のバージョンを持つタグは警告して飛ばす)を使います。ただし index が取り下げたものとして示すバージョンのタグは使いません(警告)。前の木を
+  読んでから比べ終わるまでストアを共有ロックするので、その間に `store gc` がそのオブジェクトを消すことはありません。`--previous VERSION` で指定でき(index の行、取り下げたものも、なければタグ。どちらにも
+  なければ何も実行する前に拒否する)、`--previous none` は最初のリリースにします。
+- **比べるもの**は、どちらかのバージョンが公開するセルごとです(`[exports]` がなければ、報告のセルと同じく、Undine が生成した
+  PCell の変種を除くすべてのセル。別の名前で生成し直した変種はセルの削除と追加にならない。前のバージョンの後からこのバージョン
+  までの `[renames]` が古いセルを新しい名前に対応させる)。変更ごとに影響を付けます。公開するセルの削除や公開の取りやめ、シンボルのピンの削除、
+  改名(その位置に別の名前)、移動、追加、シンボルの template の引数の削除、シンボル、回路図、レイアウトの削除、レイアウトの外形
+  (セル自身が描く prBoundary の外接矩形、なければサブセルの prBoundary も含めた描いた図形の外接矩形で、テキストは除く)、レイアウトのピンの削除、移動(その図形)、別の
+  メタルへの移動、PDK の variant の削除は破壊的です。`[renames]` による改名、新しく公開するセル、新たに公開するように
+  なったセル、新しいシンボル、レイアウト、レイアウトのピンは追加です。ピンの向き、ほかのシンボルやレイアウトの編集
+  (階層の中身なので、内部のセルを描き直すと、それを置く公開するセルに出る)、回路図、意図、ネットリストのファイルの変更と追加、
+  意図とネットリストのファイルの削除(ネットリストは回路図から読み直す)は修正です。
+- **変更に要るもの**は cargo の caret に従います。破壊的な変更には 1.0 からはメジャー、0.y ではマイナー、0.0.z ではパッチが
+  要ります。追加には 1.0 からはマイナー、それより前はパッチが、修正にはパッチが要ります。プレリリースの後は、より上の
+  バージョンならどれでも構いません。変更が要るより上げ方の小さいバージョンは問題で、使うべきバージョン(`next`)と最初の
+  変更を示します。読めない index の行やタグ、ここに KLayout がないときのレイアウトも問題です。読めないレイアウトの
+  エラーは、そのファイルをパッケージでの名前で示し、読んだ一時ディレクトリは示しません。
+- **結果の変わったスペック**は(実行したとき)前のバージョンの報告と比べます。`--previous-report FILE`、なければ
+  `<project>/.undine/check/<name>-<previous>/undine-check.json`(リンクをたどっては読まない。警告。clone はリンクを
+  持ちうる)で、名前、バージョン、commit、木が前のバージョンのものであるときだけ使います(違うものは警告。`--previous-report` のファイルはファイル名だけで示す)。結果ごとに状態、値、余裕だけを写し、
+  そのどれかが違う結果を一覧にします(余裕だけの違いは、限界が動いたもの)。
+
 **検証の報告。** `check` は `undine-check.json` を書きます。中身は、パッケージの名前、バージョン、実行した commit と木のハッシュ、
 PDK の commit(`built_with`)とツール(lock の `tools` と同じ)、セルごとの DRC と LVS の結果(免除を適用したもの)、スペックの
 結果、semver の報告、印を付けたコードブロックと RTL、公開する人のプロジェクトでの実行のジョブ ID です。報告は、そこに書いた木に
@@ -500,9 +534,14 @@ index 側の CI(Undine がワークフローのファイルを用意する)は�
 です。index の CI での DRC と LVS は、CI に PDK(sky130 で variant ごとに 1.1 GB)が要るので、後で行います
 ([決定事項](#decisions)の 9)。
 
-*実装済み(段階 5、ここまで):* `pkg init`、`pkg pack`、`pkg check --no-run`(store/pkgsource.py、store/checkreport.py)。
-`pkg check --no-run` は PDK の要らない検証で報告を書きます。実行はまだしないので、報告は通りません。
-[段階 5 の状況](#phase-5-status)を参照してください。
+*実装済み(段階 5):* `pkg init`、`pkg pack`、`pkg check`(store/pkgsource.py、store/checkreport.py、
+checks/pkgcheck.py)。`pkg check` は PDK の要らない検証で報告を書き、次にシンボルの検証、ネットリスト、DRC(`[checks]` の
+KLayout の deck と、プロファイルが `magic_drc` とするところでは Magic の `drc(full)`)、LVS、公開するセルのスペックを、タグの
+木から作った作業用のプロジェクト `<project>/.undine/check/<name>-<version>/work/` で、ジョブのルートを持たないサーバー
+(`Server(job_root=False)`)で実行します。入力が同じ実行は再利用します。`--no-run` は最初の部分だけで、その報告は通りません。
+`pkg publish` と `pkg yank`(store/publish.py)は行を index のブランチに置いて PR を開き、外への書き込みはそれぞれ先に尋ねます。
+`pkg index check`(store/indexcheck.py)が index の CI で、`pkg index workflow` はそれを実行するワークフローのファイルを
+表示します。[段階 5 の状況](#phase-5-status)を参照してください。
 
 <a id="cells-across-versions"></a>
 
@@ -511,13 +550,59 @@ index 側の CI(Undine がワークフローのファイルを用意する)は�
 セルは名前で識別します。`[renames]` がバージョンごとに古い名前から新しい名前への対応を持つので、更新は「削除と追加」ではなく
 「`comp` は `comparator` になった」と言え、人が同意すれば(その更新である changeset の中で)利用側の `C {analog_ip/comp.sym}` を
 書き換えられます。安定したセル ID も考えましたが、選びませんでした。すべてのセルファイルに ID が要り、名前はすでに回路図、
-レイアウト、ネットリストでの識別子になっているからです。
+レイアウト、ネットリストでの識別子になっているからです。バージョンの範囲に改名を当てはめる規則は `manifest.renames_between(m, after, upto)` の
+1 つだけです(更新のレビューと `pkg check` の semver の報告が共有する)。
 
 `pkg update`(と更新のレビュー)は、公開するセルごとに次を報告します。追加 / 削除 / 改名 / 変更、どのビューが変わったか
 (シンボルのピン、回路図、レイアウト、意図)、どのスペックの結果が変わったか。それを置いている利用側のセル(今の `used_by`)。
 古い形のままのレイアウトのコピー。これは操作ログの由来から見つけ、由来には
 `src: {"lib": "analog_ip", "package": "analog_ip@1.2.0", "tree": "sha256:..."}` を記録するようにします(それより前のコピーは、
 内容の `sha` を古いバージョンのセルと比べて見つける)。古くなる結果。
+
+*実装済み(段階 5。store/celldiff.py、store/renamerefs.py、store/depreview.py、store/checkreport.py、pkgcli.py、
+Changesets.rewrite_refs):* `celldiff.cells` はパッケージの 2 つの木をストアのオブジェクトから比べ、セルごとの行を作ります。
+改名の行を先に置くので、切り詰めで改名が落ちることはありません。その後に削除、変更、追加が続き、それぞれ名前の順です。
+古い木にあって新しい木にないセルで、2 つのバージョンの間の `[renames]` が名前を挙げ、その新しい名前が新しい木にある(古い木には
+なかった)ものは `renamed` です(`from` は古い名前)。そのファイルは古い名前のファイルと接尾辞ごとに比べるので(`comp.sym` と
+`comparator.sym`)、`views` には違うものだけが出て、名前だけの変更は `views: []` になります。`renames_between` は、またいだ
+バージョンについて新しい manifest の表を合成します。各バージョンの組は同時に当てはめます(入れ替え `{a = "b", b = "a"}` は
+入れ替わる。`a`→`b` の後の `b`→`c` は `a`→`c`。元の名前に戻ったものは落とす)。古い名前が新しい木にも残る改名(入れ替え)は
+`renamed` の行になりません。2 つのセルはどちらも変更の行になり、その参照は書き換えません(古いシンボルがまだあるので壊れては
+いないが、`a` のインスタンスはそれまで `b` だったものを置く)。パッケージの行はそれを `renamed_in_place`(`{from, to,
+placed}`)に挙げ、`pkg update` は `~ a renamed b, but both names remain (a swap)` と示すので、それを置く回路図を人が確かめます。ダウングレードは古い manifest の表を使って
+逆にするので、1.1.0 から 1.0.0 に戻すと `comparator` が `comp` に戻った改名として出ます。変わったシンボルには
+`symbol: {added, removed, moved, dir}`(名前ごとのピン)、変わった意図には `intent: {specs_added, specs_removed,
+specs_changed}`(id ごとのスペック項目。解析できない、YAML のエイリアスを使う、`items` がリストでない意図のファイルは
+比べられないものとする)が付きます。レイアウトのファイルはトップセルの名前を持つので、改名したレイアウトの
+バイト列は必ず違います。そこで形はセルの名前を変えてから比べます(KLayout の `LayoutDiff`)。形が同じなら変更ではありません。
+比べられないときは、レイアウトのビューを出さずに `layout: {changed: null, why}` と書きます。セルの行には `exported`
+(`[exports]` のない manifest はすべてのセルを公開する。消したセルは古い manifest で決める)と `placed_by` があります。`placed_by` はそのセルを置くプロジェクトの
+回路図で、改名したセルなら古い名前で探します。回路図は文字列として読み、パッケージの名前があるときだけ解析し、埋め込みの
+シンボルは数えません。パッケージの行には `renamed` があります。すべての改名を、古い名前を置く回路図の数 `placed` と一緒に
+出し、切り詰めません。`used_by` は改名したセルを `comp (renamed comparator)` と書きます。レビューでも `deps.update` の報告でも
+(名前を指したものと一緒に動いたパッケージでも)同じです。スペックの結果は、2 つのバージョンの index の行がリンクするチェックの報告から取ります。報告はストアにあるもの
+(報告の SHA-256 を名前とするオブジェクト)だけを読み、レビューが取得することはありません。`specs_state` は両側それぞれに
+`stored`、`no_link`、`not_in_store`、`invalid: <理由>` を示します(`invalid` は、lock のエントリのパッケージ、バージョン、commit、
+木に対して `checkreport.verify` が通さなかったもの)、index の写しを取得し直している間は `index_busy`(レビューはそれを待たない)。`<理由>` は報告の中身を引くので
+パッケージの文字列として扱い、レビューが保存するほかのパッケージの文字列と同じく制御文字を空白にして長さを抑えます。`pdk` が
+表でない報告では `specs_note` の PDK は `unknown` になり、セルをまったく比べられないパッケージは、レビュー全体を失敗させずに
+その行に `cells_error` が付きます。両方がストアにあれば、セルの行の `specs` は、状態か値が違うスペックと、
+片方の報告にしかないスペックを `{id, from: {status, value, margin}, to}` として並べます。ファイルは変わらず結果だけが変わった
+セルにも、それだけの行ができます(`views: []`)。`specs_note` は、それが利用者の PDK ではなく、公開者が自分の PDK
+(`built_with`)で走らせた結果だと示します。`pkg update` は先にできる範囲で報告を取得します(`checkreport.fetch` と `keep`。
+`--no-reports` では取得しない)。報告がないと記録した保存済みのレビューは、その報告がストアに入ると作り直します。
+参照の書き換えは `renamerefs` が状態から行います。対象は、プロジェクト自身の回路図にある `<dep>/<old>.sym` への参照のうち、
+固定した manifest の `[renames]`(固定したバージョンまでのすべてを合成したもの)で説明でき、固定した木にそのシンボルがもう
+ないものです。changeset と `pkg update` は更新の前の lock も渡します(changeset は依存の操作それぞれの前の lock を渡すので、
+同じ changeset の中で戻した更新でも、ダウングレードの改名が見つかります)。それでダウングレードの改名が加わり、古いシンボルと新しい
+シンボルのピンを比べられます(`pins_differ`)。各インスタンスの `sym` を `<dep>/<new>.sym` にし、ほかは何も変えず、ファイルは
+Undine が回路図を書くとおりに書きます。回路図ごとにそのライブラリのログに `rewrite_refs` の記録を 1 つ書き
+(`args: {dep, renames, version}`)、全部で 1 つの操作になります。元に戻すは回路図 1 つ分の書き換えを戻します。書き換えないもの:
+依存のライブラリの回路図、埋め込みのシンボル、シンボル、意図、レイアウト。パッケージにないセルへの改名は一覧にし(`unknown`)、
+参照が見つかったときは、古いセルを名指しする意図や、そのレイアウトのコピー(それを置くライブラリにある同じ名前のレイアウトの
+セル)も人のために一覧にします(`other`)。改名したセルのレイアウトのコピーは、
+下のコピーの更新の役目で、更新はそれを改名せずに一覧にします(`renamed`)。「古くなる結果」は、どの変更とも同じくチェックの鮮度が示します(段階 4 の
+evidence)。
 
 **レイアウトのコピーの更新。** パッケージのセルを置くと、そのレイアウトが利用側にコピーされます。もう一度置いたり sync したり
 しても、レイアウトにすでにある同じ名前のセルは置き換わりません。そこで `dep_update` はコピーも更新します。由来が古いバージョンの
@@ -526,6 +611,27 @@ index 側の CI(Undine がワークフローのファイルを用意する)は�
 人に示します。レビューはそれぞれの更新をレイアウトの差分として出します。それを置いている利用側のセルの DRC と LVS は古くなり
 (レイアウトのハッシュが変わる)、changeset の中で実行し直します。これがなければ、回路図と LVS の参照は新しいバージョンから
 来るのに、レイアウトは古い形のままになります。
+
+*実装(段階 5。layouts/refresh.py、LayoutDB.refresh_copies、Changesets._refresh_copies、deps.copy_origin、
+web/src/panels/DepReview.tsx のレビューのレイアウトのコピーの一覧):* 依存のセルを置くとき(place-from のルート、エージェントの
+配置)は、持ち込む各セルにコピーの由来 `src: {"lib", "package"?, "tree"?, "commit"?}` をロックのエントリから記録します
+(deps.copy_origin)。コピーが別の名前なら(`unit` の `unit$1`)、`"cell"` に元の名前を入れます。changeset の `dep_update`
+(人の、エージェントの、取得による再実行の)の後、更新が動かしたロックのエントリごとに更新を行います: 2 つのバージョンの
+レイアウトのセルをストアの木から読み(depreview.tree_dir)、作業コピー自身の各ライブラリで、由来からコピーを見つけます
+(refresh.origins。ログの有効な記録を、floor より前のものも含めて読む。由来の記録がなく古いセルと同じ名前のセルは、由来を記録する
+前のコピーとして数え、空で作ったセル、PCell の variant、標準セルは数えない)。比べるのは下のセルを含む内容(`tree_content`)で、
+記録した平らな `sha`(子を利用側の名前で呼ぶので、`via$1` としてコピーしたサブセルや中の編集を見落とす)ではありません:
+新しいバージョンのセルと等しいコピーはそのまま、古いバージョンのセルと等しいものは置き換え、ほかは残します。由来が古い
+バージョンなら `edited`、別のバージョンなら `other_version`、記録がなければ `differs` です。コピーしたセルはそれぞれ子から先に
+その場で新しくするので、編集していないサブセルのコピーは名前を保ちます(由来が元のセルを示す `$n` のコピーも新しくし、
+取り残しません)。`name$1` を作るのは、その名前の利用側のセルを新しくしないサブセルのときだけです。残すコピーが置いている
+編集していないコピーは `held` です(置き換えると残すほうが変わる)。新しいバージョンにないセルは残し、`[renames]` がそう言えば
+(置くべき名前を添えて)`renamed`、でなければ `removed` です。古い木がストアになければ、どのコピーも `no_old_tree` です。
+置き換えは import_cells と同じ(古い図形とインスタンスを除き、新しいものを入れる)で、更新の操作の中の `op: dep_update` の
+レイアウトの記録にします。`args.refresh` と、その上のセル `placed_by`(`_changed_cells` が変わったレイアウトとして数えるので、
+その DRC と LVS の枠が必要になる)と、新しい由来 `src`(次の更新が読む)を持ちます。プロジェクトログのメモ `dep_refresh` が、
+レビューの行の `refresh` のために結果を残します(証拠のマニフェストが `refresh` に写す)。コピーはそれ自身のメタ情報を保ちます:
+効果にメタ情報の種類がなく、復元がその変更を戻せないからです。
 
 ## PCell の variant と PDK のバージョン
 
@@ -631,7 +737,8 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   エージェントの書き込みの上限)は、このログをライブラリとは扱わずに、ライブラリのログと一緒に読みます。復元は操作を新しいものから
   取り消し(project.json はキーごと、undine.lock は前のとおり)、プロジェクトログの 1 つの `restore` の記録にして、ストアから
   インストールします(作業コピーのオフラインの sync)。changeset の操作がまだ取得している間の復元は、待たずに Busy になります
-  (操作は、復元が持つ changeset のロックを待つため)。`dep_update` のレイアウトのコピーの更新はまだ作っていません。
+  (操作は、復元が持つ changeset のロックを待つため)。`dep_update` は同じ操作の中でレイアウトのコピーを更新します
+  ([バージョンをまたいだセル](#cells-across-versions)の *実装(段階 5)*)。
 - レビューには、lock の差分、上に書いた更新の報告、ライセンス、ダウンロードの大きさ、パッケージのコードブロックと RTL の
   ファイルを出します([セキュリティ](#security)を参照)。
   *実装済み(段階 4、store/depreview.py。Changesets.get の `deps`。レビューの依存関係の節、web/src/panels/DepReview.tsx):*
@@ -684,8 +791,9 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   保存した実行を見ます。needs_fetch の行は計画の URL、大きさ、ライセンスを持ち、コードはありません。その Fetch は
   `pending_deps` のものです。`get_changeset` は同じ行を短くしてエージェントに渡します(`dependencies`: 省いたものの数を付けた数、
   最初の拒否の指摘、言葉での信頼の注記)。DATA の規則も付きます。ファイルタブの `other` のうち `project.json` と `undine.lock` は
-  `deps`(その `depmerge.diff`)を持ちます(history.diff なので、履歴のコミットの差分にも付く)。作っていないもの: 更新の報告の
-  仕様の結果と古くなる結果(チェックの鮮度が示す)、`dep_update` のレイアウトのコピーの更新(段階 5 の行)。
+  `deps`(その `depmerge.diff`)を持ちます(history.diff なので、履歴のコミットの差分にも付く)。作っていないもの: 古くなる
+  結果(チェックの鮮度が示す)。*段階 5:* `dep_update` のレイアウトのコピーの更新(行の `refresh`)、更新の報告のセル、改名、
+  スペックの結果と、changeset の GET の `deps_renames` は[バージョンをまたいだセル](#cells-across-versions)にあります。
 - **採用**では `project.json`(`libraries`、`indexes`、`pdk`)と `undine.lock` をエントリ単位でマージし、もう一度解決します。
   マージした要求が解決できないとき、またはマージした lock がそれを満たさないときは、理由を示して採用を拒否します。その後、
   ストアからプロジェクトに install します。採用の時点では何も取得しません。これは新しいことです。今の採用は git のマージで、
@@ -807,10 +915,11 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   | `pkg search TEXT`、`pkg info NAME[@VER]` | index の clone から |
   | `pkg add PROJECT NAME[@REQ] [--as LOCAL] [--index I]` | 解決し、取得し(先に尋ねる)、固定し、install する |
   | `pkg update PROJECT [NAME] [--to VER] [--dry-run]`、`pkg lock`、`pkg outdated`、`pkg tree`、`pkg why NAME` | `lock` は取得せずに解決し直す |
+  | `pkg renames PROJECT [NAME] [--from VERSION] [--rewrite]` | 依存が名前を変えたセルへの参照(段階 5) |
   | `pkg remove`、`pkg sync [--offline] [--from-vendor DIR]`、`pkg licenses` | `sync` は lock をそのまま install する |
   | `pkg vendor PROJECT DIR` | 固定した木とそのライセンス。テープアウトのバンドル用 |
   | `pkg init`、`pkg check`、`pkg pack`、`pkg publish`、`pkg yank NAME@VER` | 公開 |
-  | `pkg index list / add NAME URL / update [NAME]` | index |
+  | `pkg index list / add NAME URL / update [NAME] / check [DIR] / workflow` | index と index の CI |
   | `pdk list`、`pdk fetch PROJECT`、`pdk verify PROJECT [--pin]` | ciel を通した PDK |
   | `store verify`、`store gc` | ストア |
 
@@ -821,6 +930,15 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   `GET /api/p/{p}/pdk/fetch-plan`(取得のダイアログが示すもの)、`POST /api/p/{p}/pdk/fetch`、`GET .../pdk/fetch/{job}`。
   `/deps/sync` は `{offline}` を受け取り、`/deps/lock` は解決し直します。どれも [HTTP API](../reference/api.ja.md#pdk-fetch) に
   あります。`lib lock --format 2` と `pdk verify --pin` のルートはありません。段階 1 ではコマンドラインだけです。
+  *実装済み(段階 5):* `POST /api/p/{p}/changesets/{id}/deps/rewrite-refs {name?, reason?}` は、作業コピーにある改名した
+  セルへの参照を書き換えます(`Changesets.rewrite_refs`)。答えは `{changeset, op, rewritten, left, unknown, other}` です。
+  ベースラインでは 403、changeset がなければ 404、依存でない `name` は 400 です。ほかの書き手がリースを持つとき、または依存の
+  操作が作業コピーの依存のロックを持つときは 409 `busy` です(ロックは待たずに取るので、計画の途中で lock は動かない)。開いた
+  changeset の GET は、その操作がセルの名前を変えたとき `deps_renames {refs, refs_more, unknown, other}` を返します。
+  ワンクリックの `POST /deps/changeset` の更新は `report`(レビューの packages と `used_by`)を返します。プロジェクトが改名した
+  セルを置いているとき、`rewrite_refs: true` なら採用の前に書き換えます。そうでなければ changeset は採用せず(`status: "open"`、
+  `kept_open: "renamed_refs"`、`deps_renames`)、人がそれを確認して、そこで **参照を書き換える** を押します。確認した取得の
+  ジョブは要求に `rewrite_refs` を持ち、同じように答えます。
 - **確認のトークン。** HTTP からの取得、index の更新、PDK の取得には、これが要ります。UI は、URL、大きさ、ライセンスを示す
   ダイアログで人がクリックした後にだけ、`POST /api/confirmations {kind, url, commit, tree}` でトークンを求めます。トークンは
   1 回だけ使え、5 分で切れ、その(URL、commit、tree)の組(PDK なら commit、variant、ライブラリ)だけに使え、その応答でだけ返します。
@@ -887,6 +1005,11 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   needs を付けた `needs_fetch` を返します。どの結果にも `data_rule` があります。システムプロンプト、MCP の指示文、skill
   (`references/dependencies.md`)が、パッケージと index の文字列についての DATA の規則を持ちます。トークンを求め、持ち、返すツール、
   `undine call` のコマンド、クライアントのメソッド、エージェントのコードはありません(`test_api_phase1.py`、`test_agent_phase2.py`)。
+  *実装済み(段階 5):* `rewrite_renamed_references {name?, reason}`(書き込みで、理由が要り、`batch` では拒否)は、エージェントの
+  changeset で `Changesets.rewrite_refs` を実行し、`rewritten`、`left`(新しいシンボルのピンが違うインスタンス)、`unknown`、
+  `other`、`data_rule` を返します。作業コピーが改名したセルを置いているとき、`get_changeset` は `renamed_refs`(数)、最初の
+  参照、`next` を返し、パッケージの行ごとに最初の `cells` と `renamed` を付けます。`propose_dependency` の install した更新も
+  `renamed_refs` と `next` を返します。人の採用が同意になります。
 
 ## 移行
 
@@ -1016,6 +1139,14 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   消します。取得したものは何も残りません(`FetchTooBig`)。
 - index の行は使う前に確かめます(スキーマ、名前の規則、URL のスキーム、ハッシュの形式)。木は、lock か index と一致して
   はじめて install します。
+- **利用者が取得するチェックの報告**(段階 5)。index の行の `check` の URL は index から来るので、信頼しません。取得するのは
+  コマンドラインだけです(`pkg update` ができる範囲で。`--no-reports` では取得しない)。レビューも HTTP からも取得しません。
+  URL は https でなければならず、リダイレクトには https へだけ従い(ホストは問わない。GitHub は release の asset の URL に
+  別のホストへのリダイレクトで答え、バイト列は SHA-256 が決める)、読むのは 16 MiB まで(`checkreport.REPORT_MAX`。公開と
+  インデックスの CI が報告を読むのも同じ上限)です。SHA-256 が行と同じときだけバイト列を残し、ストアの共有ロックの下でストアに入れます。
+  `UNDINE_OFFLINE=1` では取得しません。レビューは、固定したパッケージ、バージョン、commit、木について `checkreport.verify` が
+  通した報告だけを読みます。その文字列はデータとして示します(`depreview.data`)。`store gc` は、どの木も名指ししない報告の
+  オブジェクトを消すので、その後のレビューは `not_in_store` と言います。
 - **人が確かめる取得。** *実装済み(段階 1)、PDK についてだけ:* HTTP からの PDK の取得には、1 回だけ使える確認のトークンが要り、
   トークンはプロジェクトと計画そのもの(ファミリー、variant、commit 全体、ライブラリ、ciel の取得元、ルート)に結び付きます。
   それを求めるのは、人がクリックした後のブラウザのダイアログだけです。HTTP からは ciel の既定の取得元からだけ取得します
@@ -1026,6 +1157,12 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   SHA-256 なので、git の SHA-1 には頼らない)で、取得、`sync`、`sync --from-vendor` のたびに確かめます。ファイルの変更、タグの
   付け替え、force-push は検出できます。公開できるのは index の PR をマージできる人で、index に push できる人は、別の内容を指す行を
   公開できてしまいます。index の commit やパッケージのタグへの署名は後で行います。
+- **index の CI。** `pull_request` で実行し(`pull_request_target` ではない)、`contents: read` でシークレットはなく、どの
+  ファイルも git のオブジェクトから読みます(PR のシンボリックリンクがほかを指させることはできない)。表示するどの行も
+  パッケージから来た文字では始まらず、要約はそうした文字をコードにします。ワークフローを書き換える PR は書き換えた自分の写しで
+  実行されるので、確認は `.github/` の下の変更をすべて拒否し、持ち主は `.github/` を自分だけのものにします(CODEOWNERS、
+  ブランチの保護、必須のステータスチェック)。確かめるのはバイトで、頼む人ではありません。だれでもどのパッケージの yank の PR
+  も開け、決めるのはレビューする人です(署名はない)。
 - **ロック。** 取得の間はサーバー全体のロックを持ちません。取得はストアにだけ書くジョブとして動きます(オブジェクトは一時的な
   名前で書いて名前を変えるので、2 つのプロセスが同じファイルを取得しても害はない)。プロジェクトのロックは
   `<project>/.undine/` の中の flock で、CLI もサーバーも短い間だけ持ちます。`project.lock` は `project.json` と `undine.lock` を
@@ -1044,7 +1181,8 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   待ち(queued)と見せるだけです。git が強制終了されて残したリポジトリに置いていったロックファイル(`shallow.lock`、
   `packed-refs.lock`、`refs/**/*.lock`)は、次にそこへ取得する前に、そのリポジトリの排他の flock(それに書くものはどれも持つ)の
   もとで消します。プロジェクトの `.undine` と `.undine/deps` は本当のディレクトリでなければなりません。そこがシンボリックリンクなら、
-  依存の操作は何かを一覧したり、ロックしたり、作業用に置いたり、消したりする前に拒否します。
+  依存の操作は何かを一覧したり、ロックしたり、作業用に置いたり、消したりする前に拒否します。`.undine/check` とその下で
+  `pkg check` が書くディレクトリも同じです。
 
 <a id="phases"></a>
 
@@ -1057,7 +1195,7 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
 | 2. manifest と解決 | `undine-package.toml`。manifest からの推移的な依存(まだ git の URL)。プロジェクト全体で共通のローカル名と、それぞれの下への install。セル名が重ならないこと。PDK の互換性。コードブロックと RTL についての信頼の規則 | ダイヤモンドを一度だけ入れる。両立しない要求が両方の経路を示す。`comparator` を持つ 2 つのパッケージを、両方を示して拒否する。ローカルな別名で解決でき、Xschem のネットリスタのバックエンドでも解決できる。2 つのライブラリが 1 つのローカル名に別々のパッケージを当てれば拒否する。互換でない PDK を拒否する。`.control` か絶対パスの `.include` を持つ依存のセルを、信頼するまで拒否する | **済み**。[段階 2 の状況](#phase-2-status)を参照 |
 | 3. index | index の形式、複数の index、既定の index を作る(`kadomoto-lab/undine-index`)、`pkg search / info / add / update / lock / outdated / tree / why`、バージョン範囲、yank、リモートのホストの方針と取得の大きさの上限、ライブラリブラウザのパッケージ欄。`pkg licenses`、`pkg vendor`(テープアウトの書き出しも実行する)、`pkg sync --from-vendor` | 一時ディレクトリの `file://` の index。yank したものは飛ばすが、固定済みなら残す。`project.json` に書いた private な index。`index` のない依存が、それを書いたパッケージの index から来る。2 つの index からの同じ名前を拒否する。一覧にないホストは、HTTP からは確認なしに拒否する。大きさの上限を超えた取得を止める。パッケージのリポジトリを消し、ストアを空にしても、vendor したバンドルから `sync --from-vendor` でオフラインに、固定した木のとおり install し直せる。手で変えた vendor のファイルを拒否する。テープアウトのバンドルに `vendor/` があり、`report.json` がそれを一覧にする | **済み**、[段階 3 の状況](#phase-3-status)を参照 |
 | 4. changeset とエージェント | changeset での依存の操作、依存の変更のレビュー(コードブロックと RTL の一覧)、確認のトークン、取得の後の通知、DATA の規則つきのエージェントのツール、git のマージドライバでの `project.json` と `undine.lock` のマージの規則(`merge.md` も直す)、`key` の外のパッケージと PDK の情報と、`key` の中のモデルのファイルとプロファイルの欄を含む evidence | changeset で追加、採用、元に戻す。エージェントの追加は *取得が必要* を記録し、取得せず、人の取得の後に続けられる。トークンを返すツールはない。別々のパッケージを追加する 2 つの changeset を、どちらの順でも採用できる。両立しない要求は採用のときに拒否する。1 つのセルを変える更新は、そのセルを使う結果だけを古くする。README の変更では何も古くならない | **済み**、[段階 4 の状況](#phase-4-status)を参照 |
-| 5. 公開 | `pkg init / check / pack / publish / yank`、`[checks]`、検証の報告と、index の行と PR からのそのリンク、semver の報告、報告に入るスペックの結果、`[renames]`、セル単位の更新の報告、レイアウトのコピーの更新、index の CI のワークフロー(DRC / LVS なし) | この木について通った報告がなければ publish は拒否し、PR の本文は報告をその SHA-256 とともにリンクする。SHA-256、commit、木が行と違う報告を index の CI が拒否する。改名したセルが改名として報告され、参照が書き換わる。ピンを消したりレイアウトのピンを動かしたりするとメジャーバージョンが要る。免除した規則は `check` に通り、示される。リポジトリが渡さない木の publish を拒否する。2 つのパッケージを持つリポジトリでのタグ `<name>-v<version>`。更新の後、コピーしたセルが changeset の中で新しくなり、その LVS が古くなる。編集したコピーは置き換えず、示す | **進行中**、[段階 5 の状況](#phase-5-status)を参照 |
+| 5. 公開 | `pkg init / check / pack / publish / yank`、`[checks]`、検証の報告と、index の行と PR からのそのリンク、semver の報告、報告に入るスペックの結果、`[renames]`、セル単位の更新の報告、レイアウトのコピーの更新、index の CI のワークフロー(DRC / LVS なし) | この木について通った報告がなければ publish は拒否し、PR の本文は報告をその SHA-256 とともにリンクする。SHA-256、commit、木が行と違う報告を index の CI が拒否する。改名したセルが改名として報告され、参照が書き換わる。ピンを消したりレイアウトのピンを動かしたりするとメジャーバージョンが要る。免除した規則は `check` に通り、示される。リポジトリが渡さない木の publish を拒否する。2 つのパッケージを持つリポジトリでのタグ `<name>-v<version>`。更新の後、コピーしたセルが changeset の中で新しくなり、その LVS が古くなる。編集したコピーは置き換えず、示す | **済み**、[段階 5 の状況](#phase-5-status)を参照 |
 | 6. PDK プロファイル | `schema` と `undine` を持つ family ごとの `profile.toml`、式の登録、期待する PDK の木のハッシュを持つ index のプロファイルのパッケージ、互換性タグ。`pcell.SUPPORTED`、`pixi.toml`、`setup.sh` はそこから読む | データのプロファイルが、sky130、GF180、IHP で今の `Profile` と等しい。知らない欄を拒否する。deck のオプションを変えると DRC の結果が古くなり、どのジョブも読まないプロファイルの欄(`label`、`limits`)を変えても古くならない | **作業中**。[段階 6 の状況](#phase-6-status)を参照 |
 
 <a id="phase-0-status"></a>
@@ -1389,13 +1527,14 @@ RTL をライセンスと大きさとともに一覧にする。更新の報告:
 `ChangesPanel.test.tsx` と `gitItems.test.ts`。
 
 段階 4 はできました。[バージョンをまたいだセル](#cells-across-versions)の `dep_update` のレイアウトのコピーの更新は段階 5 の行
-(「レイアウトのコピーの更新」)のものです。更新はまだコピーしたセルの古い形を残し、レビューはそのコピーを、それを使うセルに挙げます。
+(「レイアウトのコピーの更新」)のもので、段階 5 で作りました。
 
 <a id="phase-5-status"></a>
 ### 段階 5 の状況
 
-ここまでにできたもの(store/manifest.py、store/spdx.py、store/index.py、store/pkgsource.py、store/checkreport.py、
-store/trust.py、undine/pkgcli.py。テストは `test_manifest.py`、`test_pkg_index.py`、`test_pkg_publish.py` で、リポジトリも
+できたもの(store/manifest.py、store/spdx.py、store/index.py、store/pkgsource.py、store/checkreport.py、
+store/trust.py、store/publish.py、undine/pkgcli.py。テストは `test_manifest.py`、`test_pkg_index.py`、`test_pkg_publish.py`、
+`test_pkg_publish_pr.py` で、リポジトリも
 index もすべて手元のもの。GitHub に触れるテストはありません):
 
 - **`[checks]` と `[renames]`** の型と **`manifest.render`**([パッケージ](#packages)を参照)。**SPDX** は構文だけ
@@ -1434,23 +1573,320 @@ index もすべて手元のもの。GitHub に触れるテストはありませ�
   免除)、LVS(回路図とレイアウトの両方があるセル)、スペックの項目は `not_run` です。`runs.state` が `not_run` であること
   自体が問題なので、`--no-run` の報告は決して通りません(終了コード 1)。報告にはマシンのパスも秘密も入れません。
   リポジトリ、プロジェクト、Undine のホーム、ホームディレクトリの絶対パスは `<repository>`、`<project>`、`<undine home>`、
-  `~` として書き(パス全体としてだけ置き換えるので、名前には触れない)、URL からはユーザー名とパスワードを除き、手元の
-  index やリポジトリのパスは `<local index>` や `<local repository>` にします。`checkreport.verify` は、publish と index の CI の
+  `~` として書き(パス全体としてだけ置き換えるので、名前には触れない)、URL からはユーザー名とパスワードを除き(みなのものである `git` のユーザーだけは残す)、手元の
+  index やリポジトリのパスは `<local index>` や `<local repository>` にします(実行ができてからは、ストア、PDK のルート、
+  Undine の Python 環境も `<store>`、`<pdk root>`、`<undine env>` にします)。`checkreport.verify` は、publish と index の CI の
   ために、違う SHA-256、知らない形式や種類、行と違う名前、バージョン、commit、木、通らない報告を拒否します。
+- **`pkg check` の実行**(checks/pkgcheck.py。`pkg check LIBRARY [--jobs N] [--timeout SECONDS] [--fresh]`)。`scratch` は
+  `<project>/.undine/check/<name>-<version>/work/` を、`runs/` を残して作り直します: タグの木をストアから(リンクではなく)
+  コピーしたパッケージの名前のライブラリ(`runs/` と名前がぶつからないよう `libs/<name>/`)、プロジェクトの PDK、index の略称、信頼を持つ `project.json`、そしてプロジェクトの
+  `undine.lock` が固定するバージョンの manifest の依存(manifest の要求が同じ index からのその固定したバージョンを受け入れるとき、
+  プロジェクト自身の指定と lock の項目をそのまま使う)と、それらが `deps` でたどり着く項目(プロジェクトが直接も宣言して
+  いるものは `packages` の項目にする)で、凍結した `deps.sync` がストアからインストールします。そうでなければ
+  index から解決し、`--offline` では `pkg update` を示す `dependencies` の問題にします。その前に、入っている PDK を lock の木と
+  比べます(`pin.verify`): 変更されている、または別のバージョンなら問題、木を固定しない lock なら警告です。ジョブのルートを
+  持たない `Server(job_root=False)`(`sim.Jobs(root=None)`: プロジェクトのルートのロックも、待ち行列の記録も取らず、ジョブは
+  それとともに終わる)が 3 つの段階で実行します: 公開する各セルのシンボルの検証(`symbol-check` のジョブ)とネットリスト。
+  それを置くセルの中で検証するもの(`checkreport.checked_inside`: 生成した PCell の変種、パッケージの別のセルが置く
+  レイアウトだけのセル)でない各レイアウトのセルの DRC と LVS。changeset の検証と同じように起動し(準備し、`--fresh` でなければ
+  provenance の鍵で再利用し、信頼の関門などの拒否はその枠のエラー)、同時に `--jobs` 個まで(`UNDINE_PKG_CHECK_JOBS`、既定は
+  コア数の半分で 4 まで)。そしてスペック(`specs.cell_probes`、各スペック自身のコーナー、セルごとに 1 回の `specs.run`。
+  `MAX_JOBS` を超えたとき、また信頼の関門が 1 つのテストベンチを拒否したときはテストベンチの組ごとに分け、そのスペックだけを
+  `lib trust` の案内とともに失敗にする)。`--timeout`(`UNDINE_PKG_CHECK_TIMEOUT`、既定 6 時間)は実行全体の
+  上限で、過ぎると動いているものを取り消し、`runs.state` は `incomplete`(問題)になります。Ctrl-C はジョブを止め
+  (`Jobs.shutdown(stop_jobs=True)`)、報告を書きません(終了コード 130)。同じバージョンの 2 つ目の検証は、1 つ目が動いている
+  間は拒否します(検証のディレクトリのロック)。`.undine`、`.undine/check`、バージョンのディレクトリ、`work/`、`runs/` は
+  プロジェクトの本当のディレクトリでなければならず(`checkreport.check_dir`)、ロックのファイルはリンクをたどりません。そこが
+  シンボリックリンクなら、何かを作ったり、ロックしたり、一覧したり、消したり、書いたりする前に、何も変えずに拒否します。
+  `--timeout` と Ctrl-C は、取り消したプロセスがすべて終わってから戻ります。実行するものは行だけを返し、`checkreport.judge` が各セルの行を問題と警告に
+  するので、実行するもの(やテストの偽物)が失敗した行を通すことはできません。`verify.drc_counts` は KLayout の報告のすべての
+  分類を 0 も含めて返し、deck にない規則を名指しする免除と、当たりがなかった免除を見分けます。メッセージは長さで切る前に
+  マシンのパスを置き換えるので、切ってもパスの一部が残りません。テスト: `test_pkg_publish.py`
+  (偽の実行の行についての通る規則、両方の検証器での免除、1 つのコーナーで満たさないスペック、タグの木から作る作業用の
+  プロジェクト、取得なしでインストールするプロジェクトの固定したバージョンの依存(プロジェクトが直接も宣言する依存の依存が
+  あっても)、`runs` という名前のパッケージ、一度に 1 つの検証、検証が書く場所のリンクを拒否してその先に触れないこと、Ctrl-C、行のエラーや 1 つのテストベンチのスペックのエラーに
+  なる信頼の関門の拒否、ストアと PDK のパスの置き換え(切ったメッセージからも)、回路図のある生成したレイアウトを他のセルと
+  同じに検証すること、別のセルが置くレイアウトだけのセルをその中で検証すること(`--no-run` でも実行でも。公開するものと
+  トップは単独で。パッケージのファイルの外の親や使われていない変種は数えない。その免除は警告)、シンボルのあるセルや別のライブラリのセルを示すスペック、ジョブのルートを持たないサーバー)と `test_pkg_check_runs.py`(sky130A
+  と KLayout、Magic、ngspice: 免除した規則のあるきれいなパッケージがジョブの id とともに通り、2 回目はそれを再利用し、
+  `--timeout` がジョブを取り消して戻ったときにツールが残らず、LVS の不一致、extra の deck、Magic がないことが問題になり、
+  マクロが置く、単独では DRC に失敗する標準セルをマクロの中で検証して報告が通り、マクロの図形が覆わない違反はマクロの DRC で失敗する)。
 
-段階 5 でこれから作るもの: `pkg check` でのシンボルとネットリストの検証、免除つきの DRC と LVS の実行(KLayout で、ジョブの
-ルートを持たないサーバーを使う)、スペックの結果と semver の報告、`pkg publish` と `pkg yank`、index の CI(`pkg index check`
-とそのワークフローのファイル)、`[renames]` を使うセル単位の更新の報告、`dep_update` でのレイアウトのコピーの更新(段階 4 の
-後)。
+- **semver の報告**(store/semvercheck.py、store/semverdiff.py、layouts/layoutpins.py。`semver.needed_part`、`bump_part`、
+  `enough`、`next_version`。`depreview` も呼ぶようになった `manifest.renames_between`。`pkg check [--previous VERSION|none]
+  [--previous-report FILE]`)。[公開](#publishing)を参照。テスト: `test_semver.py`(caret の規則、上げた部分)、
+  `test_manifest.py`(範囲にわたる改名)、`test_pkg_semver.py`(index、タグ、`--previous` からの前のバージョン。index が
+  取り下げたものとしてだけ示すバージョンがタグからも基準にならないこと。公開する人のリポジトリに commit がないとき行の
+  リポジトリから読む前の木。依存の index のコピーを使い回すこと、依存が読めなかった index の警告。行と違う木(要約の `error:` の行)。`--offline` で、届かない行の commit を
+  公開する人のリポジトリから読むこと。オブジェクトの消えたストアの記録を読み直すこと、読めないシンボルが破壊的であること。
+  `v<version>` より `<name>-v<version>` を取ること。
+  依存のない検証がリモートの index(scp 形式のものも)を取得しないこと。シンボルのピンや回路図を消すとメジャーバージョン、1.0 より前はマイナーが
+  要ること。ピンの改名、移動、追加。改名として報告される改名したセル。セルの追加、削除、公開の取りやめ、新たな公開。
+  シンボルやレイアウトの削除と追加。変わったスペックの結果(余裕だけの変化も)、別のバージョンや commit の前の報告やない報告をパスを示さずに警告すること、
+  リンクである前の報告を読まないこと。KLayout があるときは、`[exports]` なしで別の名前で生成し直した変種がセルの削除に
+  ならないこと、パッケージにないセルを置くこととピンのラベル層がないことの警告、
+  レイアウトのピンを動かすとメジャーバージョンが要ること、外形(セル自身が描いていれば prBoundary の、サブセルのものではない)、別のバージョンのタグを飛ばすこと、報告にローカルの index のパスがないこと、新しいレイアウトのピン、
+  描き直した内部のセル、読めないレイアウト(報告に一時パスがないこと)、`layoutpins.cell_pins` が LVS の取るラベルを示すこと)。
+- **`pkg publish LIBRARY [--index I] [--check FILE] [--check-url URL] [--push-url URL] [--yes] [--dry-run]`** と
+  **`pkg yank NAME@VERSION [--undo] [--index I] [--project P] [--reason TEXT] [--push-url URL] [--yes] [--dry-run]`**
+  (store/publish.py。`index.append_line`、`index.name_problem`、`Index.raw`。`checkreport.summary`)。読むことと確かめる
+  ことはすべて最初の書き込みの前に行うので、拒否してもどこも変わりません: 行が書く URL、`package.repository` と、この index
+  でない各依存の index(project.json や config.toml の愛称ならその URL)が、ローカルのパスでない(index もローカルなら
+  よい)ことと、ユーザーやパスワードを含まない(`https://user:token@...`、`ssh://me@...`、`me@host:path`。`git` ユーザーは
+  誰のものでもないのでよい)こと。行もブランチもプルリクエストも公開されるからです(拒否はその項目を示し、URL はパスワードを
+  除いて表示する)。リポジトリの URL が HEAD でタグを渡すこと
+  (`git ls-remote`。これが証拠です。木はその後、その URL についてストアが持つリポジトリから読み、そこにすでに commit が
+  あれば何も取得しない)、その URL から読んだ木と manifest のファイルの確認。index の取得し直し(空のリポジトリや、形式のない
+  `config.json` のものは、index にまず要るものを示して拒否する。それ以外の失敗、新しい形式やネットワークは、index の読み込みが
+  言うとおりに拒否する)。その commit は一時的なリポジトリに固定するので、パッケージのファイルとブランチの親は、その間に別の
+  プロセスがコピーに何を取得しても、その commit のものです。バージョンが(yank されていてもいなくても)載って
+  いないこと。名前の規則。git 自身の名前とメールアドレス(`user.useConfigOnly` で、git は作り上げない)。報告を置く場所
+  (`--check-url` の形、または asset の URL が今渡すもの、gh、下書きでなく匿名で読む人から asset を隠さない release)。既定の
+  ブランチ。push する先と、そこにすでにあるもの。そのあとではじめて、この木について通った報告(なので、上の拒否はどれも
+  `pkg check` を実行しない)、asset のバイト、ブランチの commit。報告は `--check FILE` ならそのまま、
+  そうでなければ既定のもので、ないか、別の名前、バージョン、commit、木を示すとき(その `package` から読む)は `pkg check`
+  が作り直します。この木について通らない報告は作り直さず拒否します。`--check-url URL` はすでにその報告のバイトを渡して
+  いなければなりません(匿名の https の GET。リダイレクトは https へだけ、16 MB まで)。それがなければリポジトリは GitHub に
+  なければならず、報告はタグの release の asset `undine-check.json` になります: `gh release upload`(`--clobber` は
+  決して付けない)、タグにまだ release がなければ `gh release create TAG --verify-tag`。下書きの release は拒否します。
+  別のバイトの asset は置き換えません。どこかの index の行(か開いた PR)がその SHA-256 でリンクしているかもしれず、公開した
+  バージョンは直せないからです: publish は拒否し、その asset が渡す報告で publish するか、`--check-url` を与えるか、どの行も
+  リンクしていなければそれを消す(`gh release delete-asset`)ように言います。asset の URL がすでにそのバイトを渡していれば飛ばし、アップロードの後は
+  URL を匿名で読み直します。行(`check: {url, sha256}`)は一時的な bare リポジトリの中で index のコピーのパッケージの
+  ファイルに、配管のコマンドで加えます(チェックアウトもフックも属性も autocrlf もない)。その人として index の既定の
+  ブランチ(`git ls-remote --symref URL HEAD`)の上にコミットし、ブランチは `undine/publish/<name>-<version>`
+  (`undine/yank/...` か `undine/unyank/...`)です。push する先は `--push-url`、なければ GitHub の index で gh があるとき、
+  `gh repo view --json viewerPermission` が ADMIN、MAINTAIN、WRITE なら index そのもの(決定事項 25)、そうでなければその人の
+  fork `<login>/<repo>`(なければ `gh repo fork --clone=false` で作る。尋ねる書き込み。その名前のリポジトリが index の
+  fork でなければ、`--push-url` を示して拒否する)、それ以外は index の URL です。そこにブランチがあり、index からの変更
+  (マージベースからの `git diff --name-only`)がパッケージのファイルだけで、そのバイトが同じなら push し直さず、別のファイル
+  か、ほかにも変えるものがあれば拒否します(その PR をマージするか閉じ、ブランチを消す)。すでにマージしたもの(その commit が
+  index の commit の祖先。GitHub は自動削除を入れないかぎりマージした head のブランチを残すので、yank、その取り消し、もう一度の
+  yank で出会う)は、尋ねる `git push --force-with-lease=refs/heads/BRANCH:<その commit>` で置き換えます。何も失いません。PR は `gh pr create` で、
+  push 先の持ち主が index の持ち主でなければ `owner:branch` から開きます。その持ち主のものがすでに開いていれば、作り直さず
+  それを示します(gh の `--head` はどの fork のブランチ名にも当たるので、別の持ち主のものは警告)。gh がないか、index が GitHub にないときは、ブランチ、push
+  した先、GitHub なら比較の URL を表示します。本文は `checkreport.summary` です: パッケージ、リンクと SHA-256(切らない)、
+  証拠が公開する人の実行であること、セルごとのシンボル、ネットリスト、DRC、LVS、スペック、理由つきの免除、スペックの結果、
+  semver、信頼の規則が拒否するコードブロックと RTL、警告。公開する人が書いた値はすべてインラインのコードに、数は
+  ただの整数(でなければ `-`)に、検証の状態は決まった一覧のどれかにし、リンクの URL は Markdown がそこで終わると読む文字を
+  パーセントエンコードするので、どれもリンクにも画像の読み込みにもメンションにもならず、60 000 文字を超えると一覧を切ります。yank の本文は、yank が何を
+  するか、`--reason`、頼んだ人としての gh のログイン名、今の行を書きます。書き込みはそれぞれ表示し(`will run: ...`)、y/N で
+  尋ねます。端末がなければ `--yes` のないかぎり拒否し、EOF は no で、断った書き込みで止まり(終了コード 1)、その前に何を
+  実行したかを示します。`--dry-run` は `would run:` の各コマンドと本文を表示し、どれも実行しません(`pkg check` を実行する
+  必要があるときは、プロジェクトの報告は書く)。どちらにも、エージェントのツールも `undine call` のコマンドも HTTP の
+  ルートも届きません(決定事項 35)。テスト: `test_pkg_publish_pr.py` と `fake_gh.py`(PATH に置く gh のスクリプトで、gh 自身の
+  JSON の形で答える)。パッケージ、index、fork の GitHub の URL は git の `url.<base>.insteadOf` で手元のリポジトリに書き
+  換え、匿名の GET は置き換えます: 段階 5 の行「この木について通った報告がなければ publish は拒否し、PR の本文は報告を
+  その SHA-256 とともにリンクする」「リポジトリが渡さない木の publish を拒否する」「2 つのパッケージを持つリポジトリでの
+  タグ `<name>-v<version>`」と、持ち主の直接の push、fork、dry run、書き込みごとの問い、やり直し、別のバイトを渡す asset への
+  新しい報告、タグにすでにある release(アップロード、`--clobber` なし)、下書き、だれも読めない asset、gh がないこと、すでに
+  ある fork、fork でないリポジトリ、GitHub が後から作る fork、`--push-url`、パッケージのファイルのほかも変えるブランチ、
+  `pkg check` の間に動く index のコピー、名前の規則、空の index と新しい形式の index、git の名前がないこと、gh のないファイルの
+  index と `--check-url`、CRLF の行があり最後に改行のないファイルでの yank と yank の取り消し、マージしたブランチを両方残した
+  ままの取り消しの後のもう一度の yank、`fetch_url`(https だけ、404 と 410 は何もないとする、大きさの上限)、要約のエスケープ。
+
+- **index の CI**(store/indexcheck.py、`undine/data/index/undine-index.yml`。`pkg index check DIR (--base REV |
+  --all) [--url URL] [--json] [--summary FILE]` と `pkg index workflow [--undine-ref REF]`。`checkreport.pdk_env`)。
+  index のチェックアウトを git のオブジェクトからだけ読み(作業ツリーは読まない)、HEAD の `config.json` が format 1 で
+  あること。`--base REV` は HEAD が REV とのマージベースから変えたもの(すべて 0、つまり GitHub の最初の push の `before` なら
+  すべてのファイルを新しいものとする。ただし `config.json` と `.github/` は前からあるものとする)、`--all` はすべての行。PR が変えてよいのはパッケージのファイルだけです。
+  `config.json`、`.github/` の下のもの、名前の `rel_path` にない(または名前でない)`.jsonl` ファイル、消したパッケージの
+  ファイル、シンボリックリンク、サブモジュール、実行可能ファイル、消したバージョンは問題で、ほかのパスはそれを示す警告です。
+  パッケージのファイルでは、ベースの各行がバイトのまま残ること。例外はバージョンの `yanked` の値で、`yank_rewrite` の書く
+  とおり(変わった yanked の値をそれぞれ書き換えたベースが HEAD の先頭と一致すること)。残りは新しい行で、それぞれ
+  `line_text` のとおり(CR なし、空行なし、同じキーを二度書かない: `json.loads` は 2 つのうち後のものを取る)、`\n` で終わる
+  こと。読めないベースのファイルはベースの問題です。yank と yank の取り消し(警告つきで許す)は何も取得しません。
+  新しい行(`check_line`。`pkg publish` からも呼べる)はそれぞれ: yank されていない。ベースに対して `name_problem` に通る。
+  そのパッケージの載っている最新のバージョンの `git` から来る(別のものは問題: index の持ち主が手でマージするまで乗っ取り
+  とみなす。別の subdir は警告)。`git` と各依存の index が、ユーザーやパスワードのない https である(ローカルのパスは
+  ローカルの index でだけ。`http`、`git://`、scp 形式の ssh は問題)。拒否した URL からは何も取得しない。取得できて
+  (`publish.fetch_url`: https だけ、リダイレクトも、16 MiB まで)`checkreport.verify` に通り、行の subdir、リポジトリ
+  (ローカルでなければ)、`pdk.built_with` の報告をリンクしている。報告のタグ(`v<version>` か `<name>-v<version>`)がその
+  commit で渡される(`served`)。そのタグを git の `want` に、commit を確かめるものにする。commit での `pkgsource.tree` が
+  `tree` と `size` になる。そこにマニフェストがあり(strict で、ファイルも確かめる)、`pkgsource.line_for` がそこから同じ
+  名前、バージョン、git、pdk、deps、exports、ライセンス、description を書く(GitDep、`repository` がないこと、マニフェストが
+  ないことは問題。`undine` でない index の略称は公開する人のもので、警告とし、行の書くとおりとみなす)。この index への依存が
+  HEAD の行から解決できる(別の index のものは警告。その依存の別の index への依存は解決に入れない)。木のコードブロックと
+  RTL ファイル(`/undine-index-check/pdk/<variant>` とプロファイルの変数での `trust.listing`)が報告に載っている。(file、cell、
+  where、kind、line、path)と RTL のパスの多重集合で比べ(報告が消したパスで一致するものは警告、`refused` の判断の違いも
+  警告)、拒否されるものは警告(最初の 20 と、残りの数)。読めないものはその行の問題なので(`json.loads` には深すぎる入れ子の JSON の行や報告も)、実行はいつも結果を返します。
+  index の URL(`--url`、なければ `origin`)と各依存の index は git の URL として比べ(末尾の `/` と `.git` を除き、ホストは
+  小文字)、既定の index の URL の別の書き方は `DEFAULT_URL` とみなすので、`.git` のないそのクローンでも `pkg pack` の書いた
+  とおりに行を確かめます。最後に改行のないベースのファイルも、`yank_rewrite` がそのまま残すとおりに yank できます(改行を
+  足さない)。
+  `--all` では yank した行の問題を警告にします。出力: どの行も確認自身の語か印で始まるテキスト(GitHub は `::` で始まる
+  ログの行をコマンドとして実行する)で、`##[` を含まない(ランナーは古い形のコマンド `##[` を行のどこにあっても実行するので、
+  `# #[` と書く)もの、JSON の format 1([データ](../reference/data.ja.md#index-check-result))、パッケージの
+  文字をインラインのコードにした(`checkreport._code`)200 行と 900 000 文字までの Markdown の要約。終了コードは通れば 0、
+  問題かエラーで 1、使い方の誤りで 2。ワークフローのファイル(`pkg index workflow` が表示し、`UNDINE_REF` は確かめて引用符で
+  囲む)は `pull_request`(`pull_request_target` ではない)で `contents: read`、`fetch-depth: 0` で資格情報を残さない
+  actions/checkout、`--base HEAD^1`(マージの ref の最初の親、つまりベースの先端)、`--url ${{ github.server_url }}/${{
+  github.repository }}.git` で、また `workflow_dispatch` で `--all` で実行します。Undine は pip で
+  `git+https://github.com/kadomoto-lab/undine-eda@$UNDINE_REF#subdirectory=server` からインストールします(`store/trust.py`
+  が読み込むので `pyyaml` を依存として宣言した)。テスト: `test_pkg_index_check.py`。リリースは `pkg check`(実行は代わりのもの)
+  で作り、`pkg pack` の書くとおりの行にし、報告の URL は代わりのダウンロードが渡します: 段階 5 の行「SHA-256、commit、木が行と
+  違う報告を index の CI が拒否する」、通らないかない報告、違う木、サイズ、タグ、読めない行、yank のバイトの規則(取得する
+  リポジトリのない yank、取り消し、ほかの変更もある yank、空白の違う yank、消した行、入れ替えた 2 行、消したファイル、空行、CR、
+  最後の改行なし)、パスと名前の規則、別のリポジトリからの新しいバージョン、ローカルや資格情報を含む URL、コードの一覧、
+  マニフェストとの比較、git の依存とマニフェストのない木、依存の解決、`--all`、index のチェックアウトでないもの、
+  ダウンロードの https の規則、出力のエスケープ、ワークフローのファイル。
+
+- **`[renames]` を使うセル単位の更新の報告と、改名したセルへの参照の書き換え**(store/celldiff.py、store/renamerefs.py、
+  store/depreview.py、`checkreport.stored` / `spec_results` / `fetch` / `keep`、`deps.update(dry=True)`、
+  `Changesets.rewrite_refs` と changeset の GET の `deps_renames`、`POST .../deps/rewrite-refs`、ワンクリックの更新の
+  `rewrite_refs` と `kept_open`、エージェントのツール `rewrite_renamed_references`、`pkg update [--dry-run] [--rewrite-refs]
+  [--no-reports] [--json]` と `pkg renames [NAME] [--from VERSION] [--rewrite] [--json]`、web/src/panels/DepReview.tsx のレビューのセル、参照、
+  **参照を書き換える** のボタン、更新のダイアログの **名前が変わったセルへの参照を書き換える**)。
+  [バージョンをまたいだセル](#cells-across-versions)を参照。必須のテストは
+  `test_pkg_review.py::test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten` です。ほかのテストは
+  `test_pkg_update_report.py`(CLI の報告、何も変えない dry run、`pkg update --rewrite-refs` と `pkg renames --rewrite` による
+  書き換え、切り詰められない改名、バージョンをまたいで合成した改名とダウングレードで逆にした改名、ストアにある 2 つの報告からの
+  スペックの結果、ない報告、リンクのない報告、別の木の報告を示しレビューは取得しないこと、取得の https と SHA-256 の規則、
+  シンボルのピン、改名して変わったセル、セルの名前を変えて比べる改名したレイアウト、入れ替え、古い manifest のとおりに公開と
+  される消したセル、書き換えが触れないもの、パッケージにないセルへの改名、依存の操作の間は拒否される CLI の書き換え、
+  2 つのプロセスからの 1 つのログへの追記、ダウングレードが示すコマンドによる参照の書き換え、端末向けに整えたパッケージの文字、
+  取得した報告とそのスペックの結果、取得のリダイレクトの規則、報告として名指しされた大きなストアのオブジェクトをハッシュしないこと、
+  失敗した書き換えがほかのプロセスのログの記録を残すこと、書き換えの間に変わった回路図による拒否)、changeset のテストは `test_pkg_review.py`(拒否、ダウングレードで戻す書き換え、回路図ごとの
+  元に戻す、同じ changeset の中で戻した更新、ピンの違う参照を確認に残すこと、確認のため開いたままにするワンクリックの更新と
+  書き換えるもの、一緒に持ち込んだパッケージも動かした更新の書き換え、レビューが失敗しても開いたままにすること、報告がストアに
+  入ってから作り直すレビューとその報告のスペックの結果)、エージェントのものは `test_pkg_agents.py`、web のものは `ChangesPanel.test.tsx` にあります。
+- **`dep_update` でのレイアウトのコピーの更新**(layouts/refresh.py、`LayoutDB.refresh_copies`、`Changesets._refresh_copies`、
+  `deps.copy_origin`、レビューの行の `refresh` とレイアウトのコピーの一覧、ワンクリックの更新の `kept_open: "layout_copies"`、
+  エージェントの `layout_copies`)。[バージョンをまたいだセル](#cells-across-versions)を参照。必須のテストは
+  `test_pkg_refresh.py::test_update_refreshes_the_copy_and_outdates_lvs` と `::test_edited_copy_is_listed_not_replaced` です。
+  ほかのテストも同じファイルにあります(配置で記録する由来、由来をたどる 2 回の更新と `$1` のコピーをその場で新しくすること、
+  由来を記録する前のコピー、自分のセル、復元、更新を元に戻さないこと、すき間での復元の後に何も変えない更新、消えた、改名した、
+  どこからも置かれなくなったコピー、古い木がないとき、失敗したライブラリを一覧にして更新は残すこと、何も新しくしない
+  コマンドラインの更新、エージェントの更新、採用する、開いたままにする、プロジェクトでのコピーの編集で拒否されるワンクリックの
+  更新、計画の規則)。web のものは `ChangesPanel.test.tsx` にあります。
+
+段階 5 の行にあるものはすべてできました。残っていること: semver の報告は前のバージョンのスペックの結果をローカルの報告か
+指定した報告からだけ読み、前のバージョンの index の行がリンクする報告からは読みません(`pkg update` が使う
+`checkreport.fetch` を `pkg check` は呼ばない)。改名したセルのレイアウトのコピーは改名しません: 更新はそれを残し
+(`renamed`。置くべきセルを示す)、書き換えはそれを一覧にします(`other`)。index の CI での DRC と LVS は後で来ます
+([決定事項](#decisions)の 9)。undine-eda が公開されるまでは、index への fork からの PR は index の CI で Undine を
+インストールできません。
 
 上の本文との違いと、加えたもの:
 
-- `--no-run` のない `pkg check` は、実行ができるまで拒否します。
+- 実行のジョブの id は、公開する側のプロジェクト自身の `runs/` ではなく、作業用のプロジェクトの `runs/`
+  (`publisher_project.jobs_dir`、`.undine/check/<name>-<version>/work/runs`)にあります。実行は作業コピーではなくタグの木の
+  上なので、プロジェクトの UI や `get_checks` はそれを示しません。
+- DRC のサインオフは、KLayout の deck と、PDK のプロファイルが `magic_drc` とするところでは Magic の `drc(full)` です。
+  changeset がレイアウトを DRC できれいとするのと同じで、そこで Magic がなければ問題です。LVS は KLayout のもの(ERC の指摘は
+  警告)で、Netgen の LVS は求めません。
+- 免除はそのセルのすべての DRC の検証器に規則の名前で効くので、それぞれの名前を並べます(KLayout は `m1.1`、Magic は
+  `met1.1`)。何にも当たらなかった免除は警告で、deck にその規則がないかどうかを示します。
+- Undine が生成した PCell の変種は、置かれていても単独では検証しません(単独の DRC は Magic の LU.2 で失敗する)。それを置く
+  セルの中で検証します。使われていないものは警告です。変種とみなすのは、レイアウトがそう言い(`sdl.generated_cells`)、
+  レイアウトだけを持ち(回路図、シンボル、RTL、意図のファイルがない)、`[exports]` が名指ししないセルだけです。ほかのセルは
+  ふつうに検証します。`--no-run` でも報告はそれを示します(木のレイアウトを読む)。
+- パッケージの別のレイアウトのセルが置く(レイアウトの階層の子である)レイアウトだけのセルも、同じ規則
+  (`checkreport.checked_inside`。静的な報告と実行が共有する)で同じに扱います: レイアウトだけを持ち、`[exports]` が
+  名指しせず、置かれているセルです。Undine はライブラリのレイアウトを `.oas` 1 つに 1 セルで持つので、固めたマクロの
+  パッケージはマクロが置く標準セルも持ちます。単独では、どれも Magic のラッチアップとウェルの規則(LU.2、LU.3、nwell.4:
+  タップは行のタップのセルにある)で失敗します。その項目は `placed` が true で、自身の `why` を持ちます。`[exports]` が
+  なければ公開せず、シンボル、ネットリスト、LVS、スペックの検証も当てはまりません。どのセルも置かないレイアウトだけのセル
+  (トップ)と公開するセルは単独で検証します。検証しないセル(パッケージのファイルが除くレイアウトのセル、使われていない
+  生成した変種)だけが置くセルも単独で検証します: 親として数えるのは、それ自身が検証されるセルだけです。そのレイアウトは
+  semver の比較と木にそのまま残り、`[exports]` がなければ、semver の比較はそれを公開するセルに数えたままです(そこで除くのは
+  生成した変種だけ)。マクロが置く標準セルの変更は公開するセルの変更で、マクロのレイアウトもどのみちそれを示します。
+- それを置くセルの中で検証するセル(生成した変種、置かれているセル)の免除は、免除が免除したセル自身の DRC の実行にだけ
+  効くので、何もしません。それは警告で(消してください)、`--no-run` でもそうです。報告と PR の要約は、数なしでそれを
+  示したままです。
+- 公開するセルは、回路図があればシンボルが要ります。ただしテストベンチ(シンボルもポートもない回路図、またはスペックの
+  テストベンチとしてパッケージの中で示す、シンボルのないセル: ライブラリの部分がない、公開する側のライブラリ、または
+  パッケージ)は別です。回路図のない公開するシンボルと、レイアウトだけの公開は警告です(ガイドは `.sym` か `.oas` だけの
+  セルの公開を認めている)。意図と違うピンの辺は、不一致ではなく警告です。
+- 公開するセルの意図にあって、タグの木にないスペック(その `.intent.yaml` が `[files].include` の外にある)は、`--no-run`
+  でも問題です。テストベンチを公開する側のライブラリ自身の名前で示すスペック(パッケージを別の名前にしたとき)は、
+  パッケージのテストベンチで実行します。パッケージの外のテストベンチは問題です。
+- 実行は、公開する側のプロジェクトが固定する依存のバージョン(レイアウトを描いたときのもの)を使い、それぞれを
+  `dependencies[*].checked_with` に記録します。index にもっと新しい受け入れるバージョンがあれば警告です。
 - タグの上できれいでないパッケージについて、`pkg check` は報告を書きません。報告は 1 つの commit と木を示すものです。
 - 宣言していない置かれたライブラリは、プロジェクトの PDK が入っていないとき(そのときは PDK のライブラリが分からない)も
   問題にし、PDK を入れるよう促します。
 - `parse_line` は `check` について厳しくなりました。既定の index にパッケージがない今は、それで困ることはありません。
 - `pkg init` は互換性タグではなく `commits = [built_with]` を書きます。タグは PDK プロファイルとともに来ます(段階 6)。
+- semver: シンボルのピンの移動と追加も破壊的です(Xschem は位置で配線をつなぎ、新しいピンは利用側のネットリストで浮く)。
+  シンボルの template の引数の削除も同じです。ピンの改名は、新しい名前が古い名前の位置にあるときだけ削除と追加から見分け、
+  名前はそのまま比べます(大文字小文字の違いも改名)。`[renames]` による改名にはマイナーバージョンが要ります。1.0 より前の
+  本文の「マイナー」は cargo の caret です。破壊的な変更は 0.y ではマイナー、0.0.z ではパッチの部分を上げ、追加にはパッチが
+  要ります。PDK の variant の削除は破壊的です。
+- レイアウトのピンは LVS が取るラベル(ピンのラベルのレイヤーにあり、セル自身にあり、そのメタルの上にある)で、その位置は
+  ラベルの下の `.pin` のレイヤーの図形、なければラベルの下の描いたメタルの図形です(つながったネット全体ではない)。ピンの
+  図形の中でラベルを動かすのは修正です。外形は、セル自身が描いていれば prBoundary のもの、なければテキストを除いた描いた図形(サブセルの
+  prBoundary も含む)のものです。名前で置いていてパッケージが持たないセル(依存や PDK のもの)は外形から外し、1 つの警告にします。
+- 前のバージョンのスペックの結果は、ローカルの報告か指定した報告から取ります。index の行がリンクする報告は取得しません。タグで見つけた前のバージョンには、ここに報告がなければ結果はありません。
+- 公開: `gh release create` は、決定事項 25 の 4 つに加わる 5 つ目の書き込みです。release のないタグには、報告を asset に
+  して release を作ります(尋ねる。タグは作らず、commit も push しない)。下書きの release は、その asset がログインなしでは
+  渡されないので拒否します。報告のリンクは行を書く前に確かめます: publish は URL を匿名で読み、SHA-256 が違うか何もなければ、
+  index の CI と同じように拒否します。飛ばすフラグはありません。
+- 名前の規則は、予約した名前(`devices` と、組み込みの PDK プロファイルが示すもの: 各ファミリー、その PCell のライブラリ、
+  パターンなしで書いた標準セルのライブラリ)と、`_` を除くと載っている名前に等しく、それが別のリポジトリから来ている新しい
+  名前を拒否します。載っている最新のものと別のリポジトリから来る新しいバージョンは警告です(出力と PR に出す)。PDK 自身の
+  Xschem のライブラリ(`sky130_fd_pr` など)は PDK が入っているところでしか分かりません。そこでは利用する側の解決が、それを
+  ローカル名として拒否します(解決の 5)。
+- すでに開いている PR の行がいま作ったものと違う(別の報告など)とき、その PR は更新しません。そのブランチを拒否するので、
+  先にマージするか閉じて消します。1 つのパッケージのファイルに加える 2 つの PR はぶつかります。2 つ目は、1 つ目がマージされた
+  後に作り直します(閉じ、ブランチを消し、もう一度 publish する)。
+- まだ空の既定の index には、持ち主が `config.json` をコミットするまで公開できません(決定事項 26: そこへのコミットは
+  ユーザーのもの)。publish はそう示します。
+- index の CI: 加える行は `line_text` のとおりのバイトで、その commit のマニフェストから `pkg pack` の書く行と一致する
+  こと。載っている最新のものと別のリポジトリからの新しいバージョンは、CI では問題です(publish は警告する)。`git` と依存の
+  index は、index がローカル(パス)でないかぎり、ユーザーやパスワードのない https であること。それは index の URL
+  (`--url`、ワークフローが渡す)で決まります。タグは確かめた報告から取り、渡されることを確かめます。コードの一覧は存在しない
+  PDK のルートに対して作り、文字でなく同一性で比べます(報告の文字はパスを消してある)。報告は https だけで(リダイレクトも)、
+  16 MiB まで取得します。`--all` は yank した行の問題を警告にします。yank の取り消しは許します。push は確かめません(マージした
+  行はその PR で確かめてあり、`config.json` など持ち主自身のコミットは PR の規則に通らない)。ワークフローは PR と、頼まれた
+  ときに実行します。ワークフローを書き換える PR は書き換えた自分の写しで実行されるので、`.github/` の下の変更は問題で、
+  持ち主が `.github/` を守ります(CODEOWNERS、ブランチの保護)。undine-eda が公開されるまでは、fork からの PR(シークレットを
+  受け取らない)はそれをインストールできません。
+- 更新の報告のスペックの結果は、ストアにあるものです。レビューは報告を取得せず、HTTP からも何も取得しません。取得するのは
+  コマンドラインの `pkg update` で、`pkg add` は取得しません。それは公開者が自分の `built_with` で走らせた結果で、報告にも
+  そう書きます。`pkg update` の `--to VER` は、段階 3 で作ったとおり `--version REQ`(project.json に書く要求)です。
+- ブラウザのワンクリックの更新はすぐに採用するので、報告を見せてから尋ねることができません。そこでダイアログに
+  **名前が変わったセルへの参照を書き換える** のチェックを置きます。チェックせず、プロジェクトが改名したセルを置いているときは、
+  changeset を採用せずに確認のため開いたままにします。そうするかどうかは、レビューではなく(保留中や失敗したレビューは何も
+  言わない)作業コピーから、更新が動かしたすべてのパッケージについて読みます。
+- 書き換えは更新からではなく状態から行います。そのため `pkg renames` は後からでも参照を見つけますが、見つけるのは固定した
+  manifest で説明できるものだけです。ダウングレードの改名は新しいほうのバージョンの manifest にしかありません。changeset と
+  `pkg update` は前の lock を持ち、後からは `pkg renames NAME --from VERSION`(前のバージョン。その木はストアから)がそれを
+  与えます。ダウングレードの後に `pkg update` が示すのはこのコマンドです。NAME は lock が置く名前ならどれでもよく、ほかの
+  パッケージが持ち込んだもの(project.json にエントリがない)も含みます。
+- セルの行の `placed_by` とレビューの `used_by` は、保存したどのレビューとも同じく、レビューを作ったときのものです。今の参照は
+  `deps_renames` で、操作がセルの名前を変えたとき GET のたびに読みます。
+- レイアウトのコピーの更新は更新の記録と一緒ではなく、その後に行います: `_DepGuard` は KLayout がレイアウトを読む前に
+  ロックを放します。2 つのバージョンの木(ストアから、記録の lock のエントリ)はどのロックも持たずに読むので、大きなパッケージが
+  ほかの changeset や回路図の書き込みを止めることはありません。作業コピーのインストールにしかない木はロックの中で読みます。
+  その後、changeset のロックを(復元と同じく。復元、採用、破棄は待つ)持ち、changeset が開いていて、更新が
+  まだ有効な最後の依存の記録で、作業コピーのロックがそれが残したとおりであることを確かめ直します。違えば何も変えません
+  (`skipped`)。更新と新しくすることは 1 つの操作です(`live.operation_or_current`): 操作の `op.end` はチェックポイントで、記録の
+  `op.gseq` だけではチェックポイントになりません(`replaced_by` とレビューのファイルは記録の gseq で引いたまま、`dep_refresh` の
+  メモもそれで引く)。新しくするのに失敗しても更新は失敗しません: ライブラリごとに `failed` に挙げます。メモは設計と一緒に
+  コミットされるので、そのエラーのマシンのパス(ストア、Undine のホーム、プロジェクト、ホームディレクトリ)はプレースホルダーに
+  します。`kept_count` と `refreshed_count` はすべてのコピーを数えるので、50 件で切った一覧が残したコピーと読まれることはありません。
+- 新しくした記録は元に戻すの段階になりません: そのセルの元に戻すはそこで止まります(ロックも一緒に動いたので、レビューの一覧が
+  正しくなくなる)。復元は更新と一緒に戻します。
+- ブラウザのワンクリックの更新はすぐに採用するので、コピーを残した、ライブラリが失敗した、更新を飛ばしたときは changeset を
+  開いたままにします(`kept_open: "layout_copies"`)。その採用はレイアウトのセルもマージするようになりました: changeset を開いた後の
+  プロジェクトでのコピーの編集はマージの衝突です(409、changeset は開いたまま)。
+- 新しくするのは `dep_update`(エージェントの更新の取得による再実行も)だけで、`dep_add`、`dep_remove`、`pdk_set` はしません。
+  `lib update` と `pkg update` はプロジェクトを直接変え、何も新しくしません。`used_by` は由来からコピーを見つけ
+  (refresh.copies_by_origin。`$1` のコピーも)、*not refreshed by this command* と言います。changeset の中の更新はそこでコピーの
+  名前だけを挙げます(`_DepGuard.refreshes_copies`): どうなったかはその `refresh` が言います。
+- 新しくしたコピーのそれ自身のメタ情報(PCell の variant のパラメータ)は新しくしません。
+- 回路図ごとの書き換えはそれぞれ 1 つの記録なので、元に戻すは 1 つのファイルを戻します。シンボルのグループ(まとめて 1 回で
+  戻す)は元になるシンボルを要しますが、書き換えにはそれがありません。
+- CLI はプロジェクトの回路図とログを自分で書きます(`renamerefs.apply_direct`。複数ファイルのシンボルの編集と同じように
+  エディタとログを押さえる)。そのときプロジェクトの依存のロックを持ちます(依存の操作が持っている間は拒否)。操作ログへの
+  追記は、最後の seq を読んでから書くまでログのファイルに flock を持つので、CLI の記録と動いているサーバーの記録が同じ seq に
+  なることはありません。書き換えが読んだ後に変わった回路図(サーバーの編集)は書き換えを拒否し、失敗した書き換えはログから
+  自分の記録だけを取り除くので、その間にサーバーが追記した記録は残ります。失敗した書き換えが回路図を戻すのは、その回路図が
+  書き換えの書いた内容のままのときだけなので、その後にほかのプロセス(サーバーの adopt)が書いたものはそのまま残ります。サーバーの
+  回路図の編集や adopt と CLI が共有するロックはない(adopt の compare-and-swap は、その確認より前に書き換えが変えた回路図を
+  拒否する)ので、確認と書き込みの間の隙間は残ります。サーバーが動いているときはレビューのボタンを使うほうがよいです。書き換えが
+  プロジェクトに入る前にレビューされます。
 
 <a id="decisions"></a>
 <a id="open-questions"></a>

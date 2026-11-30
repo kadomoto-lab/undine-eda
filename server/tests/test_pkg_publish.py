@@ -1,6 +1,8 @@
 """Phase 5 of docs/design/packages.md, publishing: `pkg init` (a manifest drafted from a project library), `pkg pack`
-(the index line of a tagged release) and `pkg check --no-run` (the check report's checks that need no PDK). Every
-repository and index is local, under the test's temporary directory; nothing touches GitHub or the network."""
+(the index line of a tagged release) and `pkg check` (the check report: the checks that need no PDK, and the runs'
+part with no tools: the passing rule, waivers, the scratch project, the lock of one check at a time; the runs with
+the real tools are test_pkg_check_runs.py). Every repository and index is local, under the test's temporary
+directory; nothing touches GitHub or the network."""
 import argparse
 import hashlib
 import json
@@ -287,8 +289,6 @@ def test_check_no_run_writes_the_report_under_the_project_bound_to_the_commit_an
         'waive = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean once arrayed" }]\n'))
               .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
     commit = _release(prj, tag="v1.0.0")
-    assert _cli(store, "check", str(d)) == 1
-    assert "for now give --no-run" in capsys.readouterr().out
     assert _cli(store, "check", str(d), "--no-run") == 1                     # not run: it cannot pass
     out = capsys.readouterr().out
     rep = _report_of(prj)
@@ -297,21 +297,27 @@ def test_check_no_run_writes_the_report_under_the_project_bound_to_the_commit_an
     assert (rep["format"], rep["kind"], rep["passed"]) == (1, "undine-check", False)
     assert rep["package"] == {"name": "analog_ip", "version": "1.0.0", "repository": "<repository>",
                               "subdir": "libs/analog_ip", "tag": "v1.0.0", "commit": commit, "tree": tree}
-    assert rep["runs"] == {"state": "not_run", "why": "--no-run"} and rep["semver"]["state"] == "not_run"
+    assert rep["runs"] == {"state": "not_run", "why": "--no-run"}
+    assert (rep["semver"]["state"], rep["semver"]["passed"]) == ("first", True)       # semver needs no run
     assert [p["check"] for p in rep["problems"]] == ["runs"]
     assert rep["pdk"] == {"family": "sky130", "variants": ["sky130A"], "built_with": PDK_COMMIT,
                           "project": PDK_COMMIT}
     assert rep["license"] == {"expression": "Apache-2.0", "ok": True, "ids": ["Apache-2.0"]}
     assert rep["dependencies"] == [{"name": "bias", "package": "bias_gen", "req": "^0.3", "index": "<local index>",
                                     "resolved": "0.3.2"}]
-    assert rep["publisher_project"] == {"name": "p", "lib": "analog_ip"}
+    assert rep["publisher_project"] == {"name": "p", "lib": "analog_ip",
+                                        "jobs_dir": ".undine/check/analog_ip-1.0.0/work/runs"}
     assert set(rep["cells"]) == {"inv", "unit_cap"}
     inv, cap = rep["cells"]["inv"], rep["cells"]["unit_cap"]
     assert (inv["exported"], inv["views"], inv["lvs"]["applies"], cap["exported"]) == (
         True, ["schematic", "symbol", "layout"], True, False)
     assert cap["drc"] == {"state": "not_run", "applies": True, "deck": "sky130A_mr.drc", "options": {"density": False},
-                          "job": None, "total": None, "counted": None, "passed": False,
-                          "waived": [{"rule": "m1.2", "count": None, "reason": "abutment cell: clean once arrayed"}]}
+                          "job": None, "reused": False, "total": None, "counted": None, "passed": False,
+                          "violations": [], "checkers": [],
+                          "waived": [{"rule": "m1.2", "reason": "abutment cell: clean once arrayed", "count": None,
+                                      "counts": {}, "matched": None}]}
+    assert (cap["generated"], cap["testbench"], cap["symbol"]["applies"], cap["specs"]["why"]) == (
+        None, False, False, "not exported")
     assert cap["lvs"]["why"] == "no schematic" and inv["drc"]["waived"] == []
     assert rep["files"]["count"] == 5 and rep["files"]["over"] == []
     data = (prj.path / ".undine" / "check" / "analog_ip-1.0.0" / checkreport.FILE).read_bytes()
@@ -514,7 +520,8 @@ def test_a_relative_root_does_not_scrub_names_from_the_report(tmp_path, monkeypa
     assert _cli(store, "check", "amp/amp_lib", "--no-run") == 1
     data = (prj.path / ".undine" / "check" / "amp_lib-1.0.0" / checkreport.FILE).read_bytes()
     rep = json.loads(data)
-    assert (rep["package"]["name"], rep["publisher_project"]) == ("amp_lib", {"name": "amp", "lib": "amp_lib"})
+    assert (rep["package"]["name"], rep["publisher_project"]) == ("amp_lib", {
+        "name": "amp", "lib": "amp_lib", "jobs_dir": ".undine/check/amp_lib-1.0.0/work/runs"})
     assert rep["package"]["repository"] == "<repository>" and str(tmp_path).encode() not in data
     line = ix.parse_line(json.dumps({"name": "amp_lib", "vers": "1.0.0", "git": "https://e.org/a.git",
                                      "commit": commit, "tree": rep["package"]["tree"]}), "x")
@@ -538,6 +545,15 @@ def test_an_index_url_with_a_password_or_a_local_path_is_not_published(tmp_path,
     assert [x["index"] for x in rep["dependencies"]] == ["https://example.invalid/idx.git", "<local index>"]
     assert any("https://example.invalid/idx.git has no local copy" in p for p in _problems(rep, "dependencies"))
     assert checkreport.public_url("ssh://git:pw@host/x.git") == "ssh://host/x.git"
+    # the git user alone is everyone's (publish._userinfo): kept, so the report's repository is the line's git
+    assert checkreport.public_url("ssh://git@host/x.git") == "ssh://git@host/x.git"
+    assert checkreport.public_url("https://git@github.com/o/r.git") == "https://git@github.com/o/r.git"
+    assert checkreport.public_url("ssh://gitx@host/x.git") == "ssh://host/x.git"
+    assert checkreport._scrub({"repository": "ssh://git@host/x.git", "m": "see ssh://me@host/x"}, []) == \
+        {"repository": "ssh://git@host/x.git", "m": "see ssh://host/x"}
+    from undine.store import publish, semvercheck
+    assert not publish._userinfo("ssh://git@host/x.git") and publish._userinfo("ssh://me@host/x.git")
+    assert semvercheck._same_repository("ssh://git@host/x.git", "ssh://host/x")
     assert checkreport.public_url("git@github.com:me/idx.git") == "git@github.com:me/idx.git"
     assert checkreport.public_url("file:///srv/idx") == "<local index>"
 
@@ -575,3 +591,756 @@ def test_a_short_relative_index_value_is_published_on_its_row_only(tmp_path, cap
     assert rep["dependencies"][0]["req"] == "~1.2" and set(rep["cells"]) == {"inv", "unit"}
     assert rep["dependencies"][0]["index"] == ("1" if raw == "1" else "<local index>")
     assert "<local index>" not in json.dumps({k: v for k, v in rep.items() if k != "dependencies"})
+
+
+# ------------------------------------------------------------------ pkg check runs (no tools: fakes and the pure parts)
+
+
+def _done(**more) -> dict:
+    return {"state": "done", "applies": True, "passed": True, **more}
+
+
+def _na(why: str, **more) -> dict:
+    return {"state": "not_run", "applies": False, "why": why, "passed": True, **more}
+
+
+def _runner(rows, **more):
+    """A stand-in for pkgcheck.run: every cell's rows from rows(cell, entry), the run done."""
+    def fake(src, tree, cells, problems, opts):
+        return {"state": "done", "started": "2026-11-28T00:00:00Z", "seconds": 1.0,
+                "jobs_dir": ".undine/check/analog_ip-1.0.0/work/runs", "new": 3, "reused": 0,
+                "parallel": {"layout": 1, "simulations": 1}, "timeout_s": 60.0,
+                "pdk": {"id": "sky130A@8afc8346a57f", "commit": PDK_COMMIT, "state": "unverified"}, "deps": [],
+                "cells": {c: rows(c, e) for c, e in cells.items()}, "problems": [], "warnings": [], "scratch": None,
+                **more}
+    return fake
+
+
+def _clean(c: str, e: dict) -> dict:
+    return {"symbol": _done(job="j1", reused=False, problems=[], warnings=[]), "netlist": _done(warnings=[]),
+            "specs": _na("no specs in its intent", results=[])} if e["exported"] else {}
+
+
+def test_check_without_no_run_names_the_pdk_it_lacks_and_does_not_pass(tmp_path, capsys):
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--offline") == 1
+    out = capsys.readouterr().out
+    rep = _report_of(prj)
+    assert rep["runs"]["state"] == "not_run" and rep["passed"] is False
+    assert "the PDK sky130A@8afc8346a57f is not installed here: `python -m undine pdk fetch p` installs it" in \
+        rep["runs"]["why"] and _problems(rep, "runs") == [rep["runs"]["why"]]
+    assert "later version of Undine" not in out and "! runs: the PDK sky130A@8afc8346a57f" in out
+
+
+def test_a_clean_report_passes_with_the_runners_results_and_verifies_against_its_line(tmp_path, monkeypatch, capsys):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    commit = _release(prj, tag="v1.0.0")
+    monkeypatch.setattr(pkgcheck, "run", _runner(_clean))
+    assert _cli(store, "check", str(d)) == 0
+    out = capsys.readouterr().out
+    path = prj.path / ".undine" / "check" / "analog_ip-1.0.0" / checkreport.FILE
+    rep = json.loads(path.read_text())
+    assert rep["passed"] is True and rep["problems"] == [] and rep["runs"]["state"] == "done"
+    assert rep["runs"]["jobs_dir"] == ".undine/check/analog_ip-1.0.0/work/runs" and "scratch" not in rep["runs"]
+    assert rep["cells"]["inv"]["symbol"]["job"] == "j1" and rep["cells"]["unit"]["testbench"] is True
+    assert "  cell     inv   symbol ok  netlist ok  drc -  lvs -  specs -" in out
+    assert "  runs     done: 3 new, 0 reused, jobs in .undine/check/analog_ip-1.0.0/work/runs" in out
+    assert "): passes" in out
+    url = "https://example.org/releases/download/v1.0.0/undine-check.json"
+    assert _cli(store, "pack", str(d), "--check", str(path), "--check-url", url) == 0
+    line = ix.parse_line(capsys.readouterr().out.strip(), "pack")
+    data = path.read_bytes()
+    assert line.commit == commit and checkreport.verify(data, line, hashlib.sha256(data).hexdigest()) == []
+
+
+def test_waive_counts_a_rule_on_both_checkers_and_warns_of_one_that_matches_nothing():
+    from undine.checks import pkgcheck
+    results = [{"checker": "klayout", "deck": "sky130A_mr.drc", "categories": {"m1.1": 3, "m1.2": 0, "m2.1": 1}},
+               {"checker": "magic", "deck": "magic drc(full)", "categories": {"met1.1": 2}}]
+    known = {"klayout": {"m1.1", "m1.2", "m2.1"}}
+    w = [mf.Waiver("bad", ("m1.1", "met1.1", "m2.9", "m1.2"), "abutment cell"), mf.Waiver("other", ("m2.1",), "x")]
+    got = pkgcheck.waive(results, w, "bad", known)
+    assert (got["total"], got["counted"]) == (6, 1) and got["violations"] == [
+        {"checker": "klayout", "rule": "m2.1", "count": 1}]
+    by = {x["rule"]: x for x in got["waived"]}
+    assert by["m1.1"]["counts"] == {"klayout": 3} and by["met1.1"]["counts"] == {"magic": 2}
+    assert by["m1.1"]["reason"] == "abutment cell" and by["m1.1"]["matched"] and not by["m2.9"]["matched"]
+    assert got["unmatched"] == ["m2.9", "m1.2"]
+    assert got["unmatched_why"]["m2.9"] == ("klayout: no such rule in sky130A_mr.drc; magic: not reported (0 hits or "
+                                            "no such rule)")
+    assert got["unmatched_why"]["m1.2"].startswith("klayout: 0; ")
+    plain = pkgcheck.waive(results, [], "bad", known)
+    assert plain["counted"] == 6 and [(v["rule"], v["count"]) for v in plain["violations"]] == [
+        ("m1.1", 3), ("met1.1", 2), ("m2.1", 1)]
+
+
+def test_a_spec_failing_at_one_corner_is_a_problem_and_a_cell_without_specs_is_not(tmp_path, monkeypatch, capsys):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "buf.sch": _sch(), "buf.sym": SYM})
+    _manifest(d, _basic(repository=str(prj.path)).replace('cells = ["inv"]', 'cells = ["inv", "buf"]'))
+    _release(prj, tag="v1.0.0")
+    probes = [{"id": "s1", "measure": "v(g).final", "min": None, "max": 0.75, "lib": "analog_ip", "testbench": "tb"},
+              {"id": "s2", "measure": "v(top).final", "min": 0.3, "max": None, "lib": "analog_ip", "testbench": "tb"}]
+    summary = [{"id": "s1", "status": "not met", "worst": 0.8, "margin": -0.05, "worst_at": {"corner": "ss"},
+                "points_met": "1/2"},
+               {"id": "s2", "status": "met", "worst": 0.5, "margin": 0.2, "worst_at": {"corner": "tt"},
+                "points_met": "2/2", "substitute": {"analog_ip/ctl": "analog_ip/ctl_model"}}]
+    res = {"rows": [{"results": {"s1": {"job": "j1"}, "s2": {"job": "j1"}}}, {"results": {"s1": {"job": "j2"}}}]}
+    entry = pkgcheck.spec_entry(probes, summary, res)
+    assert entry["passed"] is False and entry["results"][0]["runs"] == ["j1", "j2"]
+    assert entry["results"][0]["worst_at"] == {"corner": "ss"} and entry["results"][0]["points_met"] == "1/2"
+
+    def rows(c, e):
+        return {**_clean(c, e), **({"specs": entry} if c == "inv" else {})}
+    monkeypatch.setattr(pkgcheck, "run", _runner(rows))
+    assert _cli(store, "check", str(d), "--offline") == 1
+    rep = _report_of(prj)
+    assert [(p["check"], p.get("cell")) for p in rep["problems"]] == [("specs", "inv")]
+    assert _problems(rep, "specs") == ["spec s1 (v(g).final) is not met: worst 0.8 at corner ss, 1/2 points met"]
+    assert [w["message"] for w in rep["warnings"] if w["check"] == "specs"] == [
+        "spec s2 was measured with stand-ins: analog_ip/ctl -> analog_ip/ctl_model"]
+    assert rep["cells"]["buf"]["specs"] == _na("no specs in its intent", results=[])
+    assert "specs 1/2 met" in capsys.readouterr().out
+
+
+def test_the_passing_rule_reads_the_rows_not_the_runner(tmp_path, monkeypatch):
+    """A runner that returns failing rows and no problem of its own still gives a report that does not pass: DRC
+    violations not waived, a checker that failed, an LVS mismatch with its ERC findings, a symbol mismatch, a netlist
+    error; and the views: an exported schematic without symbol (not a testbench) is a problem, a symbol without
+    schematic and a layout-only cell warnings, a generated variant neither."""
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("devices/iopin.sym"), "inv.sym": SYM, "inv.oas": "o",
+                                        "nosym.sch": _sch("devices/ipin.sym"), "model.sym": SYM, "pad.oas": "o",
+                                        "var.oas": "o"})
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    drc = _done(state="done", passed=False, total=5, counted=4, deck="sky130A_mr.drc", options={}, job="k1",
+                waived=[], violations=[{"checker": "klayout", "rule": "m1.2", "count": 3},
+                                       {"checker": "klayout", "rule": "li.1", "count": 1}],
+                checkers=[{"checker": "klayout", "deck": "sky130A_mr.drc", "state": "done", "job": "k1",
+                           "counted": 4, "total": 5, "passed": False},
+                          {"checker": "magic", "deck": "magic drc(full)", "state": "error", "job": "g1",
+                           "error": "the run ended failed (job g1)"}])
+    lvs = _done(passed=False, match=False, job="l1", deck="sky130A.lvs", errors=["pin A is not on the layout"],
+                circuits_bad=1, warnings=["ERC: 1 body tap abuts a source / drain of another net: x"])
+
+    def rows(c, e):
+        if c == "var":
+            return {"generated": True, "exported": False, **{k: _na("a PCell variant") for k in checkreport.CHECKS}}
+        if c == "inv":
+            return {"generated": False, "symbol": _done(passed=False, problems=[{"code": "order", "message":
+                                                                                  "pins in another order"}]),
+                    "netlist": {"state": "error", "applies": True, "passed": False, "error": "no symbol x.sym"},
+                    "drc": drc, "lvs": lvs, "specs": _na("no specs in its intent", results=[])}
+        clean = _done(total=0, counted=0, waived=[], violations=[], checkers=[
+            {"checker": "klayout", "state": "done", "counted": 0, "total": 0, "passed": True}])
+        return {"generated": False, "netlist": _done(warnings=[]), "specs": _na("no specs in its intent", results=[]),
+                **({"drc": clean} if "layout" in e["views"] else {})}
+    monkeypatch.setattr(pkgcheck, "run", _runner(rows))
+    assert _cli(store, "check", str(d), "--offline") == 1
+    rep = _report_of(prj)
+    got = [(p["check"], p.get("cell"), p["message"]) for p in rep["problems"]]
+    assert ("symbol", "nosym", "exported with a schematic but no symbol: a consumer cannot place it: draw its symbol "
+            "(sync_symbol makes one from the ports), or leave it out of [exports]") in got
+    assert ("symbol", "inv", "the symbol does not match the schematic: pins in another order") in got
+    assert ("netlist", "inv", "no symbol x.sym") in got
+    assert ("drc", "inv", "magic (magic drc(full)): the run ended failed (job g1)") in got
+    assert ("drc", "inv", "4 violation(s) not waived: klayout m1.2 x3, klayout li.1 x1") in got
+    assert ("lvs", "inv", "the layout does not match the schematic: pin A is not on the layout (job l1)") in got
+    assert len(got) == 6, got
+    warned = {(w["check"], w.get("cell")): w["message"] for w in rep["warnings"]}
+    assert warned[("symbol", "model")].startswith("exported with a symbol but no schematic")
+    assert warned[("symbol", "pad")] == "no symbol: consumers can place it in a layout only"
+    assert warned[("lvs", "inv")].startswith("ERC: 1 body tap") and ("symbol", "var") not in warned
+    assert rep["cells"]["var"]["exported"] is False and rep["cells"]["var"]["generated"] is True
+
+
+def test_a_runs_problem_and_an_incomplete_run_fail_and_a_newer_dependency_is_said(tmp_path, monkeypatch):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    _release(prj, tag="v1.0.0")
+    monkeypatch.setattr(pkgcheck, "run", _runner(_clean, state="incomplete", why="pkg check --timeout (1 s) was "
+                                                 "reached: drc inv", problems=[{"check": "pdk", "message": "x"}]))
+    assert _cli(store, "check", str(d), "--offline") == 1
+    rep = _report_of(prj)
+    assert _problems(rep, "pdk") == ["x"] and _problems(rep, "runs") == [
+        "the runs did not all finish (pkg check --timeout (1 s) was reached: drc inv): run pkg check again (finished "
+        "runs are reused)"]
+
+
+def test_ctrl_c_stops_the_runs_and_writes_no_report(tmp_path, monkeypatch, capsys):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    _release(prj, tag="v1.0.0")
+
+    def interrupted(*a):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(pkgcheck, "run", interrupted)
+    assert _cli(store, "check", str(d), "--offline") == 130
+    assert "interrupted: the runs were stopped; no report written" in capsys.readouterr().out
+    assert not (prj.path / ".undine" / "check" / "analog_ip-1.0.0" / checkreport.FILE).exists()
+
+
+def test_two_checks_of_one_package_at_once_the_second_is_refused(tmp_path, monkeypatch, capsys):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    _release(prj, tag="v1.0.0")
+    monkeypatch.setattr(pkgcheck, "run", _runner(_clean))
+    check = prj.path / ".undine" / "check" / "analog_ip-1.0.0"
+    with pkgcheck.exclusive(check, "analog_ip 1.0.0"):
+        assert _cli(store, "check", str(d), "--offline") == 1
+        assert f"error: another pkg check of analog_ip 1.0.0 is running ({check}): wait for it to end" in \
+            capsys.readouterr().out
+        assert _cli(store, "check", str(d), "--offline", "--no-run") == 1    # --no-run runs nothing: not held
+        assert "does not pass" in capsys.readouterr().out
+    assert _cli(store, "check", str(d), "--offline") == 0
+
+
+def _victim(tmp_path: Path) -> Path:
+    v = tmp_path / "victim"
+    (v / "important").mkdir(parents=True)
+    (v / "important" / "f").write_text("keep")
+    (v / "runs.txt").write_text("keep")
+    return v
+
+
+def _untouched(v: Path) -> bool:
+    return sorted(p.relative_to(v).as_posix() for p in v.rglob("*")) == ["important", "important/f", "runs.txt"]
+
+
+def test_a_link_where_pkg_check_writes_is_refused_and_what_it_points_to_is_untouched(tmp_path, monkeypatch, capsys):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    commit = _release(prj, tag="v1.0.0")
+    monkeypatch.setattr(pkgcheck, "run", _runner(_clean))
+    v = _victim(tmp_path)
+    undine = prj.path / ".undine"
+    undine.mkdir(exist_ok=True)
+    # .undine/check, then the version's directory, a link: refused before the lock, the runs or the report
+    for link in (undine / "check", undine / "check" / "analog_ip-1.0.0"):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(v, target_is_directory=True)
+        for argv in (("--offline",), ("--offline", "--no-run")):
+            assert _cli(store, "check", str(d), *argv) == 1
+            out = capsys.readouterr().out
+            assert f"error: {link.relative_to(prj.path).as_posix()} is a link or not a directory" in out, out
+            assert "nothing was changed" in out and _untouched(v)
+        link.unlink()
+    # work/ a link: the scratch lists and removes nothing in it
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+    check = pkgcheck.check_dir_of(src)
+    check.mkdir(parents=True)
+    (check / "work").symlink_to(v, target_is_directory=True)
+    with pytest.raises(pkgcheck.ScratchError) as e:
+        pkgcheck.scratch(src, tree, check, offline=True)
+    assert e.value.check == "runs" and ".undine/check/analog_ip-1.0.0/work is a link" in str(e.value)
+    assert _untouched(v)
+    (check / "work").unlink()
+    (check / "work").mkdir()
+    (check / "work" / "runs").symlink_to(v, target_is_directory=True)
+    with pytest.raises(pkgcheck.ScratchError):
+        pkgcheck.scratch(src, tree, check, offline=True)
+    assert _untouched(v)
+    (check / "work" / "runs").unlink()
+    # the lock file a link: not followed
+    (check / pkgcheck.LOCKFILE).symlink_to(v / "lockfile")
+    assert _cli(store, "check", str(d), "--offline") == 1
+    assert "cannot be opened" in capsys.readouterr().out and _untouched(v)
+    (check / pkgcheck.LOCKFILE).unlink()
+    assert _cli(store, "check", str(d), "--offline") == 0 and _untouched(v)
+
+
+def test_the_scratch_project_is_the_tree_at_the_tag_not_the_working_copy(tmp_path):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "unit.sch": _sch(), "notes.txt": "n",
+                                        "ignored.sch": _sch()})
+    (prj.path / ".gitignore").write_text(".undine/\nlibs/analog_ip/ignored.sch\n")
+    _manifest(d, _basic(repository=str(prj.path)))
+    commit = _release(prj, tag="v1.0.0")
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+    check = pkgcheck.check_dir_of(src)
+    (check / "work" / "runs" / "20261128-1").mkdir(parents=True)
+    (check / "work" / "runs" / "20261128-1" / "status.json").write_text("{}")
+    (check / "work" / "stale.txt").write_text("from an earlier check")
+    (d / "inv.sym").write_text(SYM + "* edited, not committed\n")
+    (check / "work" / "libs" / "analog_ip").mkdir(parents=True)
+    (check / "work" / "libs" / "analog_ip" / "old.sym").write_text(SYM)
+    sc = pkgcheck.scratch(src, tree, check, offline=True)
+    lib = sc.path / "libs" / "analog_ip"
+    assert sc.lib_path == lib
+    assert (sc.path, sc.lib, sc.deps) == (check / "work", "analog_ip", [])
+    assert {p.relative_to(lib).as_posix() for p in lib.rglob("*") if p.is_file()} == set(tree.files)
+    assert not (lib / "notes.txt").exists() and not (lib / "ignored.sch").exists()
+    for rel, (_, hx) in tree.files.items():
+        f = lib / rel
+        assert hashlib.sha256(f.read_bytes()).hexdigest() == hx and f.stat().st_nlink == 1
+    assert (lib / "inv.sym").read_text() == SYM
+    meta = json.loads((sc.path / "project.json").read_text())
+    assert meta["name"] == "work" and meta["libraries"] == {"analog_ip": "libs/analog_ip"}
+    assert not (check / "work" / "stale.txt").exists()
+    pkgcheck.scratch(src, tree, check, offline=True)                        # again: the runs stay
+    assert (check / "work" / "runs" / "20261128-1" / "status.json").read_text() == "{}"
+
+
+def test_the_scratch_installs_the_dependency_versions_the_project_locks_from_the_store(tmp_path, monkeypatch):
+    from undine.checks import pkgcheck
+    w = World(tmp_path)
+    w.default()
+    w.publish("bias_gen", "0.3.2", cells=["bias_gen_cell"])
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell.sym"), "inv.sym": SYM})
+    deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
+    _pin_pdk(prj)
+    w.publish("bias_gen", "0.3.5", cells=["bias_gen_cell"])                  # newer: the index's, not the lock's
+    _manifest(d, _basic(repository=str(prj.path), more='[dependencies]\n'
+                                                       'bias = { package = "bias_gen", version = "^0.3" }\n'))
+    commit = _release(prj, tag="v1.0.0")
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+
+    def no_fetch(*a, **k):
+        raise AssertionError("the scratch fetched")
+    monkeypatch.setattr(gitsrc, "fetch", no_fetch)
+    sc = pkgcheck.scratch(src, tree, pkgcheck.check_dir_of(src), offline=True)
+    locked = deps.read_lock(prj.path)["libraries"]["bias"]
+    assert deps.read_lock(sc.path)["libraries"] == {"bias": locked}
+    assert sc.deps == [{"name": "bias", "package": "bias_gen", "version": "0.3.2", "tree": locked["tree"]}]
+    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell.sym").is_file()
+    assert json.loads((sc.path / "project.json").read_text())["libraries"]["bias"] == \
+        store.get("p").library_specs()["bias"]
+    _manifest(d, _basic(repository=str(prj.path), more='[dependencies]\n'
+                                                       'bias = { package = "bias_gen", version = "^0.4" }\n'))
+    src = pkgsource.locate(str(d), store)
+    with pytest.raises(pkgcheck.ScratchError) as e:
+        pkgcheck.scratch(src, tree, pkgcheck.check_dir_of(src), offline=True)
+    assert e.value.check == "dependencies" and "bias: the project locks no version that the manifest's requirement " \
+        "accepts from its index, and --offline fetches none: run `python -m undine pkg update p`" in str(e.value)
+
+
+def test_the_report_holds_no_store_pdk_or_environment_path(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    from undine.home import store_root
+    store, prj, d = _library(tmp_path)
+    _manifest(d, _basic(repository=str(prj.path)))
+    _release(prj, tag="v1.0.0")
+    obj = store_root() / "objects" / "ab" / "cdef"
+    monkeypatch.setattr(pkgcheck, "run", _runner(_clean, warnings=[{"check": "x", "message": f"read {obj} once"}]))
+    assert _cli(store, "check", str(d), "--offline") == 0
+    rep = _report_of(prj)
+    assert [w["message"] for w in rep["warnings"] if w["check"] == "x"] == ["read <store>/objects/ab/cdef once"]
+    pdk = SimpleNamespace(root=tmp_path / "pdks" / "sky130A")
+    subs = checkreport._path_subs(SimpleNamespace(top=None, prj=SimpleNamespace(path=prj.path, pdk=pdk)))
+    text = checkreport._scrub(f"{tmp_path / 'pdks'}/sky130A/libs.tech/magic/sky130A.tech and {sys.prefix}/bin/magic",
+                              subs)
+    assert text.startswith("<pdk root>/sky130A/libs.tech/magic/sky130A.tech and ")
+    assert text.endswith(("<undine env>/bin/magic", f"{sys.prefix}/bin/magic"))
+
+
+def test_a_headless_server_takes_no_job_root(tmp_path):
+    from undine.server.api import Server
+    from undine.simulation import sim
+    srv = Server(tmp_path, {}, [], llm_policy="none", job_root=False)
+    try:
+        assert srv.jobs.root is None and not (tmp_path / sim.LOCK).exists()
+        other = Server(tmp_path, {}, [], llm_policy="none")
+        try:
+            assert other.jobs.owner is True
+        finally:
+            other.jobs.shutdown()
+    finally:
+        srv.jobs.shutdown(stop_jobs=True)
+
+
+def test_options_read_the_environment_when_made(monkeypatch):
+    from undine.checks import pkgcheck
+    monkeypatch.setenv(pkgcheck.JOBS_ENV, "3")
+    monkeypatch.setenv(pkgcheck.TIMEOUT_ENV, "90")
+    o = pkgcheck.Options()
+    assert (o.jobs, o.timeout_s) == (3, 90.0)
+    monkeypatch.setenv(pkgcheck.JOBS_ENV, "none")
+    monkeypatch.setenv(pkgcheck.TIMEOUT_ENV, "-1")
+    assert pkgcheck.Options().timeout_s == pkgcheck.TIMEOUT_S and pkgcheck.Options().jobs >= 1
+
+
+def test_an_intent_whose_specs_are_not_published_is_a_problem(tmp_path, capsys):
+    spec = ("version: 1\nitems:\n- id: s1\n  kind: spec\n  text: gain\n  spec: {measure: gain, min: 10, "
+            "testbench: analog_ip/tb_inv}\n")
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "inv.intent.yaml": spec,
+                                        "tb_inv.sch": _sch("devices/vsource.sym")})
+    _manifest(d, _basic(repository=str(prj.path)))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    assert _problems(rep, "specs") == ["its intent has specs (s1) the published files lack: inv.intent.yaml is not in "
+                                       "[files].include; add *.intent.yaml to it (a spec is the contract)"]
+    _manifest(d, _basic(version="1.0.1", repository=str(prj.path)).replace(
+        'include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.intent.yaml"]').replace(
+        'cells = ["inv"]', 'cells = ["inv", "tb_inv"]'))
+    _release(prj, tag="v1.0.1")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj, version="1.0.1")
+    assert _problems(rep, "specs") == [] and rep["cells"]["tb_inv"]["testbench"] is True
+    assert rep["cells"]["tb_inv"]["symbol"]["why"] == "a testbench: no symbol needed"
+    assert not [p for p in rep["problems"] if p.get("cell") == "tb_inv"]
+
+
+def test_a_run_the_trust_gate_refuses_is_its_rows_error_naming_how_to_trust(tmp_path):
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    from undine.store import trust
+    r = object.__new__(pkgcheck._Run)
+    r.src, r.opts = SimpleNamespace(prj=SimpleNamespace(name="p")), pkgcheck.Options(jobs=1, timeout_s=10)
+
+    def refused():
+        raise trust.UntrustedContent("bias_gen 0.3.2 (bias): bias/x.sch reads /etc/models.spice", name="bias",
+                                     package="bias_gen", key="bias_gen@0.3.2", cell="bias/x", findings=[])
+    s = {"cell": "inv", "kind": "lvs", "checker": "klayout", "deck": "sky130.lvs", "prepare": refused}
+    r.launch(s)
+    assert "job" not in s and s["error"] == ("bias_gen 0.3.2 (bias): bias/x.sch reads /etc/models.spice (trust it in "
+                                             "the project with `python -m undine lib trust p bias`, or drop the "
+                                             "dependency)")
+    assert r.lvs_row(s)["state"] == "error" and r.lvs_row(s)["error"] == s["error"]
+
+
+def test_a_package_named_runs_gets_no_files_of_the_jobs_directory(tmp_path):
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM}, lib="runs")
+    _manifest(d, _basic(name="runs", repository=str(prj.path)))
+    commit = _release(prj, tag="v1.0.0")
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+    check = pkgcheck.check_dir_of(src)
+    (check / "work" / "runs").mkdir(parents=True)
+    (check / "work" / "runs" / "amp.sym").write_text(SYM)                # what an earlier check left there
+    sc = pkgcheck.scratch(src, tree, check, offline=True)
+    assert sc.lib_path == check / "work" / "libs" / "runs"
+    assert {p.name for p in sc.lib_path.iterdir()} == set(tree.files)
+    from undine.store.project import Project
+    assert Project(sc.path, {}).library("runs").path == sc.lib_path
+
+
+def test_the_scratch_installs_a_dependencys_dependency_the_project_also_declares(tmp_path, monkeypatch):
+    from undine.checks import pkgcheck
+    w = World(tmp_path)
+    w.default()
+    w.publish("sar_common", "1.0.0")
+    w.publish("bias_gen", "0.3.2", [{"name": "sar_common", "req": "^1.0"}], cells=["bias_gen_cell"])
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell.sym"), "inv.sym": SYM})
+    deps.add(prj, "sar_common", None, package="sar_common", version="^1.0")
+    deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
+    _pin_pdk(prj)
+    assert "sar_common" in deps.read_lock(prj.path)["libraries"]               # declared directly, not a package row
+    _manifest(d, _basic(repository=str(prj.path), more='[dependencies]\n'
+                                                       'bias = { package = "bias_gen", version = "^0.3" }\n'))
+    commit = _release(prj, tag="v1.0.0")
+    src = pkgsource.locate(str(d), store)
+    tree = pkgsource.tree(str(src.top), commit, src.subdir, "v1.0.0")
+
+    def no_fetch(*a, **k):
+        raise AssertionError("the scratch fetched")
+    monkeypatch.setattr(gitsrc, "fetch", no_fetch)
+    sc = pkgcheck.scratch(src, tree, pkgcheck.check_dir_of(src), offline=True)
+    lock = deps.read_lock(sc.path)
+    assert set(lock["libraries"]) == {"bias"} and set(lock["packages"]) == {"sar_common"}
+    assert lock["packages"]["sar_common"]["names"] == ["sar_common"]
+    assert lock["packages"]["sar_common"]["tree"] == deps.read_lock(prj.path)["libraries"]["sar_common"]["tree"]
+    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell.sym").is_file()
+    assert (sc.path / ".undine" / "deps" / "sar_common").is_dir()
+    assert [x["name"] for x in sc.deps] == ["bias"]
+
+
+def _layouts(d: Path, meta: list[str], plain: list[str]) -> None:
+    """<cell>.oas files in library directory d: the cells of `meta` with a generated PCell's meta information."""
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore, sdl
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    for name in [*meta, *plain]:
+        c = ly.create_cell(name)
+        c.shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        if name in meta:
+            c.add_meta_info(kdb.LayoutMetaInfo(sdl.PCELL_META, "{'pcell': 'mim_cap'}", None, True))
+    layoutstore.write(d, ly, {})
+
+
+def test_a_generated_layout_with_other_views_or_exported_is_checked_and_no_run_knows_the_variants(tmp_path):
+    pytest.importorskip("klayout.db")
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"mimcap.sch": _sch("devices/iopin.sym"), "mimcap.sym": SYM})
+    _layouts(d, ["var", "mimcap"], ["pad"])
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    var, mim, pad = rep["cells"]["var"], rep["cells"]["mimcap"], rep["cells"]["pad"]
+    assert var["generated"] is True and var["exported"] is False and var["drc"]["applies"] is False
+    assert mim["generated"] is False and mim["exported"] is True and mim["drc"]["applies"] is True
+    assert pad["generated"] is False
+    warned = {(w["check"], w.get("cell")) for w in rep["warnings"]}
+    assert ("symbol", "pad") in warned and ("symbol", "var") not in warned
+    # the runs: the variant is left to the cells that place it, the generated layout with a schematic is checked
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(d, ly)
+    r = object.__new__(pkgcheck._Run)
+    r.m, r.warnings = mf.from_dir(d, "test"), []
+    r.cells = {c: {"views": e["views"]} for c, e in rep["cells"].items()}
+    r.sc = pkgcheck.Scratch(prj.path.parent, "p", prj.path, "analog_ip", [])
+    assert r.sc.lib_path == d
+    r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=__import__("threading").Lock(), layout=ly))
+    todo, gen = r.layouts()
+    assert gen == {"var": checkreport.GENERATED_WHY} and sorted(todo) == ["mimcap", "pad"]
+    named = mf.from_dir(d, "test")
+    r.m = SimpleNamespace(exports=("var", "mimcap"), checks=named.checks)
+    todo, gen = r.layouts()
+    assert gen == {} and sorted(todo) == ["mimcap", "pad", "var"]
+
+
+def _hierarchy(d: Path, parents: dict[str, list[str]], meta: tuple[str, ...] = ()) -> None:
+    """<cell>.oas files in library directory d: each cell of `parents` a box, placing the cells it lists; the cells of
+    `meta` with a generated PCell's meta information."""
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore, sdl
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    names = list(dict.fromkeys([*parents, *(k for v in parents.values() for k in v)]))
+    made = {n: ly.create_cell(n) for n in names}
+    for n, c in made.items():
+        c.shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 1000, 1000))
+        if n in meta:
+            c.add_meta_info(kdb.LayoutMetaInfo(sdl.PCELL_META, "{'pcell': 'mim_cap'}", None, True))
+    for n, kids in parents.items():
+        for i, k in enumerate(kids):
+            made[n].insert(kdb.CellInstArray(made[k].cell_index(), kdb.Trans(kdb.Vector(2000 * (i + 1), 0))))
+    layoutstore.write(d, ly, {})
+
+
+def test_a_layout_only_cell_another_cell_places_is_checked_inside_it_and_no_run_knows_it(tmp_path, capsys):
+    """A hardened macro's standard cells (one .oas per cell): a layout-only cell another layout cell of the package
+    places is checked inside it, not alone, nested too, and not exported without [exports]; a layout-only top and a
+    cell with a schematic are checked alone; with [exports] naming one, that one is checked alone."""
+    pytest.importorskip("klayout.db")
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    store, prj, d = _library(tmp_path, {"mac.sch": _sch("devices/iopin.sym"), "mac.sym": SYM})
+    _hierarchy(d, {"mac": ["sc_inv", "sc_tap"], "sc_inv": ["sc_leaf"], "lone": []})
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    cells = rep["cells"]
+    for c in ("sc_inv", "sc_tap", "sc_leaf"):
+        e = cells[c]
+        assert (e["placed"], e["generated"], e["exported"]) == (True, False, False), (c, e)
+        assert all(e[k]["applies"] is False and e[k]["why"] == checkreport.PLACED_WHY for k in checkreport.CHECKS)
+    for c in ("mac", "lone"):
+        assert cells[c]["placed"] is False and cells[c]["exported"] is True and cells[c]["drc"]["applies"] is True
+    assert cells["mac"]["lvs"]["applies"] is True
+    warned = {(w["check"], w.get("cell")) for w in rep["warnings"]}
+    assert ("symbol", "lone") in warned and not {("symbol", c) for c in ("sc_inv", "sc_tap", "sc_leaf")} & warned
+    assert pkgcli._cell_line(cells["sc_inv"]) == "a layout cell another cell places: checked where it is placed"
+    body = checkreport.summary(rep, {"url": "https://example.org/undine-check.json", "sha256": "0" * 64})
+    assert "| `sc_inv` | - | a layout cell another cell places: checked where it is placed |" in body
+    # the runs take the same rule: the placed cells left to their parents, the tops checked alone
+    import klayout.db as kdb
+
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(d, ly)
+    r = object.__new__(pkgcheck._Run)
+    r.m, r.warnings = mf.from_dir(d, "test"), []
+    r.cells = {c: {"views": e["views"]} for c, e in cells.items()}
+    r.sc = pkgcheck.Scratch(prj.path.parent, "p", prj.path, "analog_ip", [])
+    r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=__import__("threading").Lock(), layout=ly))
+    todo, inside = r.layouts()
+    assert sorted(todo) == ["lone", "mac"] and inside == dict.fromkeys(["sc_inv", "sc_leaf", "sc_tap"],
+                                                                         checkreport.PLACED_WHY)
+    # an exported cell is checked alone; the cell it places is still checked inside it
+    r.m = SimpleNamespace(exports=("mac", "sc_inv"), checks=r.m.checks)
+    todo, inside = r.layouts()
+    assert sorted(todo) == ["lone", "mac", "sc_inv"] and sorted(inside) == ["sc_leaf", "sc_tap"]
+    m = SimpleNamespace(exports=("mac", "sc_inv"))
+    views = {c: e["views"] for c, e in cells.items()}
+    assert checkreport.checked_inside(ly, views, m, lambda c: c == "sc_tap") == {"sc_leaf": checkreport.PLACED_WHY}
+
+
+def _runs_of(prj, d: Path, cells: dict, m=None):
+    """A pkgcheck._Run on library d's layouts as the scratch project's server would hold them (no tools)."""
+    import threading
+    from types import SimpleNamespace
+
+    import klayout.db as kdb
+
+    from undine.checks import pkgcheck
+    from undine.layouts import layoutstore
+    ly = kdb.Layout()
+    layoutstore.read(d, ly)
+    r = object.__new__(pkgcheck._Run)
+    r.m, r.warnings = m or mf.from_dir(d, "test"), []
+    r.cells = {c: {"views": e["views"]} for c, e in cells.items()}
+    r.sc = pkgcheck.Scratch(prj.path.parent, "p", prj.path, "analog_ip", [])
+    r.srv = SimpleNamespace(db=lambda *a: SimpleNamespace(lock=threading.Lock(), layout=ly))
+    return r
+
+
+def test_only_a_parent_of_the_package_that_is_checked_makes_a_cell_placed(tmp_path):
+    """A layout cell the package's files leave out (a test top) that places a package cell, and an unused generated
+    variant that places one, do not make it placed: no check would reach it there, so it is a top, checked alone, in
+    the --no-run report and the runs alike. A cell a used variant places is checked inside the variant's parent."""
+    pytest.importorskip("klayout.db")
+    store, prj, d = _library(tmp_path, {})
+    _hierarchy(d, {"tb_top": ["sc_tb"], "unused_var": ["sc_dead"], "mac": ["used_var"], "used_var": ["sc_deep"]},
+               meta=("unused_var", "used_var"))
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]',
+                       'include = ["mac.oas", "unused_var.oas", "used_var.oas", "sc_*.oas"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    cells = rep["cells"]
+    assert "tb_top" not in cells
+    for c in ("sc_tb", "sc_dead", "mac"):
+        assert (cells[c]["placed"], cells[c]["generated"]) == (False, False), (c, cells[c])
+        assert cells[c]["drc"]["applies"] is True and cells[c]["exported"] is True
+    assert cells["sc_deep"]["placed"] is True and cells["sc_deep"]["drc"]["why"] == checkreport.PLACED_WHY
+    assert cells["unused_var"]["generated"] is True and cells["used_var"]["generated"] is True
+    todo, inside = _runs_of(prj, d, cells).layouts()
+    assert sorted(todo) == ["mac", "sc_dead", "sc_tb"]
+    assert inside == {"unused_var": checkreport.GENERATED_WHY, "used_var": checkreport.GENERATED_WHY,
+                      "sc_deep": checkreport.PLACED_WHY}
+
+
+def test_a_waiver_of_a_cell_checked_inside_its_parents_is_warned_of_and_listed_alike(tmp_path):
+    """A waiver applies to the waived cell's own DRC run: one of a placed cell or a generated variant does nothing,
+    so pkg check warns to remove it, ran or not, and the --no-run report and the runs keep the same `waived`."""
+    pytest.importorskip("klayout.db")
+    from types import SimpleNamespace
+
+    store, prj, d = _library(tmp_path, {})
+    _hierarchy(d, {"mac": ["sc_inv", "var"]}, meta=("var",))
+    _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.oas"]')
+              + '[checks]\nwaive = [{ cell = "sc_inv", rules = ["LU.2", "LU.3"], reason = "taps in the rows" },\n'
+                '         { cell = "var", rules = ["m1.2"], reason = "x" }]\n')
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    cells = rep["cells"]
+    dead = [w["message"] for w in rep["warnings"] if w["check"] == "drc"]
+    assert sorted(dead) == [f"checks.waive: sc_inv: {r}: {checkreport.PLACED_WHY}; a waiver applies to the cell's "
+                            "own DRC run only, so it does nothing here: remove it" for r in ("LU.2", "LU.3")] + \
+        [f"checks.waive: var: m1.2: {checkreport.GENERATED_WHY}; a waiver applies to the cell's own DRC run only, "
+         "so it does nothing here: remove it"]
+    static = {c: cells[c]["drc"]["waived"] for c in ("sc_inv", "var")}
+    assert [w["rule"] for w in static["sc_inv"]] == ["LU.2", "LU.3"] and static["sc_inv"][0]["count"] is None
+    # the runs give the same entries: go() on the cells checked inside, with no tools
+    r = _runs_of(prj, d, cells)
+    r.out = {c: {} for c in cells}
+    r.opts = SimpleNamespace(progress=lambda *a: None)
+    r.layout_checks = lambda todo: [r.out[c].update(drc={}, lvs={}) for c in todo]
+    r.specs = lambda c, e: {}
+    r.symbol = r.netlist = lambda c, e: {}
+    r.go()
+    assert {c: r.out[c]["drc"]["waived"] for c in ("sc_inv", "var")} == static
+    again = {c: {**cells[c], **r.out[c]} for c in cells}
+    rr = checkreport._Report()
+    checkreport.judge(rr, again, True)
+    assert sorted(w["message"] for w in rr.warnings if w["check"] == "drc") == sorted(dead)
+    body = checkreport.summary(rep, {"url": "https://example.org/undine-check.json", "sha256": "0" * 64})
+    assert "- `sc_inv`: `LU.2` (-): `taps in the rows`" in body
+
+
+def test_a_spec_naming_a_cell_with_a_symbol_or_of_another_library_keeps_its_checks(tmp_path, capsys):
+    spec = ("version: 1\nitems:\n"
+            "- id: s1\n  kind: spec\n  text: a\n  spec: {measure: a, min: 1, testbench: analog_ip/buf}\n"
+            "- id: s2\n  kind: spec\n  text: b\n  spec: {measure: b, min: 1, testbench: otherlib/amp}\n"
+            "- id: s3\n  kind: spec\n  text: c\n  spec: {measure: c, min: 1, testbench: tb_inv}\n")
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "inv.intent.yaml": spec,
+                                        "buf.sch": _sch("devices/ipin.sym"), "buf.sym": SYM,
+                                        "amp.sch": _sch("devices/ipin.sym"),
+                                        "tb_inv.sch": _sch("devices/ipin.sym")})
+    _manifest(d, _basic(repository=str(prj.path)).replace('cells = ["inv"]', 'cells = ["inv", "buf", "amp", "tb_inv"]')
+              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.intent.yaml"]'))
+    _release(prj, tag="v1.0.0")
+    assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
+    rep = _report_of(prj)
+    assert rep["cells"]["buf"]["testbench"] is False and rep["cells"]["buf"]["symbol"]["applies"] is True
+    assert rep["cells"]["amp"]["testbench"] is False
+    assert rep["cells"]["tb_inv"]["testbench"] is True
+    assert ("symbol", "amp") in {(p["check"], p.get("cell")) for p in rep["problems"]}
+
+
+def test_a_long_message_is_scrubbed_before_it_is_cut(tmp_path):
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    proj = tmp_path / "acme-confidential" / "projects" / "amp"
+    src = SimpleNamespace(top=None, prj=SimpleNamespace(path=proj, pdk=None))
+    msg = "x" * 162 + f" cannot open {proj}/.undine/check/analog_ip-1.0.0/work/runs/20261128-1/result.lyrdb"
+    token = pkgcheck._SUBS.set(checkreport._path_subs(src))
+    try:
+        got = pkgcheck._short(msg)
+    finally:
+        pkgcheck._SUBS.reset(token)
+    assert "acme" not in got and "cannot open <project>/" in got and got.endswith("...")
+    assert len(got) == pkgcheck.MAX_TEXT
+
+
+def test_a_testbench_the_trust_gate_refuses_fails_its_specs_only(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from undine.checks import pkgcheck
+    from undine.simulation import specs as specsmod
+    from undine.store import trust
+    probes = [{"id": f"s{i}", "lib": "analog_ip", "testbench": tb, "analysis": {"type": "op"}, "output": None,
+               "input": None, "measure": "m", "min": 1, "max": None} for i, tb in ((1, "tb_ok"), (2, "tb_bad"))]
+    calls = []
+
+    def run(srv, work, batch, points, wait_s, at=None, fresh=False):
+        calls.append(sorted(p["testbench"] for p in batch))
+        if any(p["testbench"] == "tb_bad" for p in batch):
+            raise trust.UntrustedContent("bias_gen 0.3.2 (bias): bias/x.sch reads /etc/m.spice", name="bias",
+                                         package="bias_gen", key="bias_gen@0.3.2", cell="bias/x", findings=[])
+        return {"rows": [{"results": {p["id"]: {"job": "j1"} for p in batch}, "runs": [{"job": "j1"}]}],
+                "pending": []}
+    monkeypatch.setattr(specsmod, "cell_probes", lambda *a: [dict(p) for p in probes])
+    monkeypatch.setattr(specsmod, "plan", lambda ps, *a: {"points": [{}], "at": {p["id"]: [0] for p in ps}})
+    monkeypatch.setattr(specsmod, "run", run)
+    monkeypatch.setattr(specsmod, "summarize", lambda batch, got: [
+        {"id": p["id"], "status": "met", "worst": 2.0, "margin": 1.0, "points_met": "1/1"} for p in batch])
+    monkeypatch.setattr(pkgcheck._Run, "batches", staticmethod(lambda ps, errors: [ps]))
+    r = object.__new__(pkgcheck._Run)
+    r.src = SimpleNamespace(prj=SimpleNamespace(name="p"), lib=SimpleNamespace(name="analog_ip"))
+    r.opts = pkgcheck.Options(jobs=1, timeout_s=60)
+    r.sc = pkgcheck.Scratch(tmp_path, "work", tmp_path / "work", "analog_ip", [])
+    r.cells = {"inv": {}, "tb_ok": {}, "tb_bad": {}}
+    r.deadline, r.late, r.new, r.reused, r.srv, r.prj = time.time() + 60, [], 0, 0, None, None
+    got = r.specs("inv", {"exported": True, "views": ["schematic", "symbol"]})
+    by = {x["id"]: x for x in got["results"]}
+    assert by["s1"]["status"] == "met" and by["s1"]["runs"] == ["j1"]
+    assert by["s2"]["status"] == "error" and "`python -m undine lib trust p bias`" in by["s2"]["error"]
+    assert got["passed"] is False and calls == [["tb_bad", "tb_ok"], ["tb_ok"], ["tb_bad"]]

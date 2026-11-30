@@ -1750,6 +1750,7 @@ packages:
   - numpy
   - anthropic>=1.0
   - orjson>=3.9
+  - pyyaml>=6
   - tomli>=1.1 ; python_full_version < '3.11'
   - ciel>=3 ; extra == 'pdk'
   - pytest ; extra == 'dev'

@@ -1067,10 +1067,6 @@ def test_a_path_whose_git_directory_is_outside_the_dep_root_is_refused_over_http
     shutil.rmtree(root, ignore_errors=True)
 
 
-if __name__ == "__main__":
-    sys.exit(pytest.main([__file__, "-q"]))
-
-
 def test_plain_component_is_one_name_and_nothing_else():
     """project.plain_component: the library, project and changeset names a request gives, as the paths under the
     store are made of them; anything that would leave its directory, or name a hidden file, is None."""
@@ -1084,3 +1080,7 @@ def test_plain_component_is_one_name_and_nothing_else():
     for bad in ("cs-0a1b2", "cs-0a1b2c0", "CS-0A1B2C", "../cs-0a1b2c", "cs-0a1b2c/..", "ip"):
         assert plain_component(bad, CID) is None, bad
     assert deps._plain_name("ip") and not deps._plain_name("ip\n") and not deps._plain_name("../ip")
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

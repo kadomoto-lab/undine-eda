@@ -1082,5 +1082,25 @@ def test_plain_component_is_one_name_and_nothing_else():
     assert deps._plain_name("ip") and not deps._plain_name("ip\n") and not deps._plain_name("../ip")
 
 
+def test_a_name_ending_in_a_newline_is_no_name():
+    """NAME_RE ends at \\Z: every check of a project, library or cell name (check_name, the lock's and a manifest's
+    names) refuses "p\\n", as plain_component does, so no directory of such a name is made."""
+    from undine.store.project import NAME_RE, check_name
+    root = Path(tempfile.mkdtemp())
+    srv = Server(root / "projects", {}, [root])
+    for bad in ("p\n", "p\r", "p\n\n"):
+        assert not NAME_RE.match(bad), bad
+        with pytest.raises(ValueError, match="invalid name"):
+            check_name(bad)
+        with pytest.raises(ValueError, match="invalid name"):
+            srv.store.create(bad)
+    prj = srv.store.create("p")
+    with pytest.raises(ValueError, match="invalid name"):
+        prj.create_library("l\n")
+    assert sorted(x.name for x in (root / "projects").iterdir() if x.is_dir()) == ["p"] and not (prj.path / "libs" / "l\n").exists()
+    assert check_name("p") == "p" and NAME_RE.match("a.b+c-d_e")
+    shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

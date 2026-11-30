@@ -31,7 +31,8 @@ from undine import tools
 from undine.pdks.pdk import Pdk, family_of
 
 FORMAT = 3
-NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
+# \Z, not $: $ also matches before a final newline, and "p\n" would pass .match() (web/src/dialog.tsx: JS $ is \Z)
+NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 # cells generated for schematic devices: pcell.cell_name() (type, parameters, a 6-digit hash), then the wrapper's
 # suffixes (sdl.DEVICE_CELL): "_par" when its fingers are strapped, "_tie" its butted tap, "_left" mirrored
 DEVICE_CELL = re.compile(r"^[A-Za-z0-9_]+_[0-9a-f]{6}(_par)?(_tie)?(_left)?$")

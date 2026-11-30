@@ -2561,10 +2561,24 @@ class Changesets:
         instances, dep, from, to}], left: [{lib, cell, instance, from, to, why}] (rewritten, but the new symbol's pins
         differ: check the wiring), unknown, other (listed, not rewritten)}."""
         from undine.store import renamerefs
-        project = self._real_of(project)
+        from undine.store.project import plain_component
+        real = self._real_of(project)
+        project = plain_component(real)
+        if project is None:
+            raise ValueError(f"invalid name: {real!r}")
+        checked = plain_component(cid, CID)
+        if checked is None:
+            raise KeyError(f"no changeset {cid}")
+        cid = checked
         meta, prj = self._writable(project, cid)
         from undine.store import resolve
         names = None if name is None else [name] if isinstance(name, str) else list(name)
+        if names is not None:                        # library names only: each is a directory under .undine/deps
+            checked_names = [plain_component(n) for n in names]
+            for n, c in zip(names, checked_names):
+                if c is None:
+                    raise ValueError(f"{n} is not a dependency of the changeset's working copy")
+            names = checked_names
         g = resolve.lock_graph(deps.read_lock(prj.path) or {})
         locked_names = {n for i in g.entries for n in g.names_of(i)}
         for n in names or []:                        # a dependency, or a package the lock places (one it brought)

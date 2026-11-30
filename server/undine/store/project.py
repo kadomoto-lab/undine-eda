@@ -43,6 +43,23 @@ def check_name(name: str) -> str:
     return name
 
 
+_COMPONENT_BASE = os.sep + "_"
+
+
+def plain_component(name, pattern: re.Pattern = NAME_RE) -> str | None:
+    """`name` when `pattern` matches all of it and it is one plain path component (no separator, not . or ..), else
+    None: a project, library or changeset id (CID) taken from a request before it names a directory or a file. The
+    component is checked as a path normalised under a fixed base and tested for that base's prefix, and the checked
+    value is the one returned, so a static analysis (CodeQL's py/path-injection) sees it confined, too."""
+    if not isinstance(name, str) or not pattern.fullmatch(name):
+        return None
+    p = os.path.normpath(os.path.join(_COMPONENT_BASE, name))
+    if not p.startswith(_COMPONENT_BASE + os.sep):
+        return None
+    out = p[len(_COMPONENT_BASE) + 1:]
+    return out if out == name and os.sep not in out else None
+
+
 @dataclass
 class Library:
     name: str

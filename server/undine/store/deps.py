@@ -964,8 +964,8 @@ def _sane(g: resolve.Graph, id: str) -> bool:
 
 def _plain_name(name) -> bool:
     """A library name (project.check_name's): one directory under .undine/deps/, never a path out of it."""
-    from undine.store.project import NAME_RE
-    return isinstance(name, str) and bool(NAME_RE.match(name))
+    from undine.store.project import plain_component
+    return plain_component(name) is not None
 
 
 def bad_lock_keys(lock: dict | None, table: str = "libraries") -> list[str]:
@@ -983,12 +983,21 @@ def bad_lock_keys(lock: dict | None, table: str = "libraries") -> list[str]:
     return sorted(out)
 
 
+def _checked_name(name: str) -> str:
+    """`name`, a library name _own_dir accepted, as the value the paths under .undine/deps/ are made of from then on
+    (project.plain_component: the check a static analysis sees too)."""
+    from undine.store.project import plain_component
+    out = plain_component(name)
+    if out is None:
+        raise DepError(f"{name!r} is not a library name (letters, digits and _ . + -, not starting with . or -): "
+                       "rename it in project.json; nothing was changed")
+    return out
+
+
 def _own_dir(project_path: Path, name: str) -> Path:
     """dep_dir(), for a name that keeps it a child of .undine/deps/ (no /, no ..; an absolute name would replace the
     whole path): checked before anything is fetched into, replaced or removed there."""
-    if not _plain_name(name):
-        raise DepError(f"{name!r} is not a library name (letters, digits and _ . + -, not starting with . or -): "
-                       "rename it in project.json; nothing was changed")
+    name = _checked_name(name)
     return _deps_root(project_path) / name
 
 
@@ -2019,6 +2028,7 @@ def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list
             if not indexed and version:
                 raise DepError(f"{name} is a git dependency: give a rev, not a version")
             spec = dict(base, **({"rev": rev} if rev else {}), **({"version": version} if version else {}))
+        name = _checked_name(name)                      # _own_dir's check, and the value used from here on
         _own_dir(prj.path, name)
         g = _Graph(prj, lock, local_roots, f"lib update {prj.name} {name}", hosts, allow)
         if indexed:

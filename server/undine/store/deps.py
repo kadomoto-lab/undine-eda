@@ -962,6 +962,18 @@ def _sane(g: resolve.Graph, id: str) -> bool:
     return _plain_name(g.keys[id][1]) and all(_plain_name(n) for n in g.names_of(id))
 
 
+def _refuse_unsane(g: "_Graph", walked) -> None:
+    """Refuses (DepError) an update when a lock entry it may move (reached from `walked`) has a key or a local name
+    that is not a library name: its report compares the old install's files, and such a name would read a directory
+    outside .undine/deps/. status reports the entry; nothing is fetched or changed."""
+    ids, _ = resolve.reachable(g.lock, walked)
+    for id in sorted(ids):
+        if not _sane(g.graph, id):
+            table, key = g.graph.keys[id]
+            raise DepError(f"{LOCK}: {table} has an entry {key!r} whose key or local name is not a library name: "
+                           "delete that entry, or restore the lock from git; nothing was changed")
+
+
 def _plain_name(name) -> bool:
     """A library name (project.check_name's): one directory under .undine/deps/, never a path out of it."""
     from undine.store.project import plain_component
@@ -2031,6 +2043,7 @@ def update(prj, name: str, rev: str | None = None, guard=None, local_roots: list
         name = _checked_name(name)                      # _own_dir's check, and the value used from here on
         _own_dir(prj.path, name)
         g = _Graph(prj, lock, local_roots, f"lib update {prj.name} {name}", hosts, allow)
+        _refuse_unsane(g, [*g.walked(exclude={name}), name])
         if indexed:
             g.prefer = False
             g.refresh([index_spec(name, spec, prj.meta)[2]])

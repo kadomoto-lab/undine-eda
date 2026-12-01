@@ -102,7 +102,7 @@ GF180MCU、IHP SG13G2、SKY130 の別のバージョンも ciel で入れます�
 <a id="without-pixi"></a>
 ## pixi を使わない場合
 
-システムの Python 3.10 以上と Node 18 以上を使います:
+システムの Python 3.10 以上と Node 20.19 以上を使います(web のテスト `npm test` を動かすには Node 22.12 以上):
 
 ```sh
 python3 -m venv .venv

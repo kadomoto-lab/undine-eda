@@ -51,7 +51,9 @@ WRITE_PERMISSIONS = ("ADMIN", "MAINTAIN", "WRITE")
 _PART = re.compile(r"^[A-Za-z0-9_.-]+$")
 _LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _BRANCH = re.compile(r"^(?!-)(?!.*\.\.)[\w./-]+$")
+SERVE_WAIT = 60.0                       # seconds an uploaded asset may take to be served anonymously
 _sleep = time.sleep                     # tests replace it
+_clock = time.monotonic                 # tests replace it
 
 
 class PublishError(Exception):
@@ -524,6 +526,23 @@ def _where(m: mf.Manifest, tag: str, report_path: Path, check_url: str | None, g
     return _Where(url, False, None, g)
 
 
+def _await_served(url: str) -> bytes | None:
+    """What `url` serves anonymously once it serves anything, asked again with backoff (2, 4, 8, 15, 15... s) for
+    up to SERVE_WAIT seconds: GitHub serves a just-uploaded release asset some seconds after gh returns. None when
+    it still serves nothing (HTTP 404 or 410) then."""
+    deadline = _clock() + SERVE_WAIT
+    wait = 2.0
+    while True:
+        got = fetch_url(url)
+        if got is not None:
+            return got
+        left = deadline - _clock()
+        if left <= 0:
+            return None
+        _sleep(min(wait, left))
+        wait = min(wait * 2, 15.0)
+
+
 def _served(w: _Where, m: mf.Manifest, tag: str, path: Path, data: bytes, gh: Gh | None, tmp: Path) -> _Served:
     """The line's link to these bytes: --check-url, which must serve them already; else the release asset, served
     already or uploaded (a Write). An asset with other bytes is never replaced: a line in some index may link it by
@@ -566,13 +585,15 @@ def _served(w: _Where, m: mf.Manifest, tag: str, path: Path, data: bytes, gh: Gh
 
     def upload() -> None:
         gh.run(*argv[1:])
-        for wait in (0, 3, 10):
-            _sleep(wait)
-            got = fetch_url(url)
-            if got is not None and _sha(got) == sha:
-                return None
-        raise PublishError(f"uploaded, but {url} does not serve it (a private repository?): consumers and the index "
-                           "CI read it without a login")
+        got = _await_served(url)
+        if got is None:
+            raise PublishError(f"uploaded, but {url} does not serve it within {SERVE_WAIT:g} s (a private "
+                               "repository?): consumers and the index CI read it without a login; when the "
+                               "repository is public, run publish again in a minute (the asset stays uploaded)")
+        if _sha(got) != sha:
+            raise PublishError(f"uploaded, but {url} serves sha256 {_sha(got)}, not this report's ({sha}): look at "
+                               f"the assets of release {tag} of {g.slug}")
+        return None
     return _Served(check, Write(what, argv, done, upload), f"{url} (to upload)")
 
 

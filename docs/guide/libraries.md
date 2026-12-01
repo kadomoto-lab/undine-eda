@@ -646,9 +646,11 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
       again); a failing report is refused, so fix what `pkg check` says;
     - where the report is served: on GitHub it becomes the asset `undine-check.json` of the tag's release (`gh
       release upload`, or `gh release create` when the tag has no release yet; a draft release is refused), and
-      publish reads the asset's URL back without a login. Elsewhere, put the file where it is served over https and
-      give `--check-url URL`: publish reads it and refuses other bytes. The index line links the report by that URL
-      and its SHA-256, and the index's CI checks it;
+      publish reads the asset's URL back without a login, asking again for up to a minute, since GitHub serves a
+      new asset some seconds after the upload; still nothing there (a private repository) is refused, and once the
+      repository is public, publish again finds the asset served already. Elsewhere, put the file where it is
+      served over https and give `--check-url URL`: publish reads it and refuses other bytes. The index line links
+      the report by that URL and its SHA-256, and the index's CI checks it;
     - git knows your name and email (`git config --global user.name ...`): the index commit is yours.
 
   The line goes on a branch `undine/publish/<name>-<version>` of the index. With `gh` installed and logged in

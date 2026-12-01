@@ -90,7 +90,14 @@ class Gw:
             return _runner(self.rows)(*a)
         monkeypatch.setattr(pkgcheck, "run", run)
         monkeypatch.setattr(publish, "fetch_url", self.fetch)
-        monkeypatch.setattr(publish, "_sleep", lambda s: None)
+        self.now = 0.0                                      # a fake clock that each wait advances
+        self.waits: list[float] = []
+
+        def sleep(s: float) -> None:
+            self.waits.append(s)
+            self.now += s
+        monkeypatch.setattr(publish, "_sleep", sleep)
+        monkeypatch.setattr(publish, "_clock", lambda: self.now)
 
     def fetch(self, url: str, limit: int = publish.MAX_REPORT, timeout: float = 30.0) -> bytes | None:
         m = re.match(r"^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/([^/]+)$", url)
@@ -452,13 +459,57 @@ def test_publish_refuses_a_draft_release_or_an_asset_nobody_can_read_before_pkg_
     monkeypatch.setattr(publish, "fetch_url", lambda url, *a, **k: None)    # a private repository: nothing served
     assert g.cli("publish", str(g.d), "--yes") == 1
     out = capsys.readouterr().out
-    assert f"error: uploaded, but {ASSET} does not serve it (a private repository?): consumers and the index CI " \
-           "read it without a login" in out
+    assert f"error: uploaded, but {ASSET} does not serve it within 60 s (a private repository?): consumers and the " \
+           "index CI read it without a login; when the repository is public, run publish again in a minute (the " \
+           "asset stays uploaded); nothing was written" in out
     assert g.runs == 1 and [a[:2] for a in g.gh.writes()] == [["release", "create"]] and _branches(g.w.index) == ""
     assert g.cli("publish", str(g.d), "--yes") == 1          # the asset is there, but not served: refused at once
     assert f"error: release v1.0.0 of me/analog_ip has an asset undine-check.json, but {ASSET} does not serve it " \
            "(a private repository?)" in capsys.readouterr().out
     assert g.runs == 1 and len(g.gh.writes()) == 1
+
+
+def test_publish_waits_with_backoff_for_github_to_serve_a_new_asset(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    late = {"n": 0}
+
+    def fetch(url, *a, **k):                                # served from the 4th read after the upload
+        if g.gh.asset("me/analog_ip", "v1.0.0").is_file():
+            late["n"] += 1
+            if late["n"] < 4:
+                return None
+        return g.fetch(url, *a, **k)
+    monkeypatch.setattr(publish, "fetch_url", fetch)
+    assert g.cli("publish", str(g.d), "--yes") == 0
+    out = capsys.readouterr().out
+    assert "created release v1.0.0 of me/analog_ip with the check report" in out and "opened " in out
+    assert g.waits == [2, 4, 8] and late["n"] == 4
+
+
+def test_publish_refuses_an_asset_still_not_served_after_a_minute(tmp_path, monkeypatch, capsys):
+    g = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g.release()
+    monkeypatch.setattr(publish, "fetch_url", lambda url, *a, **k: None)
+    assert g.cli("publish", str(g.d), "--yes") == 1
+    assert f"error: uploaded, but {ASSET} does not serve it within 60 s" in capsys.readouterr().out
+    assert g.waits == [2, 4, 8, 15, 15, 15, 1] and g.now == publish.SERVE_WAIT
+    assert _branches(g.w.index) == "" and g.gh.calls().count("pr create") == 0
+
+
+def test_publish_refuses_an_uploaded_asset_that_serves_other_bytes_at_once(tmp_path, monkeypatch, capsys):
+    g2 = Gw(tmp_path, monkeypatch, permission="WRITE")
+    g2.release()
+    served = {"n": 0}
+
+    def other(url, *a, **k):                                # nothing before the upload, then other bytes
+        served["n"] += 1
+        return None if served["n"] == 1 else b'{"other": 1}'
+    monkeypatch.setattr(publish, "fetch_url", other)
+    assert g2.cli("publish", str(g2.d), "--yes") == 1
+    sha = hashlib.sha256(b'{"other": 1}').hexdigest()
+    assert f"error: uploaded, but {ASSET} serves sha256 {sha}, not this report's (" in capsys.readouterr().out
+    assert g2.waits == [] and _branches(g2.w.index) == ""
 
 
 def test_publish_without_gh_for_a_github_repository_is_refused_before_pkg_check(tmp_path, monkeypatch, capsys):
@@ -498,7 +549,7 @@ def test_publish_waits_for_a_new_fork_github_makes_later(tmp_path, monkeypatch, 
     capsys.readouterr()
     calls = g.gh.calls()
     after = calls[calls.index("repo fork") + 1:]
-    assert after[:4] == ["repo view"] * 3 + ["pr create"] and waits == [0, 0, 2, 5]
+    assert after[:4] == ["repo view"] * 3 + ["pr create"] and waits == [0, 2, 5]
     assert _branches(g.fork) == f"refs/heads/{BRANCH}"
 
 

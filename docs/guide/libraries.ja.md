@@ -635,8 +635,10 @@ pixi run python -m undine pkg publish demo/analog_ip            # 書き込み�
       `pkg check` の示すものを直してください。
     - 報告を置く場所: GitHub ではタグの release の asset `undine-check.json` になり(`gh release upload`。タグにまだ
       release がなければ `gh release create`。下書きの release は拒否する)、publish は asset の URL をログインなしで読み
-      直します。それ以外では、https で渡される場所にファイルを置き、`--check-url URL` を与えます。publish はそれを読み、
-      バイトが違えば拒否します。インデックスの行はその URL と SHA-256 で報告をリンクし、インデックスの CI がそれを確かめます。
+      直します。GitHub が新しい asset を渡すのはアップロードの数秒後なので、1 分まで読み直します。それでも何もなければ
+      (非公開のリポジトリ)拒否します。リポジトリを公開すれば、もう一度の publish が渡されている asset を見つけます。
+      それ以外では、https で渡される場所にファイルを置き、`--check-url URL` を与えます。publish はそれを読み、バイトが
+      違えば拒否します。インデックスの行はその URL と SHA-256 で報告をリンクし、インデックスの CI がそれを確かめます。
     - git があなたの名前とメールアドレスを知っていること(`git config --global user.name ...`)。インデックスの commit は
       あなたのものです。
 

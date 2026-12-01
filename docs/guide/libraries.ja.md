@@ -160,8 +160,8 @@ analog_ip: analog_ip 1.2.0 at 229914698b1f (4 cells, 1 internal), locked in undi
 (`analog_ip 1.2.0`)を表示し、別のパッケージが連れてきたパッケージには、それを必要とするパッケージを **経由** として表示します。
 
 ほかのパッケージに依存するパッケージや、自身の名前以外の名前でインストールするパッケージには **lock の format 2** が必要です。
-`new` で作ったプロジェクトの lock は format 1 なので、一度これを実行してください(ここに入っている PDK を固定します。
-[undine.lock](#undinelock) を参照):
+`new` で作ったプロジェクトの lock は format 1 です。`pkg add` は自分で変換します([インデックスのパッケージ](#packages-from-an-index))。
+git のパッケージには、一度これを実行してください(ここに入っている PDK を固定します。[undine.lock](#undinelock) を参照):
 
 ```sh
 pixi run python -m undine lib lock demo --format 2
@@ -209,7 +209,12 @@ analog_ip 1.2.0 at 229914698b1f (4 cells), requirement ^1.2.0, locked in undine.
   Undine はそのコミットを取得し、ファイルのハッシュが別の木になるとき、またはマニフェストの名前、バージョン、依存の一覧が行と
   違うときは拒否します: `the index line and the repository disagree; nothing was changed`。インデックスのパッケージが依存できる
   のは、インデックスのパッケージだけです。
-- **lock** は[形式 2](#undinelock) が必要です。項目は `index`(インデックスの URL)と `version` を持ち、`rev` は持ちません。
+- **lock** は[形式 2](#undinelock) が必要です。format 1 の lock(`new` で作ったプロジェクトのもの)では、`pkg add` が追加と
+  同じ一度の書き込みで、`lib lock --format 2` と同じように変換します: PDK はここに入っているとおりに固定し(先に `pdk fetch` で
+  インストールしてください)、ツールは出どころと一緒に記録し、すでに固定した項目はそのままです。追加の行の後にそう表示します:
+  ``undine.lock: format 1 -> 2, PDK sky130A@8afc8346a57f pinned (a package from an index needs format 2; as
+  `python -m undine lib lock demo --format 2`)``。拒否された追加は format 1 の lock をそのまま残します。ブラウザの **追加** は
+  変換しません: format 1 の lock では `lib lock --format 2` のヒントを示して拒否します。項目は `index`(インデックスの URL)と `version` を持ち、`rev` は持ちません。
   `lib sync` は、ほかの項目と同じようにそこからインストールし、インデックスは読みません。
 - **動かす。** `pkg update demo [NAME]` はインデックスを取得し直し、パッケージを、それだけがたどるものと一緒に、要求が受け付ける
   最新のバージョンに動かします(名前を省くと、インデックスのパッケージすべて)。`--version ^2` は要求も書き換えます。
@@ -255,7 +260,8 @@ PDK に合わないときは警告が付きます。1 つ選ぶと、すべて�
 公開するセル、必要なもの、最新のものが PDK に合うか(合わなければその理由)が表示されます。
 
 **追加** は、ローカル名(既定はパッケージの名前)とバージョンの要求(既定は最新のものに `^` を付けたもの。バージョンをクリック
-するとそのバージョンだけを要求します)を受け取り、`pkg add` と同じようにパッケージを追加します。インデックスを読んでも取得は
+するとそのバージョンだけを要求します)を受け取り、format 2 の lock に `pkg add` と同じようにパッケージを追加します(ブラウザは format 1 の lock を変換しません:
+コマンドラインから一度 `pkg add` か `lib lock --format 2` を実行してください)。インデックスを読んでも取得は
 しません: 手元の写しのないインデックスはそう示し、更新のボタンがインデックスの URL を示して、**取得** を押したときに取得します。
 そのあとは更新のボタンで取得し直すまで手元の写しを読みます。ブラウザからは、インデックスも git の依存関係と
 同じ規則で読みます: ローカルのものは `--dep-root` の下だけ、リモートのものは設定したインデックスのホストか `serve --dep-host`
@@ -734,8 +740,9 @@ lock には 2 つの形式があります。lock がすでに format 2 でなけ
 }
 ```
 
-**format 2** はより多くを固定し、書くのは `pdk verify PROJECT --pin` と `lib lock PROJECT --format 2` の 2 つのコマンドだけです
-(古い Undine は format 2 の lock を書き換えずに拒否するので、先にプロジェクトの全員がこのバージョンを使っていることを確かめて
+**format 2** はより多くを固定し、書くのはそれを必要とするコマンドだけです: `pdk verify PROJECT --pin`、`lib lock PROJECT
+--format 2`、そして `pkg add` と `pkg migrate`。インデックスのパッケージには format 2 が必要なので、この 2 つは format 1 の lock を
+`lib lock --format 2` と同じように変換します(古い Undine は format 2 の lock を書き換えずに拒否するので、先にプロジェクトの全員がこのバージョンを使っていることを確かめて
 ください):
 
 ```json

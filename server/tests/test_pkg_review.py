@@ -1465,6 +1465,35 @@ def test_rewrite_refs_refuses_the_baseline_and_another_writer(tmp_path):
     assert cl.post("/api/p/p/changesets/nosuch/deps/rewrite-refs", json={}).status_code == 404
 
 
+def test_rewrite_refs_refuses_a_path_for_a_project_changeset_or_name(tmp_path):
+    """The project, the changeset id and the dependency's name of a rewrite are each one plain name before any path is
+    made of them: `..`, a backslash path or a hidden name is refused as an unknown project (400 invalid name),
+    changeset (404) or dependency (400), and nothing is written."""
+    root, srv, cs = _setup(tmp_path)
+    ip = _renamed_ip(tmp_path)
+    deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
+    _placing(srv, "p", "ip/comp.sym")
+    meta = cs.create("p", "x", "", "user")
+    cid, P = meta["id"], meta["preview"]
+    cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
+    top = srv.project(P).library("l").path / "top.sch"
+    before = top.read_text()
+    cl = TestClient(create_app(srv, None))
+    for project in ("%2e%2e", ".p", "..%5cp", "%2e%2e~" + cid):
+        r = cl.post(f"/api/p/{project}/changesets/{cid}/deps/rewrite-refs", json={})
+        assert r.status_code == 400 and "invalid name" in r.json()["detail"], (project, r.text)
+    for bad in ("%2e%2e", "..%5c..%5cx", ".json", cid + "%5c..", cid.upper(), cid + "0"):
+        r = cl.post(f"/api/p/p/changesets/{bad}/deps/rewrite-refs", json={})
+        assert r.status_code == 404 and "no changeset" in r.json()["detail"], (bad, r.text)
+    for name in ("..", "../ip", "/ip", "ip/", ".ip", "ip\n", "ip\\..", ""):
+        r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": name})
+        assert r.status_code == 400 and "not a dependency" in r.json()["detail"], (name, r.text)
+    assert top.read_text() == before and "ip/comp.sym" in before
+    assert not [x for x in srv.oplog(P, "l").read(limit=None) if x["op"] == "rewrite_refs"]
+    r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": "ip"})   # the same, valid: rewritten
+    assert r.status_code == 200 and [x["cell"] for x in r.json()["rewritten"]] == ["top"], r.text
+
+
 def _renamed_ip(tmp_path, new_sym: str = SYM) -> Path:
     """ip 1.0.0 with comp, 1.1.0 renaming it comparator (its symbol `new_sym`)."""
     ip = _release(tmp_path / "ip", "1.0.0", {"comp.sym": SYM, "buf.sym": SYM})

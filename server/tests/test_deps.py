@@ -1016,13 +1016,23 @@ def test_sync_never_removes_a_directory_a_lock_key_names_outside_the_deps_folder
     m = json.loads((prj.path / "project.json").read_text())
     m["libraries"]["../x"] = {"git": "https://example.invalid/r.git"}
     (prj.path / "project.json").write_text(json.dumps(m))
-    for call in (lambda: deps.sync(srv.project("p")), lambda: deps.remove(srv.project("p"), "../x")):
+    for call in (lambda: deps.sync(srv.project("p")), lambda: deps.remove(srv.project("p"), "../x"),
+                 lambda: deps.update(srv.project("p"), "../x")):
         try:
             call()
             raise AssertionError("took ../x for a library name")
         except deps.DepError as e:
             assert "'../x' is not a library name" in str(e), e
     assert (prj.path / ".undine" / "x").is_dir() and "../x" in json.loads((prj.path / "project.json").read_text())["libraries"]
+    # over HTTP a name reaches the route as one segment: one that is no library name is refused (400) before anything
+    # is fetched or staged, a `..` (no such dependency) too
+    m["libraries"][".x"] = {"git": "https://example.invalid/r.git"}
+    (prj.path / "project.json").write_text(json.dumps(m))
+    r = c.post("/api/p/p/deps/.x/update", json={})
+    assert r.status_code == 400 and "'.x' is not a library name" in r.json()["detail"], r.text
+    r = c.post("/api/p/p/deps/%2e%2e/update", json={})
+    assert r.status_code == 400 and ".. is not a library dependency" in r.json()["detail"], r.text
+    assert not any((prj.path / deps.DEPS).glob(".*.new*")) and (prj.path / ".undine" / "x").is_dir()
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -1054,6 +1064,41 @@ def test_a_path_whose_git_directory_is_outside_the_dep_root_is_refused_over_http
         r = c.post("/api/p/p/deps", json={"name": "ip", "git": url, "rev": "v1", "subdir": "lib"})
         assert r.status_code == 400 and says in r.json()["detail"], (url, r.text)
         assert _files(prj) == before, url
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def test_plain_component_is_one_name_and_nothing_else():
+    """project.plain_component: the library, project and changeset names a request gives, as the paths under the
+    store are made of them; anything that would leave its directory, or name a hidden file, is None."""
+    from undine.store.changeset import CID
+    from undine.store.project import plain_component
+    for ok in ("ip", "a.b+c-d_e", "_x", "0"):
+        assert plain_component(ok) == ok
+    for bad in ("", ".", "..", "../x", "x/..", "/x", "x/", "a/b", ".x", "-x", "x\n", "x\\..", "x\0", None, 3):
+        assert plain_component(bad) is None, bad
+    assert plain_component("cs-0a1b2c", CID) == "cs-0a1b2c"
+    for bad in ("cs-0a1b2", "cs-0a1b2c0", "CS-0A1B2C", "../cs-0a1b2c", "cs-0a1b2c/..", "ip"):
+        assert plain_component(bad, CID) is None, bad
+    assert deps._plain_name("ip") and not deps._plain_name("ip\n") and not deps._plain_name("../ip")
+
+
+def test_a_name_ending_in_a_newline_is_no_name():
+    """NAME_RE ends at \\Z: every check of a project, library or cell name (check_name, the lock's and a manifest's
+    names) refuses "p\\n", as plain_component does, so no directory of such a name is made."""
+    from undine.store.project import NAME_RE, check_name
+    root = Path(tempfile.mkdtemp())
+    srv = Server(root / "projects", {}, [root])
+    for bad in ("p\n", "p\r", "p\n\n"):
+        assert not NAME_RE.match(bad), bad
+        with pytest.raises(ValueError, match="invalid name"):
+            check_name(bad)
+        with pytest.raises(ValueError, match="invalid name"):
+            srv.store.create(bad)
+    prj = srv.store.create("p")
+    with pytest.raises(ValueError, match="invalid name"):
+        prj.create_library("l\n")
+    assert sorted(x.name for x in (root / "projects").iterdir() if x.is_dir()) == ["p"] and not (prj.path / "libs" / "l\n").exists()
+    assert check_name("p") == "p" and NAME_RE.match("a.b+c-d_e")
     shutil.rmtree(root, ignore_errors=True)
 
 

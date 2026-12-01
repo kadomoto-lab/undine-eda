@@ -827,3 +827,34 @@ def test_rename_to_a_cell_the_package_lacks_is_not_rewritten(tmp_path):
     before = sch.read_text()
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--rewrite")
     assert code == 0 and "renamed to zzz, which ip lacks: not rewritten" in out and sch.read_text() == before
+
+
+def test_an_update_refuses_a_lock_entry_whose_local_name_is_a_path(tmp_path):
+    """undine.lock comes from a git pull or a clone: a package it locks under a local name that is a path (here
+    ../../../../secret) would have the update report compare the files of a directory outside .undine/deps/ (and
+    name them). The update is refused before anything is fetched, dry or not; nothing outside is read or changed."""
+    w = _world(tmp_path)
+    _release(w, "1.0.0", {"comp.sym": SYM})
+    _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM})
+    w.publish("top", "1.0.0", [{"name": "ip", "req": "=1.0.0"}])
+    w.publish("top", "1.1.0", [{"name": "ip", "req": "=1.1.0"}])
+    store, prj = _project(tmp_path)
+    assert _run_cli(tmp_path, "pkg", "add", "p", "top@^1.1")[0] == 0
+    p = store.get("p")
+    outside = tmp_path / "secret"
+    outside.mkdir()
+    (outside / "private.txt").write_text("x")
+    rel = "../../../../secret"
+    assert (p.path / deps.DEPS / rel).resolve() == outside.resolve()
+    lock = deps.read_lock(p.path)
+    lock["packages"]["ip"]["names"] = [rel]
+    deps.write_lock(p.path, lock)
+    before = (p.path / "undine.lock").read_text(), (p.path / "project.json").read_text()
+    for dry in (True, False):
+        with pytest.raises(deps.DepError) as e:
+            deps.update(store.get("p"), "top", version="=1.0.0", dry=dry)
+        assert "packages has an entry 'ip' whose key or local name is not a library name" in str(e.value), e.value
+        assert "private.txt" not in str(e.value)
+    assert ((p.path / "undine.lock").read_text(), (p.path / "project.json").read_text()) == before
+    assert sorted(x.name for x in outside.iterdir()) == ["private.txt"]
+    assert sorted(x.name for x in (p.path / deps.DEPS).iterdir() if not x.name.startswith(".")) == ["ip", "top"]

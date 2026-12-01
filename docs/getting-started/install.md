@@ -97,7 +97,7 @@ source builds) work too. PDKs are found in `$PDK_ROOT`, `~/.ciel` and `~/.volare
 
 ## Without pixi
 
-Python 3.10+ and Node 18+ from the system:
+Python 3.10+ and Node 20.19+ from the system (Node 22.12+ to run the web tests, `npm test`):
 
 ```sh
 python3 -m venv .venv

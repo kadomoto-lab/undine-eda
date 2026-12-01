@@ -1887,7 +1887,8 @@ def _result_cells(item: dict, d: Path, m: mf.Manifest | None) -> dict:
 
 def add(prj, name: str, git: str | None, rev: str | None = None, subdir: str | None = None, guard=None,
         local_roots: list[Path] | None = None, *, package: str | None = None, version: str | None = None,
-        index: str | None = None, hosts=(), allow: Allow | None = None) -> dict:
+        index: str | None = None, hosts=(), allow: Allow | None = None,
+        upgrade: Callable[[dict], dict] | None = None) -> dict:
     """Adds a dependency, hashed as the lock's format says (`sha` in format 1, `tree` in format 2), with every
     package its manifest needs, resolved together with what is locked (held as locked, never fetched again). Nothing
     is written until every manifest is read and the whole graph checked (ResolveError lists every problem).
@@ -1900,7 +1901,12 @@ def add(prj, name: str, git: str | None, rev: str | None = None, subdir: str | N
 
     `git` None: a package from an index (`pkg add`): `package` (default: `name`), `version` a requirement (default:
     the newest version that fits, written to project.json as ^<that version>) and `index` a nickname or URL
-    (default: the default index); the lock must be format 2.
+    (default: the default index); the lock must be format 2, or `upgrade` given.
+
+    `upgrade` (pdkops.upgrader's converter, as relock's): a format 1 lock (or none) is converted to format 2 in memory
+    first, resolved in format 2 and written once with the new dependency, so a refused add leaves the format 1 lock as
+    it was; `upgraded` in the result says it was converted. A lock that is format 2 already is not converted again
+    (its PDK pin moves only on `pdk verify --pin`).
 
     `allow` (phase 4, HTTP): what may be fetched from a remote (Allow); anything else ends with NeedsFetch and its
     plan, nothing fetched or written, and an index with no local copy is index.IndexNotFetched."""
@@ -1923,7 +1929,11 @@ def add(prj, name: str, git: str | None, rev: str | None = None, subdir: str | N
         _reread(prj)
         _check_files(prj, allow)
         _not_taken(prj, name)
-        lock = read_lock(prj.path)                       # a lock this Undine cannot write: refused before fetching
+        start = read_lock(prj.path)                      # a lock this Undine cannot write: refused before fetching
+        if upgrade is not None and (start is None or lock_format(start) < 2):
+            lock = upgrade(copy.deepcopy(start) if start is not None else {"libraries": {}})
+        else:
+            lock, upgrade = start, None
         _own_dir(prj.path, name)
         what = _reserved(prj, lock).get(name.casefold())
         if what:
@@ -1950,7 +1960,9 @@ def add(prj, name: str, git: str | None, rev: str | None = None, subdir: str | N
                     if name in prj.library_specs():
                         raise DepError(f"library {name} exists")
                     now, created = _lock_now(prj, env)   # read again (a git pull meanwhile), before anything changes
-                    _unchanged(lock, now)
+                    _unchanged(start, now)
+                    if upgrade is not None:
+                        now = upgrade(now)               # refused when the PDK asked for changed meanwhile
                     _apply(prj, installs, staged, g.gone(res, keys, set(_git_specs(prj))))
                     prj.meta.setdefault("libraries", {})[name] = spec
                     _untrust(prj.meta, g.fresh(res))
@@ -1963,7 +1975,7 @@ def add(prj, name: str, git: str | None, rev: str | None = None, subdir: str | N
     node = res.nodes[res.direct[name]]
     d = dep_dir(prj.path, name)
     out = _result_cells({"name": name, **libs[name]}, d, node.manifest)
-    out |= {"created": created, "package": node.package, "version": str(node.version) if node.version else None,
+    out |= {"created": created, "upgraded": upgrade is not None, "package": node.package, "version": str(node.version) if node.version else None,
             "resolved": [_flagged(prj, r, dep_dir(prj.path, r["name"])) for r in g.resolved(res, libs, pkgs)]}
     return _flagged(prj, out, d)
 

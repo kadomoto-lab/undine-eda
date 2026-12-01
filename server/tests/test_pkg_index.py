@@ -502,6 +502,53 @@ def test_a_format_1_lock_refuses_a_package_from_an_index(tmp_path):
     assert "needs lock format 2" in str(_refused(lambda: deps.add(prj, "sar_common", None)))
 
 
+def test_add_with_upgrade_converts_a_format_1_lock_in_the_same_write_or_leaves_it(tmp_path):
+    """pkg add on a project `new` made (format 1): deps.add(upgrade=) converts the lock in memory, resolves in format 2
+    and writes once; a git entry locked in format 1 keeps its sha. A refused add leaves the format 1 lock byte for
+    byte; a lock that is format 2 already is not converted again."""
+    from undine.pdks import pdkops
+    w = World(tmp_path)
+    w.default()
+    w.publish("sar_common", "1.0.0")
+    solo, _ = w.package("solo", "1.0.0")
+    prj = ProjectStore(tmp_path / "projects", {}).create("p", None)
+    deps.add(prj, "solo", str(solo), "v1.0.0")                   # a plain package: a sha entry in format 1
+    before = (prj.path / deps.LOCK).read_bytes()
+    assert deps.lock_format(json.loads(before)) == 1 and "sha" in json.loads(before)["libraries"]["solo"]
+    _refused(lambda: deps.add(prj, "nothing_here", None, upgrade=pdkops.upgrader(prj)))
+    assert (prj.path / deps.LOCK).read_bytes() == before         # refused: still format 1, as it was
+    r = deps.add(prj, "sar_common", None, upgrade=pdkops.upgrader(prj))
+    lock = _lock(prj)
+    assert r["upgraded"] and lock["format"] == 2 and lock["pdk"] is None and lock["tools"] == NOW
+    assert lock["libraries"]["solo"] == json.loads(before)["libraries"]["solo"]      # kept as it was ('sha')
+    assert "tree" in lock["libraries"]["sar_common"] and lock["libraries"]["sar_common"]["version"] == "1.0.0"
+    w.publish("bias_gen", "0.3.0")
+    calls = []
+    r = deps.add(prj, "bias_gen", None, upgrade=lambda lk: calls.append(lk) or lk)
+    assert not r["upgraded"] and calls == []                     # format 2 already: the converter is not run
+
+
+def test_pkg_add_on_a_new_project_converts_its_lock_and_says_so(tmp_path):
+    w = World(tmp_path)
+    w.default()
+    w.publish("sar_common", "1.0.0")
+    code, out = _run_cli(tmp_path, "new", "p")
+    assert code == 0 and "created undine.lock (format 1)" in out, out
+    lock_path = tmp_path / "projects" / "p" / deps.LOCK
+    before = lock_path.read_bytes()
+    code, out = _run_cli(tmp_path, "pkg", "add", "p", "nothing_here")
+    assert code == 1 and "lists no package nothing_here" in out and lock_path.read_bytes() == before
+    code, out = _run_cli(tmp_path, "pkg", "add", "p", "sar_common")
+    assert code == 0, out
+    assert "sar_common 1.0.0 at" in out
+    assert ("undine.lock: format 1 -> 2, no PDK (a package from an index needs format 2; as "
+            "`python -m undine lib lock p --format 2`)") in out
+    assert json.loads(lock_path.read_text())["format"] == 2
+    w.publish("bias_gen", "0.3.0")
+    code, out = _run_cli(tmp_path, "pkg", "add", "p", "bias_gen")
+    assert code == 0 and "format 1 -> 2" not in out, out          # said once, when it converted
+
+
 def test_index_search_and_versions(tmp_path):
     w = World(tmp_path)
     w.publish("sar_common", "1.0.0", description="common SAR blocks")

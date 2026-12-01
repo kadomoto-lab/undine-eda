@@ -162,8 +162,8 @@ version on its row (`analog_ip 1.2.0`), and a package another one brought in und
 needs it.
 
 A package that depends on others, or that is installed under a name other than its own, needs **lock format 2**. A
-project made with `new` has a format 1 lock, so run this once (it pins the PDK as installed here, see
-[undine.lock](#undinelock)):
+project made with `new` has a format 1 lock. `pkg add` converts it for you ([Packages from an index](#packages-from-an-index));
+for a package from git, run this once (it pins the PDK as installed here, see [undine.lock](#undinelock)):
 
 ```sh
 pixi run python -m undine lib lock demo --format 2
@@ -212,8 +212,14 @@ is another, `index` when it is not the default index):
   Undine fetches that commit and refuses it when its files hash to another tree, or when its manifest gives another
   name, version or list of dependencies than the line: `the index line and the repository disagree; nothing was
   changed`. A package from an index depends only on packages from an index.
-- **The lock** needs [format 2](#undinelock). An entry records `index` (the index's URL) and `version`, and no `rev`.
-  `lib sync` installs from it as from any entry, without reading the index.
+- **The lock** needs [format 2](#undinelock). On a format 1 lock (a project made with `new` has one), `pkg add`
+  converts it in the same write as the add, as `lib lock --format 2` would: the PDK pinned as installed here (install
+  it with `pdk fetch` first), the tools with their origin, the entries already locked kept as they are. It says so
+  after the add's line: ``undine.lock: format 1 -> 2, PDK sky130A@8afc8346a57f pinned (a package from an index needs
+  format 2; as `python -m undine lib lock demo --format 2`)``. A refused add leaves the format 1 lock as it was. The
+  browser's **Add** does not convert: on a format 1 lock it is refused with the `lib lock --format 2` hint. An entry
+  records `index` (the index's URL) and `version`, and no `rev`. `lib sync` installs from it as from any entry,
+  without reading the index.
 - **Moving.** `pkg update demo [NAME]` fetches the index again and moves a package, with what only it reaches, to the
   newest version its requirement accepts (every package from an index when no name is given); `--version ^2` gives
   it a new requirement too. `pkg outdated demo` lists each locked version with the newest its requirement accepts
@@ -261,8 +267,10 @@ struck through), its repository and commit, its exported cells, what it needs, a
 and why not.
 
 **Add** takes a local name (the package's by default) and a version requirement (`^` the newest by default; click a
-version to require exactly it), and adds the package as `pkg add` does. Reading an index never fetches it: an index
-with no local copy says so, and the refresh button shows the index's URL and fetches it once you click **Fetch**; after
+version to require exactly it), and adds the package as `pkg add` does, on a format 2 lock (the browser does not
+convert a format 1 one: run `pkg add` or `lib lock --format 2` from the command line once). Reading an index never
+fetches it: an index with no local copy says so, and the refresh button shows the index's URL and fetches it once
+you click **Fetch**; after
 that the local copy is read until the refresh button fetches it again. From the browser an index is read
 under the same rule as a git dependency: a local one only below `--dep-root`, a remote one only on the host of a
 configured index or one given with `serve --dep-host`
@@ -742,9 +750,10 @@ pinned by its commit and a `sha` over the files `git archive` gave, the PDK by i
 }
 ```
 
-**Format 2** pins more, and only two commands write it: `pdk verify PROJECT --pin` and `lib lock PROJECT --format 2`
-(an older Undine refuses a format 2 lock rather than rewrite it, so make sure everyone on the project has this
-version first):
+**Format 2** pins more, and only the commands that need it write it: `pdk verify PROJECT --pin`, `lib lock PROJECT
+--format 2`, and `pkg add` and `pkg migrate`, which convert a format 1 lock as `lib lock --format 2` does, since a
+package from an index needs format 2 (an older Undine refuses a format 2 lock rather than rewrite it, so make sure
+everyone on the project has this version first):
 
 ```json
 {

@@ -402,14 +402,29 @@ def _index_workflow(args) -> int:
 
 
 def _add(prj, args) -> None:
-    from undine.__main__ import _package_line, _say_untrusted
+    """pkg add: a package from an index needs lock format 2, so a format 1 lock (a project made by `new`, or before
+    phase 2) is converted in the same write as the add, as `lib lock --format 2` would (pdkops.upgrader: the PDK
+    pinned as installed here, the tools with their origin, the entries kept as they are). A refused add leaves the
+    format 1 lock as it was. The conversion is printed, with any locked package the PDK now pinned does not fit."""
+    from undine.__main__ import _incompatible, _package_line, _say_incompatible, _say_untrusted
+    from undine.pdks import pdkops
     from undine.store import deps
     package, _, req = args.package.partition("@")
     local = args.local or package
-    r = deps.add(prj, local, None, package=package, version=req or None, index=args.index)
+    lock = deps.read_lock(prj.path)
+    was = deps.lock_format(lock) if lock is not None else None
+    up = pdkops.upgrader(prj) if was is None or was < 2 else None     # hashes the PDK: before any lock is held
+    r = deps.add(prj, local, None, package=package, version=req or None, index=args.index, upgrade=up)
     alias = f" as {local}" if local != package else ""
     print(f"{package} {r['version']}{alias} at {r['commit'][:12]} ({len(r['cells'])} cells), "
           f"requirement {prj.meta['libraries'][local].get('version')}, locked in {deps.LOCK}")
+    if r.get("upgraded"):
+        now = deps.read_lock(prj.path) or {}
+        pin = now.get("pdk")
+        what = f"created {deps.LOCK} (format 2)" if was is None else f"{deps.LOCK}: format {was} -> 2"
+        print(f"{what}, " + (f"PDK {pin['id']} pinned" if isinstance(pin, dict) else "no PDK")
+              + f" (a package from an index needs format 2; as `python -m undine lib lock {prj.name} --format 2`)")
+        _say_incompatible(pin, _incompatible(prj, now, pin))
     brought = [x for x in r.get("resolved", []) if x["name"] != local and x.get("package")]
     for x in brought:
         print(_package_line(x))

@@ -347,7 +347,8 @@ describe("schematic selection", () => {
 
 describe("schematic drag preview", () => {
   beforeEach(() => {
-    vi.useFakeTimers();
+    // Timers only: the frames stay the stubs above (or drawing()'s), so nothing draws before getContext is mocked.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date"] });
     data = { ...data, insts: [resistor()], lines: [[4, -10, 0, 10, 0]], wires: [[0, 10, 100, 10, false, "", "w0"]] };
   });
 

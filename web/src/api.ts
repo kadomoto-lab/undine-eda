@@ -26,7 +26,14 @@ export interface LibraryInfo {
   package?: string | null;
   direct?: boolean;
   via?: string[];
+  readme?: boolean;              // libs/<lib>/README.md exists: the library's design rationale, in prose
 }
+/** A library's README.md (GET / POST .../readme): its text, the sha256 of its bytes (a save's base), and whether it is
+ * read-only here (a dependency, the PDK, a changeset's base). */
+export interface ReadmeInfo { text: string; sha: string; readonly: boolean; undo?: { undo: boolean; redo: boolean } }
+/** A POST's answer: sha null (text "") when the README is gone after it (a save of an empty text deletes the file; an
+ * undo of its creation). */
+export type ReadmeStep = Omit<ReadmeInfo, "sha"> & { sha: string | null };
 /** A tool as undine.lock records it or as found here: its version number (null: its banner, `text`, has none) and
  * where it came from (pixi, PATH, ...; null in a format 1 lock, which does not record it). */
 export interface ToolRecord { version: string | null; from: string | null; text?: string }
@@ -1154,6 +1161,14 @@ export const api = {
   // save: `base` is the "sha" of the text it was edited from; a file that moved on since (git) refuses with 409
   rtlEdit: (p: string, l: string, c: string, op: "save" | "undo" | "redo", text = "", base?: string) =>
     req<RtlInfo>(`${L(p, l)}/c/${enc(c)}/rtl`, { op, text, ...(base ? { base } : {}) }),
+  // 404 when the library has no README.md
+  readme: (p: string, l: string) => req<ReadmeInfo>(`${L(p, l)}/readme`),
+  // the whole text; base: the sha it was edited from (null: creating it). 409 when it changed meanwhile, 403 read-only
+  readmeSave: (p: string, l: string, edit: { text: string; base: string | null; reason?: string | null }) =>
+    req<ReadmeStep>(`${L(p, l)}/readme`, { text: edit.text, base: edit.base, reason: edit.reason ?? null }),
+  // its log's undo / redo; sha null: undone back to no README
+  readmeStep: (p: string, l: string, op: "undo" | "redo") =>
+    req<ReadmeStep>(`${L(p, l)}/readme`, { op, text: "", base: null }),
   rtlLint: (p: string, l: string, c: string) => req<RtlLint>(`${L(p, l)}/c/${enc(c)}/rtl/lint`, {}),
   rtlSim: (p: string, lib: string, cell: string) => req<JobStatus>(`${P(p)}/rtl-sim`, { lib, cell }),
   intent: (p: string, l: string, c: string) => req<IntentView>(`${L(p, l)}/c/${enc(c)}/intent`),

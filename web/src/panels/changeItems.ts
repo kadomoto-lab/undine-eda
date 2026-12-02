@@ -32,9 +32,10 @@ export const tabViewOf = (view: string): ViewKind | "cell" =>
   view === "schematic" || view === "symbol" || view === "layout" || view === "rtl" ? view : "cell";
 
 export const viewLabel = (view: string): UiText =>
-  view === "schematic" || view === "symbol" || view === "layout" || view === "intent" || view === "flow" ? msg(`review:view.${view}`) : view;
+  view === "schematic" || view === "symbol" || view === "layout" || view === "intent" || view === "flow" || view === "readme" ? msg(`review:view.${view}`) : view;
 
-/** A flow configuration's text change (librelane.py FlowEditor): "" before is a new file, "" after a deleted one. */
+/** A flow configuration's or README's text change (librelane.py FlowEditor, readme.py): "" before is a new file, ""
+ * after a deleted one. */
 function flowMark(e: Effect): string {
   const [a, b] = (e.changes?.text ?? ["", ""]) as [string, string];
   return !a ? "+" : !b ? "−" : "~";
@@ -77,6 +78,7 @@ export function describeEffect(e: Effect): UiText {
       : msg("review:effect.dependencies");
   }
   if (e.k === "r" && e.id?.startsWith("flow:")) return msg("review:effect.flow", { mark: flowMark(e), file: e.file ?? e.id.slice(5) });
+  if (e.k === "r" && e.id === "readme") return msg("review:effect.readme", { mark: flowMark(e) });
   if (e.k === "o") {
     const [before, after] = (e.changes?.ports ?? [[], []]) as [string[], string[]];
     return msg("review:effect.portOrder", { before: before.join(", "), after: after.join(", ") });
@@ -99,6 +101,7 @@ function label(e: Effect, view: ViewKind, cell: string): UiText {
   if (e.k === "l") return msg("review:item.library", { lib: e.lib ?? "" });
   if (e.k === "o") return msg("review:item.portOrder");
   if (e.k === "r" && e.id?.startsWith("flow:")) return msg("review:item.flow", { name: e.id.slice(5) });
+  if (e.k === "r" && e.id === "readme") return msg("review:item.readme");
   const base = e.id_after ?? e.id ?? "";
   return e.k === "i" ? base : msg(e.k === "w" ? "review:item.wire" : "review:item.text", { id: base });
 }

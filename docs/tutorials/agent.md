@@ -202,6 +202,9 @@ through Undine's tools. A typical run looks like this; the names are the tools y
 6. `check_specs` again, now on its working copy: both specs are met.
 7. `run_checks`: DRC and LVS before and after the change. `inv` has no layout yet, so this checks only the schematic
    (its symbol against its ports).
+8. `set_readme`: it writes why it chose these widths into the `inv` section of `agentlib`'s
+   [library README](../guide/libraries.md#the-library-readme), in the same changeset: the decision, the trade-off and
+   your request in your words. The specs and the *must* constraint stay in the intent; the README holds the reasoning.
 
 Then Claude replies with a summary. For example (your wording and numbers may differ):
 
@@ -214,6 +217,7 @@ Both delay specs are now met in changeset cs-35ae0c ("Size inv for s1 and s2"):
 
 L stays 0.15 µm (c1). M1 = 3 µm gives a 65 ps rise, so 4 µm is the smallest pull-up on
 this grid; with M2 = 1.5 µm the two delays are within 1 ps (g1). Total width 5.5 µm (p1).
+README of agentlib: the inv section now records these choices and the widths rejected.
 Please review it in Undine; I cannot adopt it.
 ```
 
@@ -282,7 +286,8 @@ Check these parts:
 - **By object**: the two edits, `M1  W: 2 → 4` and `M2  W: 1 → 1.5`, each with the reason Claude gave
   (*"tplh 83 ps > 60 ps (s1): a wider pull-up"*). Click one to open its view and highlight it.
 - **By file**: the semantic diff of the branch, file by file: the schematic (`instance M1: W: 2 → 4`) and the netlist
-  view that follows it. This is exactly what adopting merges, including anything no operation recorded.
+  view that follows it, and `README.md` of `agentlib` when the agent wrote its reasoning there. This is exactly what
+  adopting merges, including anything no operation recorded.
 - **Checks**: here *No DRC / LVS checks available for these changes.*, because `inv` has no layout. With a layout, each
   check shows its result before and after the change; see [If the cell has a layout](#if-the-cell-has-a-layout).
 
@@ -418,6 +423,11 @@ Replace `demo`, `agentlib` and the cell names with yours.
 > Keep L at the minimum. Area matters more than speed beyond the spec." Add the delay specs with their own `.meas`
 > statements, so that `tb_inv` itself stays as it is.
 
+**Write down why** (into the library README, in a changeset):
+
+> In `demo`, update the `inv` section of the README of `agentlib`: why M1 is wider than M2, which widths you tried and
+> why you rejected them. Keep the other sections as they are.
+
 **Explore before you decide** (no changeset, nothing changes):
 
 > In `demo`, sweep `M1.W` from 2 to 6 µm and `M2.W` from 1 to 3 µm in `agentlib/inv` against its specs and show me the
@@ -443,6 +453,8 @@ Replace `demo`, `agentlib` and the cell names with yours.
 
 - The **design intent** (goals, preferences, constraints, specs with a testbench) is how you tell an agent what a cell
   is for. It works from it, and changes to it come back to you as proposals.
+- The **library README** holds the reasoning in prose, a section per cell; the agent updates it with its design
+  changes, and the intent keeps what can be checked.
 - An agent over MCP works through Undine's typed tools (`check_specs`, `sweep`, `open_changeset`,
   `set_instance_params`, `run_checks` ...) and only ever writes into a **changeset**.
 - Undine follows the agent live, and **Stop** is always one click away.

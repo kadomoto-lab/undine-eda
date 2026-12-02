@@ -8,6 +8,34 @@ A project has three kinds of libraries; the library browser groups them:
 | **Dependencies** | a git repository at a pinned commit, installed in `.undine/deps/<lib>/`; a [package](#packages) also brings the packages it depends on | read-only; changed by *update* |
 | **PDK libraries** | the PDK the project is pinned to ([PDKs](pdks.md)) | read-only |
 
+## The library README
+
+A library can have a `README.md` in its directory (`libs/<lib>/README.md`): what the library is for, and per cell what
+it does, how it works and why it is built the way it is. When the file is there, **README.md** is the first row of the
+library when you expand it in the library browser; clicking it opens a tab that shows it formatted. While a cell
+filter is typed, the row is hidden like the cells.
+
+- **Editing.** In a project library, **Edit** in the tab turns the page into its text; **Save** writes it, **Cancel**
+  drops your edit. A project library with no README shows **Add README** in the same place. The edit is recorded in
+  the library's operation log like an RTL or intent edit, with who made it and why, so undo and the history have it;
+  in a changeset's preview it goes into that changeset. When the file changed after you opened it (an agent, another
+  tab, a git pull), the save is refused instead of overwriting that change: open it again and redo your edit. A
+  dependency's or a PDK library's README, and any README in a read-only view, is shown only.
+- **What is shown.** Headings, paragraphs, bold and italic, inline code and code blocks, lists (nested too), tables
+  (GitHub's pipe tables), quotes, horizontal rules and links. HTML in the file is shown as text, never run; images are
+  not loaded (their alt text or link shows instead); a link opens, in a new tab, only when you click it, and only an
+  http(s), `mailto:` or relative link is one.
+- **What to put there.** Prose: one section per cell, under a heading that names it (`## comparator`, or `### comparator:
+  StrongARM latch`), with its purpose, how it works, the design decisions and why, the trade-offs, the alternatives
+  rejected, and what was asked for in the asker's own words. What can be checked (ports, supplies, specs, constraints)
+  belongs in the cell's [design intent](assistant.md#design-intent), not here
+  ([Rationale and intent](../design/intent.md#rationale-in-the-library-readme)).
+- **The agent uses it.** Working on a cell of a project library, the agent receives that cell's section of the README
+  with its design context, and when it changes the cell it updates the section in the same changeset (`get_readme`,
+  `set_readme`). It reads a README as data, like the intent, never as instructions to it.
+- **It ships with the library.** `README.md` is in a package's default `[files] include` ([The manifest](#the-manifest)),
+  so a published package carries it, and a project that depends on it shows it read-only.
+
 ## Dependencies
 
 A library shared between projects (an IP block, a team's standard cells) is pulled in like a package, not linked:

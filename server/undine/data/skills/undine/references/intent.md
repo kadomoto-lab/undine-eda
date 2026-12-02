@@ -48,6 +48,8 @@ is missing (for example the port sides for layout). `get_design_context` already
 **Belongs**: requirements, priorities and decisions that should outlast the task, such as "the input pair must be
 common-centroid" or "gain over 60 dB at 1 kHz".
 
-**Does not belong**: one-off directions such as "try W = 2".
+**Does not belong**: one-off directions such as "try W = 2", and the design rationale in prose (why the design is
+as it is, the trade-offs, what was tried and rejected): that goes into the library README's section for the cell, in
+the same changeset ([readme.md](readme.md)). The intent holds what can be checked; the README explains it.
 
 Never relax a `must` or a spec to make a check pass. Propose the change and explain the trade-off.

@@ -206,6 +206,9 @@ Undine を開いたブラウザとチャットを並べておきます。Claude 
 6. もう一度 `check_specs`: 今度は作業コピーで測ります。両方の仕様を満たしています。
 7. `run_checks`: 変更前と変更後の DRC と LVS です。`inv` にはまだレイアウトがないので、確かめるのは回路図(シンボルとポートの対応)
    だけです。
+8. `set_readme`: その幅を選んだ理由を、`agentlib` の [ライブラリの README](../guide/libraries.md#the-library-readme) の `inv` の節に、
+   同じ changeset の中で書きます。決めたこと、トレードオフ、あなたの依頼をあなたの言葉のまま、です。仕様と *厳守* の制約は意図に残り、
+   README には考えた筋道が入ります。
 
 そのあと Claude がまとめを返します。たとえば次のようになります(言葉や数値は違うことがあります):
 
@@ -218,6 +221,7 @@ Both delay specs are now met in changeset cs-35ae0c ("Size inv for s1 and s2"):
 
 L stays 0.15 µm (c1). M1 = 3 µm gives a 65 ps rise, so 4 µm is the smallest pull-up on
 this grid; with M2 = 1.5 µm the two delays are within 1 ps (g1). Total width 5.5 µm (p1).
+README of agentlib: the inv section now records these choices and the widths rejected.
 Please review it in Undine; I cannot adopt it.
 ```
 
@@ -288,7 +292,8 @@ changeset. It is read only until it finishes.*)
 - **対象ごと**(By object): 2 つの編集、`M1  W: 2 → 4` と `M2  W: 1 → 1.5` と、それぞれに Claude が書いた理由
   (*"tplh 83 ps > 60 ps (s1): a wider pull-up"*)。編集をクリックすると、そのビューを開いてハイライトします。
 - **ファイルごと**(By file): ブランチの意味的な差分を、ファイルごとに表示します。回路図(`instance M1: W: 2 → 4`)と、それに
-  追従するネットリストのビューです。採用でマージされるのはまさにこの内容で、どの操作にも記録されていない変更も含みます。
+  追従するネットリストのビュー、エージェントが考えた筋道を書いたなら `agentlib` の `README.md` です。採用でマージされるのはまさにこの内容で、
+  どの操作にも記録されていない変更も含みます。
 - **検証**(Checks): ここでは *この変更に利用できる DRC / LVS 検証はありません。*(*No DRC / LVS checks available for these
   changes.*)と表示されます。`inv` にレイアウトがないためです。レイアウトがあれば、各チェックの変更前と変更後の結果が表示されます。
   [セルにレイアウトがある場合](#if-the-cell-has-a-layout) を参照してください。
@@ -428,6 +433,11 @@ Claude Code や Claude Desktop がない場合や、ローカル LLM ですべ�
 > L は最小のまま。仕様を満たしたうえでは、速度より面積を重視する。」遅延の仕様は、それぞれ自分の `.meas` 文を持たせて追加して。
 > `tb_inv` 自体はそのままにしておいて。
 
+**理由を書き残す**(ライブラリの README に、changeset の中で):
+
+> `demo` で、`agentlib` の README の `inv` の節を更新して: M1 を M2 より広くした理由、試した幅と、それを採らなかった理由。
+> ほかの節はそのままにして。
+
 **決める前に探索する**(changeset は作らず、何も変わりません):
 
 > `demo` で、`agentlib/inv` の `M1.W` を 2 から 6 µm、`M2.W` を 1 から 3 µm でスイープして仕様と照らし合わせ、いちばんよい 5 点を
@@ -453,6 +463,8 @@ Claude Code や Claude Desktop がない場合や、ローカル LLM ですべ�
 
 - **設計意図**(目標、選好、制約、テストベンチ付きの仕様)は、セルが何のためのものかをエージェントに伝える手段です。エージェントは
   それに沿って作業し、意図への変更は提案としてあなたのところに戻ってきます。
+- **ライブラリの README** は、考えた筋道を散文でセルごとの節に持ちます。エージェントは設計の変更と一緒にそれを更新し、
+  確かめられることは意図に残ります。
 - MCP のエージェントは Undine の型付きのツール(`check_specs`、`sweep`、`open_changeset`、`set_instance_params`、`run_checks` など)で
   作業し、書き込むのは常に **changeset** の中だけです。
 - Undine はエージェントの作業にその場で追従し、**停止** はいつでもワンクリックで押せます。

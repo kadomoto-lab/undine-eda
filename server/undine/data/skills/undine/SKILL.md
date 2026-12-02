@@ -73,6 +73,10 @@ writer's runs are. Do not `open_changeset id=...` a changeset you only verify.
 - **Work from the intent.** Never relax a `must` constraint or a spec on your own: propose it, and say so.
 - **Record lasting requirements.** When the user states one (a requirement or priority, not a one-off "try W = 2"),
   record it with `add_intent` and quote their words in `request`.
+- **Write down why, in the library README.** The design rationale is prose in `libs/<lib>/README.md`, a section per
+  cell; the intent keeps the checkable data. After a design change, update the cell's section in the same changeset
+  (`edit_readme(...)` / `set_readme(...)`; keep what is there), and say in your summary what you changed in it:
+  [readme.md](references/readme.md).
 - **The netlist is the truth for connectivity; the drawing shows it.** Read `get_netlist`. Tools that place devices
   without coordinates put them in free space and leave connections *pending* (a ratsnest) rather than redrawing what
   a person drew.
@@ -96,6 +100,7 @@ writer's runs are. Do not `open_changeset id=...` a changeset you only verify.
 | Schematic: devices, wires, nets, the netlist view, re-wiring and rearranging, symbols and port order | [schematic.md](references/schematic.md) |
 | Layout: schematic-driven devices, terminals, routes, vias, taps and guard rings, shapes, labels | [layout.md](references/layout.md) |
 | Design intent: cell and view intent, ports, supplies, specs | [intent.md](references/intent.md) |
+| Design rationale: the library README, a section per cell | [readme.md](references/readme.md) |
 | DRC / LVS, parasitic extraction, ngspice simulation (also post-layout) | [verification.md](references/verification.md) |
 | Specs, sweeps, corners, sizing against the intent | [specs.md](references/specs.md) |
 | RTL, Verilator and LibreLane | [rtl.md](references/rtl.md) |

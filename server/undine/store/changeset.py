@@ -1953,7 +1953,7 @@ class Changesets:
         views: dict[tuple[str, str | None, str], dict] = {}
         for lib, r in self._all_records(meta):
             head = r["gseq"]
-            if r.get("view") in ("schematic", "symbol", "layout", "intent", "rtl", "flow"):
+            if r.get("view") in ("schematic", "symbol", "layout", "intent", "rtl", "flow", "readme"):
                 key = (lib, r.get("cell"), r["view"])
                 views[key] = {"lib": lib, "cell": r.get("cell"), "view": r["view"], "gseq": head}
             elif r["op"] == "restore":
@@ -3966,12 +3966,12 @@ class Changesets:
     @contextmanager
     def _project_locked(self, project: str, extra=()):
         """Holds what writes the project's files while a merge goes into it (as symbolsync does for a symbol edit), in
-        one order: the editors (of every schematic, symbol, intent and RTL file of its libraries, of the intent and
-        RTL files `extra` (paths from the project directory: those the merge may add) names, and those open: an
+        one order: the editors (of every schematic, symbol, intent, RTL and README file of its libraries, of the intent,
+        RTL and README files `extra` (paths from the project directory: those the merge may add) names, and those open: an
         intent or RTL edit asks the server for its editor, which is then this one, held), its layouts (open, or with a
         journal: the merge may save them; given as {lib: LayoutDB}), the netlists' lock (the watcher reads a
         schematic changed on disk under it and then writes a log), its logs, by path."""
-        from undine.design import intent as intentmod, rtl
+        from undine.design import intent as intentmod, readme as readmemod, rtl
         prj = self.srv.project(project)
         d = prj.path
         libs = _lib_dirs(prj)                               # the project's own: never read-only
@@ -3983,6 +3983,8 @@ class Changesets:
                 editors[ed.path] = ed
             views |= {(lib, f.name[:-len(intentmod.SUFFIX)], "intent") for f in lib_dir.glob(f"*{intentmod.SUFFIX}")}
             views |= {(lib, f.stem, "rtl") for f in rtl.sources(lib_dir)}
+            if readmemod.exists(lib_dir):
+                views.add((lib, "", "readme"))
         for rel in extra:
             f = d / rel
             lib = next((n for n, p in libs.items() if f.parent == p), None)
@@ -3990,8 +3992,13 @@ class Changesets:
                 views.add((lib, f.name[:-len(intentmod.SUFFIX)], "intent"))
             elif lib is not None and f.suffix in rtl.SUFFIXES:
                 views.add((lib, f.stem, "rtl"))
+            elif lib is not None and f.name == readmemod.FILE:
+                views.add((lib, "", "readme"))
         for lib, cell, view in sorted(views):
             try:
+                if view == "readme":                        # the library's own: a README POST asks for this one
+                    self.srv.readme_editor(project, lib)
+                    continue
                 self.srv.editor(project, lib, cell, view)    # made (and kept) by the server, as an edit gets it
             except (ValueError, KeyError):
                 continue                                    # no cell name

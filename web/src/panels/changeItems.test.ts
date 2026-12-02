@@ -243,6 +243,23 @@ describe("a flow configuration in the review", () => {
   });
 });
 
+describe("a library README in the review", () => {
+  const rd = (a: string, b: string): Effect => ({ k: "r", id: "readme", do: "mod", file: "README.md", changes: { text: [a, b] } });
+
+  it("labels a README change as the library's README.md, in en and ja", async () => {
+    const items = group(op([rd("", "# l\n")], "why top is so", { view: "readme", cell: null }));
+    expect(items).toHaveLength(1);
+    expect(resolveText(items[0].label)).toBe("library README.md");
+    expect(resolveText(describeEffect(items[0].effects[0]))).toBe("+ library README.md");
+    expect(resolveText(describeEffect(rd("a", "b")))).toBe("~ library README.md");
+    try {
+      await setLocale("ja");
+      expect(resolveText(items[0].label)).toBe("ライブラリの README.md");
+      expect(resolveText(describeEffect(rd("a", "")))).toBe("− ライブラリの README.md");
+    } finally { await setLocale("en"); }
+  });
+});
+
 describe("schematic re-drawing in the review", () => {
   const order = (a: string[], b: string[], ia: string[], ib: string[]): Effect =>
     ({ k: "o", id: "ports", id_after: "ports", do: "mod", changes: { order: [ia, ib], ports: [a, b] } });

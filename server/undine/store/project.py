@@ -136,7 +136,8 @@ class Library:
 
     def public(self) -> dict:
         return {"name": self.name, "readonly": self.readonly, "origin": self.origin,
-                "has_layout": self.has_layout(), **({"version": self.version} if self.version else {}),
+                "has_layout": self.has_layout(), "readme": (self.path / "README.md").is_file(),
+                **({"version": self.version} if self.version else {}),
                 "package": self.package, "direct": self.direct, "via": list(self.via)}
 
 

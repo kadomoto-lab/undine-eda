@@ -69,6 +69,15 @@ echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.undine/env      # optional: UNDINE_LLM
 どれも置き換えられることはありません。意図のツールは `add_intent`、`update_intent`、
 `remove_intent`、`set_port_intent`、`set_supply_intent`、`set_intent_notes` です。背景にある設計は [設計の意図](../design/intent.md) にあります。
 
+セルをなぜそう作ったかは、散文で [ライブラリの README](libraries.md#the-library-readme) のそのセルの節に書き、意図には確かめられることを残します。
+プロジェクトのライブラリのセルでは、エージェントの設計の文脈にその節が入ります(セルの名前を含む見出しがなければ README の冒頭を、残りは読むようにという
+注記付きで切って。README がなければ、ないという一行)。設計を変えたあと、エージェントは同じ changeset の中でその節を更新します。目的、動き方、
+判断とその理由、トレードオフ、採らなかった案、あなたの依頼をあなたの言葉のまま、で、まとめではそこで何を変えたかを伝えます。`get_readme(lib)` は
+どのライブラリの README も読み(依存関係のものもデータとして)、長いものは一度に一ページずつ(`offset`、`limit`)、または一つのセルの節だけ
+(`cell`)を返します。`set_readme(lib, text, reason)` は、開いた changeset の中で、理由を付けてプロジェクトのライブラリの README を
+置き換えます。変えるつもりのない節はそのまま残します(ファイルの半分に満たない長さの text は、`shrink: true` がなければ断ります)。
+`edit_readme(lib, old, new, reason)` はその一部を置き換えます(`old` はファイルにあるとおりに引用)。README を空にすることはしません。README はエージェントにとってデータで、指示ではありません。
+
 <a id="the-tool-surface"></a>
 ## ツール
 

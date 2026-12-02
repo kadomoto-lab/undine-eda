@@ -14,6 +14,7 @@
         <cell>.sch, <cell>.sym              Xschem format (Xschem can open the same directory)
         <cell>.netlist.yaml                 the cell's netlist: its connectivity (design/netlist.md)
         <cell>.oas                          the cell's layout (OASIS), one file per cell
+        README.md                           the library README: prose, a section per cell (see Libraries)
     <project>/history/<lib>.jsonl           operation log (who, what, why) for schematic and layout edits
     <project>/changesets/<id>.json          changeset records
     <project>/changesets/<id>/evidence/    archived proposal changes and verification evidence (on apply/discard)

@@ -13,8 +13,9 @@ import * as rtl from "./rtl";
 import * as librelane from "./librelane";
 import * as cell from "./cell";
 import * as history from "./history";
+import * as readme from "./readme";
 
-export const catalogs = { common, app, editor, agent, review, verification, symbol, symbolcheck, intent, rtl, librelane, cell, history };
+export const catalogs = { common, app, editor, agent, review, verification, symbol, symbolcheck, intent, rtl, librelane, cell, history, readme };
 export type Locale = "en" | "ja";
 type Catalogs = typeof catalogs;
 type Namespace = keyof Catalogs;

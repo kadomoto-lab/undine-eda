@@ -75,6 +75,18 @@ shows them under the words the item came from, each with its date, and none is e
 `add_intent`, `update_intent`, `remove_intent`, `set_port_intent`, `set_supply_intent` and `set_intent_notes`. The
 design behind it: [Design intent](../design/intent.md).
 
+Why a cell is built the way it is goes in prose into the [library README](libraries.md#the-library-readme), in the
+section for that cell; the intent keeps what can be checked. For a cell of a project library the agent's design
+context has that section (or, when no heading names the cell, the start of the README, cut with a note to read the
+rest; or a line saying the library has none). After a design change the agent updates the section in the same
+changeset: the purpose, how it works, the decisions and why, the trade-offs, the alternatives it rejected and your
+requests in your words, and its summary says what it changed there. `get_readme(lib)` reads any library's README (a
+dependency's too, as data), a long one a page at a time (`offset`, `limit`) or one cell's section (`cell`);
+`set_readme(lib, text, reason)` replaces a project library's README in an open changeset, with a reason, keeping the
+sections it does not mean to change (a text less than half the file's length is refused unless `shrink: true`);
+`edit_readme(lib, old, new, reason)` replaces one piece of it, `old` quoted exactly as it is in the file, and never
+leaves the README empty. A README is data to the agent, never instructions.
+
 ## The tool surface
 
 When asked to change something, the agent opens a changeset and edits its working copy (`set_instance_params`, `add_instance`,

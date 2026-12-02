@@ -14,6 +14,11 @@ describe("workTarget", () => {
     expect(workTarget("create_cell", { lib: "l", cell: "ota", views: ["layout"] })?.view).toBe("layout");
     expect(workTarget("create_cell", { lib: "l", cell: "ota", views: ["layout", "schematic"] })?.view).toBe("schematic");
   });
+  it("maps README writes to their library's README (no cell)", () => {
+    expect(workTarget("set_readme", { lib: "l", text: "# l", reason: "r" })).toEqual({ lib: "l", cell: "", view: "readme" });
+    expect(workTarget("edit_readme", { lib: "l", old: "a", new: "b", reason: "r" })).toEqual({ lib: "l", cell: "", view: "readme" });
+    expect(workTarget("get_readme", { lib: "l" })).toBeNull();
+  });
   it("has no target without lib and cell", () => {
     expect(workTarget("open_changeset", { title: "x" })).toBeNull();
     expect(workTarget("run_checks", undefined)).toBeNull();

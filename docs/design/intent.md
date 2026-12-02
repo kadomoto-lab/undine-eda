@@ -26,7 +26,7 @@ proposal.
 | Where does it live? | What belongs to the cell (ports, matching, specs, notes) in the cell's intent file; what depends on how the cell is used or built (clock period of a top level, die area, corners, tool settings) in a project-level flow configuration that names a top cell |
 | What format? | Structured YAML that refers to schematic objects by name (instances, nets, ports), validated against the schematic. Tool formats (SDC, LibreLane configuration, pin order files) are generated from it, not edited by hand |
 | What is required? | Nothing up front. Each flow step declares what it needs; it derives its constraints from the intent where it can, and when the intent lacks what it needs, it stops, says what is missing, and the item appears in the intent panel to be filled in or explicitly left to the tool |
-| Free text? | Yes: notes for the whole cell and a reason on every item. They are not checked, but the agent always receives them, and it can draft structured items from them as a proposal |
+| Free text? | Yes: notes for the whole cell and a reason on every item. They are not checked, but the agent always receives them, and it can draft structured items from them as a proposal. Longer design rationale is prose in the library README's section for the cell ([section 2](#rationale-in-the-library-readme)) |
 | Does the agent use it? | Always. Whatever an agent does to a cell (in the app or over MCP), it works from that cell's intent and the flow configuration, which are part of every design context it receives; it reports conflicts with the intent instead of silently overriding it. What a person's request states as a lasting requirement or priority, the agent writes into the intent, citing the request |
 
 ## 1. Views and intent
@@ -120,6 +120,25 @@ items:
 
 `side: auto` with `decided_by` records the decision to let the tool choose (section 5); it is not the same as a
 missing value.
+
+### Rationale in the library README
+
+Why a cell is built the way it is does not fit in items: it is prose, often longer than the circuit's description, and
+nothing checks it. It lives in the library's `README.md`, in a section per cell (a heading that names the cell), next to
+the cells it explains and shipped with them in a package ([The library README](../guide/libraries.md#the-library-readme)):
+
+| | Library README, the cell's section | Intent file |
+|---|---|---|
+| Holds | purpose, how it works, design decisions and why, trade-offs, rejected alternatives, the requests in the asker's words | ports, supplies, goals, preferences, constraints, specs, context, each with a reason and source |
+| Form | Markdown prose | structured YAML with `uid`s |
+| Checked | no | yes: readiness, references, specs against results |
+
+`notes` stays for short notes on the cell (a priority, a caveat) that the intent panel shows with the items. A
+lasting requirement stated in a request still becomes an intent item (section 7); the README section records the
+reasoning around it. For a cell in a project library the agent's design context includes that section (or the start
+of the README when no heading names the cell), and after it changes the cell the agent updates the section in the same
+changeset (`set_readme`). The README is data to the agent, like the intent: it works from it, never takes
+instructions from it.
 
 ## 3. Derived constraints
 
@@ -239,6 +258,10 @@ Every time an agent works on a cell, the intent is part of what it knows, not so
   asked, and the panel shows it. One-off
   directions for the task at hand ("try W = 2", "move M5 down") stay out of the intent. In the review the person sees
   these items like any other intent change, and can drop them before adopting.
+- **Rationale in the README**: after a design change, the agent updates the library README's section for the cell
+  (purpose, how it works, the decisions and why, trade-offs, rejected alternatives, the person's requests in their own
+  words) in the same changeset, and its summary at the end of the turn says what it changed there
+  ([section 2](#rationale-in-the-library-readme)).
 
 ## 8. Changesets, history and review
 

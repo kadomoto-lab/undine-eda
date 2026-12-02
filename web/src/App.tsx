@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Bot, Box, ChevronDown, ChevronRight, CircuitBoard, Cpu, Download, FileCode2, FileUp, FolderPlus, GitBranch, GitPullRequestArrow, LayoutDashboard, Library, Loader2, Lock, Package, PackagePlus, Plus, RefreshCw, Search, Shapes, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
+import { AlertTriangle, BookOpen, Bot, Box, ChevronDown, ChevronRight, CircuitBoard, Cpu, Download, FileCode2, FileUp, FolderPlus, GitBranch, GitPullRequestArrow, LayoutDashboard, Library, Loader2, Lock, Package, PackagePlus, Plus, RefreshCw, Search, Shapes, ShieldAlert, ShieldCheck, Trash2, X } from "lucide-react";
 import { tabViewOf, type ChangeItem } from "./panels/changeItems";
 import type { GitStatus, LiveWriter, SymbolAffectedView, Writer } from "./api";
 import { api, keptCopies, ChatImage, CellInfo, ChangesetMerge, DepsStatus, LibraryInfo, PdkInfo, ProbeResult, ProjectInfo, ToolRecord, ViewKind } from "./api";
@@ -19,6 +19,7 @@ import { GitCellMark, GitGroupMark, HistoryPanel } from "./panels/HistoryPanel";
 import { cellGit, cellIndex, groupGit, libraryCount, libraryGit } from "./panels/gitItems";
 import { SchematicView } from "./editors/SchematicView";
 import { RtlView } from "./editors/RtlView";
+import { README, ReadmeView } from "./editors/ReadmeView";
 import { SymbolEditor } from "./editors/SymbolEditor";
 import { CellOverview } from "./editors/CellOverview";
 import { SymbolCheckPanel } from "./panels/SymbolCheckPanel";
@@ -26,7 +27,8 @@ import { ask, confirmDialog, DialogHost, validName, type Field } from "./dialog"
 import { RowSplitter, Splitter, TabStrip } from "./layout";
 import { apiErrorText, joinText, msg, resolveText, useI18n, type UiText } from "./i18n";
 
-type TabView = ViewKind | "cell";      // "cell": the cell page (its intent on top, its views under it)
+// "cell": the cell page (its intent on top, its views under it); "readme": its library's README.md (its cell "")
+type TabView = ViewKind | "cell" | "readme";
 
 interface Tab {
   id: string;
@@ -42,7 +44,9 @@ interface Toast {
   kind: "error" | "info";
 }
 
-const VIEW_ICON = { schematic: CircuitBoard, symbol: Shapes, rtl: FileCode2, layout: Box, cell: LayoutDashboard } as const;
+const VIEW_ICON = { schematic: CircuitBoard, symbol: Shapes, rtl: FileCode2, layout: Box, cell: LayoutDashboard, readme: BookOpen } as const;
+/** What a tab is of: its cell, or README.md for a library's README. */
+const tabName = (t: { cell: string; view: TabView }) => (t.view === "readme" ? README : t.cell);
 type ImportView = "schematic" | "symbol" | "layout";
 const VIEW_SHORT = { schematic: "sch", symbol: "sym", rtl: "rtl", layout: "lay" } as const;
 
@@ -123,8 +127,11 @@ function hashProject(): string | null {
   return m ? decodeURIComponent(m[1]) : null;
 }
 
-// Deep link: #/p/<project>/o/<lib>/<cell>/<view>[?panel=...] opens that view.
+// Deep link: #/p/<project>/o/<lib>/<cell>/<view>[?panel=...] opens that view, #/p/<project>/o/<lib>/readme the
+// library's README.
 export function hashOpen(): { lib: string; cell: string; view: TabView } | null {
+  const r = location.hash.match(/^#\/p\/[^/]+\/o\/([^/]+)\/readme\/?(?:$|\?)/);
+  if (r) return { lib: decodeURIComponent(r[1]), cell: "", view: "readme" };
   const m = location.hash.match(/^#\/p\/[^/]+\/o\/([^/]+)\/([^/]+)\/(schematic|symbol|rtl|layout|cell)/);
   return m ? { lib: decodeURIComponent(m[1]), cell: decodeURIComponent(m[2]), view: m[3] as TabView } : null;
 }
@@ -135,7 +142,7 @@ export const hashPanel = () => hashParam("panel");
 
 // ---- a changeset adopted or reverted: the files its merge wrote (its "paths", from the project directory) and the open
 // tabs that show them, which read them again (server/undine/vcs/history.py places a file the same way)
-type FileKind = ViewKind | "intent" | "netlist";
+type FileKind = ViewKind | "intent" | "netlist" | "readme";
 const FILE_KINDS: [FileKind, string][] = [["intent", ".intent.yaml"], ["netlist", ".netlist.yaml"], ["schematic", ".sch"],
   ["symbol", ".sym"], ["layout", ".oas"], ["rtl", ".sv"], ["rtl", ".v"]];
 /** A written file: its library (its directory's name when that names one; null: it may be any), its cell (null: a
@@ -145,6 +152,7 @@ function writtenFile(path: string, libs: readonly string[]): Written | null {
   const parts = path.split("/");
   const name = parts[parts.length - 1], dir = parts[parts.length - 2] ?? "";
   if (dir === "history" && name.endsWith(".jsonl")) return { lib: name.slice(0, -".jsonl".length), cell: null, kind: "log" };
+  if (name === README) return libs.includes(dir) ? { lib: dir, cell: "", kind: "readme" } : null;   // not the project's own
   for (const [kind, suffix] of FILE_KINDS) {
     if (!name.endsWith(suffix) || name.length === suffix.length) continue;
     let cell = name.slice(0, -suffix.length);
@@ -155,9 +163,10 @@ function writtenFile(path: string, libs: readonly string[]): Written | null {
 }
 /** Whether a tab shows a written file: its cell's file of its view or its intent (every view has its intent panel); a
  * schematic also the symbols it places, a layout any layout file (its hierarchy) or its library's log (its journal);
- * the cell page any file of its cell. */
+ * the cell page any file of its cell; a README tab its library's README.md. */
 function showsFile(t: Tab, w: Written): boolean {
   const lib = w.lib === null || w.lib === t.lib;
+  if (t.view === "readme" || w.kind === "readme") return t.view === "readme" && w.kind === "readme" && lib;
   if (w.kind === "log") return t.view === "layout" && lib;
   if ((t.view === "layout" && w.kind === "layout") || (t.view === "schematic" && w.kind === "symbol")) return true;
   return lib && w.cell === t.cell && (t.view === "cell" || w.kind === t.view || w.kind === "intent");
@@ -365,7 +374,8 @@ export function App() {
     if ((open ?? !expanded.has(lib)) && !cells[lib]) loadCells(lib).catch((e) => toast(apiErrorText(e), "error"));
   };
 
-  const openView = useCallback((lib: string, cell: string, view: TabView) => {
+  const openView = useCallback((lib: string, cell: string | null, view: TabView) => {
+    if (view === "readme" || cell === null) cell = "";     // the README is its library's (logged with no cell)
     const id = `${lib}/${cell}/${view}`;
     setTabs((t) => (t.some((x) => x.id === id) ? t : [...t, { id, lib, cell, view }]));
     setActiveId(id);
@@ -380,7 +390,7 @@ export function App() {
   const closeTab = async (id: string) => {
     const t = tabs.find((x) => x.id === id);
     if (t?.dirty && !(await confirmDialog({ title: msg("app:tabs.close"), okLabel: msg("common:actions.close"), danger: true,
-      message: msg("app:tabs.unsaved", { lib: t.lib, cell: t.cell }) }))) return;
+      message: msg("app:tabs.unsaved", { lib: t.lib, cell: tabName(t) }) }))) return;
     const i = tabs.findIndex((x) => x.id === id);
     const n = tabs.filter((x) => x.id !== id);
     setTabs(n);
@@ -545,6 +555,7 @@ export function App() {
     // an added object only exists in the proposal, a removed one only in the confirmed design
     const want = it.kind === "add" ? preview : it.kind === "del" ? realProject : project;
     const switched = switchProject(want);
+    if ((it.view as string) === "readme") { setProbe(null); openView(it.lib, "", "readme"); return; }
     if (!it.cell) { setProbe(null); return; }        // a library made: no view of a cell to show
     // an intent entry or a flow configuration has no view tab of its own: the cell page shows both
     const tabView = tabViewOf(it.view);
@@ -573,7 +584,9 @@ export function App() {
     }
     if (targets.length) w.last = targets[targets.length - 1];
     // only the views of the cells that changed reload (all of them when that is not known)
-    const hit = (t: Tab) => !targets.length || targets.some((x) => x.lib === t.lib && x.cell === t.cell);
+    // a README tab: what changed its library and no cell (the README is the library's)
+    const hit = (t: Tab) => !targets.length || targets.some((x) => x.lib === t.lib && (t.view === "readme"
+      ? !x.cell || x.view === "readme" : x.cell === t.cell));
     setTabNonce((n) => Object.fromEntries([...Object.entries(n), ...tabs.filter(hit).map((t) => [t.id, (n[t.id] ?? 0) + 1])]));
     if (!switched && project === preview) new Set(targets.map((x) => x.lib)).forEach((l) => loadCells(l).catch(() => {}));
     refreshChanges();
@@ -716,7 +729,7 @@ export function App() {
       const paths = merge?.paths;
       const written = (t: Tab) => paths ? paths.filter((p) => { const w = writtenFile(p, libs); return !!w && showsFile(t, w); }) : null;
       const hit = tabsNow.current.map((t) => ({ t, files: written(t) })).filter((x) => !x.files || x.files.length);
-      const holds = (t: Tab) => (t.view === "rtl" && !!t.dirty) || (t.view === "cell" && unsavedYaml(panes.current.get(t.id)));
+      const holds = (t: Tab) => ((t.view === "rtl" || t.view === "readme") && !!t.dirty) || (t.view === "cell" && unsavedYaml(panes.current.get(t.id)));
       const bump = (n: Record<string, number>, ts: Tab[]) => ({ ...n, ...Object.fromEntries(ts.map((t) => [t.id, (n[t.id] ?? 0) + 1])) });
       const kept = hit.filter((x) => holds(x.t)), read = hit.map((x) => x.t).filter((t) => !holds(t));
       setTabNonce((n) => bump(n, read.filter((t) => t.view !== "cell")));
@@ -740,7 +753,7 @@ export function App() {
   // nothing is lost), since clean may mean its text is the one it loaded before the merge (the edits undone) rather
   // than saved (its file had not changed after all)
   useEffect(() => {
-    const clean = tabs.filter((t) => merged[t.id] && t.view === "rtl" && !t.dirty).map((t) => t.id);
+    const clean = tabs.filter((t) => merged[t.id] && (t.view === "rtl" || t.view === "readme") && !t.dirty).map((t) => t.id);
     const gone = [...clean, ...Object.keys(merged).filter((id) => !tabs.some((x) => x.id === id))];
     if (clean.length) setTabNonce((n) => ({ ...n, ...Object.fromEntries(clean.map((id) => [id, (n[id] ?? 0) + 1])) }));
     if (gone.length) setMerged((m) => Object.fromEntries(Object.entries(m).filter(([id]) => !gone.includes(id))));
@@ -1373,7 +1386,7 @@ export function App() {
               onProposed={() => { setReloadNonce((n) => n + 1); refreshChanges(); setTurnRunning(false); }} onTurnWork={onTurnWork}
               follow={work.current && turnRunning ? { paused: followPaused, onPause: () => setFollowPaused(true), onResume: resumeFollow } : undefined}
               focusNonce={chatFocus} docked onReview={(id) => { setReviewId(id); setShowChanges(false); }}
-              target={active && active.view !== "symbol" ? { lib: active.lib, cell: active.cell, view: active.view } : null} />
+              target={active && active.view !== "symbol" && active.view !== "readme" ? { lib: active.lib, cell: active.cell, view: active.view } : null} />
             <RowSplitter />
           </>)}
         <nav className="libbrowser">
@@ -1396,6 +1409,18 @@ export function App() {
                   const plain = cs.filter((c) => !c.device), devices = cs.filter((c) => c.device);
                   const devicesOpen = deviceFolds.has(l.name) || !!filter || (active?.lib === l.name && devices.some((c) => c.name === active.cell));
                   const devicesGit = devices.length ? groupGit(gitCells, l.name, devices.map((c) => c.name)) : null;     // folded: one marker
+                  // the library's README.md first (a writable library without one: Add README); a search shows cells only
+                  const readmeRow = (l: LibraryInfo) => filter ? null : l.readme ? (
+                    <div className={`cellrow readmerow ${active?.lib === l.name && active.view === "readme" ? "cur" : ""}`}>
+                      <BookOpen size={13} className="dim" />
+                      <span className="cellname" title={t("readme:open")} onClick={() => openView(l.name, "", "readme")}>{README}</span>
+                    </div>
+                  ) : !l.readonly && !previewReadonly ? (
+                    <div className="cellrow readmerow readmeadd">
+                      <Plus size={13} className="dim" />
+                      <span className="cellname dim" title={t("readme:addHint")} onClick={() => openView(l.name, "", "readme")}>{t("readme:add")}</span>
+                    </div>
+                  ) : null;
                   const cellRow = (c: CellInfo) => (
                     <div key={c.name} className={`cellrow ${active?.lib === l.name && active.cell === c.name ? "cur" : ""}`}
                       onDoubleClick={() => openView(l.name, c.name, c.device ? c.views[0] : "cell")}>
@@ -1442,6 +1467,7 @@ export function App() {
                       </div>
                       {open && (
                         <div className="cells">
+                          {readmeRow(l)}
                           {!cells[l.name] && <div className="empty">{t("common:state.loading")}</div>}
                           {cells[l.name] && !cs.length && <div className="empty">{t("app:cell.empty")}</div>}
                           {plain.slice(0, 600).map(cellRow)}
@@ -1478,7 +1504,7 @@ export function App() {
                 <div key={t.id} className={`tab ${t.id === activeId ? "on" : ""}`} onClick={() => activateTab(t.id)}
                   onAuxClick={(e) => { if (e.button === 1) closeTab(t.id); }}>
                   <Icon size={13} className={`tv-${t.view}`} />
-                  <span className="dim">{t.lib}/</span>{t.cell}
+                  <span className="dim">{t.lib}/</span>{tabName(t)}
                   {t.dirty ? <span className="dirty" /> : null}
                   <button className="tabx" onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}><X size={12} /></button>
                 </div>
@@ -1488,7 +1514,7 @@ export function App() {
           {active && project && merged[active.id]?.project === project && (
             <div className="note warnnote stale tabnotice" style={{ margin: 0 }} title={merged[active.id].files.join("\n") || undefined}>
               <AlertTriangle size={13} />
-              <span className="grow">{t(merged[active.id].action === "revert" ? "app:merged.revert" : "app:merged.apply", { lib: active.lib, cell: active.cell })}</span>
+              <span className="grow">{t(merged[active.id].action === "revert" ? "app:merged.revert" : "app:merged.apply", { lib: active.lib, cell: tabName(active) })}</span>
               <button className="ghost" onClick={() => reloadMerged(active)}>{t("app:merged.reload")}</button>
               <button className="icon" title={t("app:merged.hide")} onClick={() => dropMerged(active.id)}><X size={13} /></button>
             </div>
@@ -1524,6 +1550,11 @@ export function App() {
                     onOpenSchematic={() => openView(t.lib, t.cell, "schematic")}
                     onOpenCell={(c) => openView(t.lib, c, "layout")}
                     onDirty={(d) => { setTabs((ts) => ts.map((x) => (x.lib === t.lib && x.view === "layout" ? { ...x, dirty: d } : x))); gitSoon(!d); }}
+                    toast={toast} />
+                ) : t.view === "readme" ? (
+                  <ReadmeView project={project} lib={t.lib} readonly={!!libInfo(t.lib)?.readonly || previewReadonly}
+                    onDirty={(d) => setTabs((ts) => ts.map((x) => (x.id === t.id ? { ...x, dirty: d } : x)))}
+                    onSaved={() => { loadProject(project).catch(() => {}); gitSoon(true); }}
                     toast={toast} />
                 ) : t.view === "rtl" ? (
                   <RtlView project={project} lib={t.lib} cell={t.cell} active={t.id === activeId}
@@ -1591,7 +1622,7 @@ export function App() {
       )}
       {showHistory && project && (
         <HistoryPanel project={project} status={git} error={gitError} tick={gitTick}
-          cell={active ? { lib: active.lib, cell: active.cell } : null} cellViews={cellViews} wantCells={wantCells}
+          cell={active && active.view !== "readme" ? { lib: active.lib, cell: active.cell } : null} cellViews={cellViews} wantCells={wantCells}
           onStatus={setGit} onRefresh={refreshGit} onReloaded={layoutReloaded} onOpenView={openView}
           onReview={(id) => { setReviewId(id); setShowChanges(false); setShowHistory(false); }}
           onClose={() => setShowHistory(false)} toast={toast} />

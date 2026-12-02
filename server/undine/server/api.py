@@ -36,7 +36,7 @@ from undine.schematics import schematic, xschem, symbolcheck, symbolsync, netlis
 from undine.layouts import layoutstore, sdl
 from undine.simulation import modellib, sim
 from undine import tools
-from undine.design import gatelevel, intent as intentmod, rtl, librelane
+from undine.design import gatelevel, intent as intentmod, readme as readmemod, rtl, librelane
 from undine.layouts.layout import LayoutDB
 from undine.pdks.pdk import Pdk, default_pdk_roots, discover
 from undine.store.project import NAME_RE, Project, ProjectStore, check_name, import_layout, pick_pdk
@@ -1034,6 +1034,8 @@ class Server:
             return self.rtl_editor(project, lib, cell)
         if view == "flow":
             return self.flow_editor(project, lib, cell)
+        if view == "readme":                              # the library's own (cell None), as a restore replays it
+            return self.readme_editor(project, lib)
         prj = self.project(project)
         p = prj.library(lib).path / f"{cell}.{'sch' if view == 'schematic' else 'sym'}"
         with self.lock:
@@ -1086,6 +1088,15 @@ class Server:
         with self.lock:
             if key not in self.editors:
                 self.editors[key] = rtl.RtlEditor(lib_dir, cell, self.oplog(project, lib))
+            return self.editors[key]
+
+    def readme_editor(self, project: str, lib: str) -> readmemod.ReadmeEditor:
+        """The library's README.md, recorded in its log (readme.ReadmeEditor)."""
+        lib_dir = self.project(project).library(lib).path
+        key = readmemod.path_of(lib_dir)
+        with self.lock:
+            if key not in self.editors:
+                self.editors[key] = readmemod.ReadmeEditor(lib_dir, self.oplog(project, lib))
             return self.editors[key]
 
     def flow_editor(self, project: str, lib: str, cell: str) -> librelane.FlowEditor:
@@ -1691,6 +1702,13 @@ class ClipboardPaste(BaseModel):
             raise PermissionError("the proposal baseline is read-only")
         if self.source.project.split("~", 1)[0] != project.split("~", 1)[0] or self.source.lib != lib:
             raise ValueError("paste into a cell in the same project and library")
+
+
+class ReadmeEdit(BaseModel):
+    text: str = ""
+    base: str | None = None          # the "sha" the text was edited from; null: there was no README (creating one)
+    reason: str | None = None
+    op: str = "save"                 # save | undo | redo
 
 
 class RtlEdit(BaseModel):
@@ -2925,6 +2943,52 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             raise _err(e)
 
     # ---------------------------------------------------------- schematics
+
+    # ---------------------------------------------------------- the library's README (readme.py)
+
+    def _readme_view(project: str, lib: str) -> dict:
+        ed = srv.readme_editor(project, lib)
+        data = ed.path.read_bytes() if ed.exists() else None
+        if data is None:
+            raise KeyError(f"library {lib} has no {readmemod.FILE}")
+        return {"text": data.decode(errors="replace"), "sha": readmemod.sha(data),
+                "readonly": srv.project(project).library(lib).readonly or project.endswith("~base"),
+                "undo": ed.can_undo_redo()}
+
+    @app.get("/api/p/{project}/l/{lib}/readme")
+    def get_readme(project: str, lib: str):
+        """The library's README.md (text, sha: sha256 of its bytes, readonly); 404 when it has none."""
+        try:
+            return _json(_readme_view(project, lib))
+        except Exception as e:
+            raise _err(e)
+
+    @app.post("/api/p/{project}/l/{lib}/readme")
+    def edit_readme(project: str, lib: str, req: ReadmeEdit, x_undine_actor: str = Header("user")):
+        """save (the whole text; base: the sha it was edited from, null to create it) | undo | redo; recorded in the
+        library's operation log. 403 for a read-only library, 409 when the file moved on since `base`."""
+        try:
+            if srv.project(project).library(lib).readonly or project.endswith("~base"):
+                raise PermissionError("library is read-only")
+            ed = srv.readme_editor(project, lib)
+            with ed.recording(req.op, {"chars": len(req.text)} if req.op == "save" else {}, x_undine_actor, req.reason,
+                              srv.changeset_of(project)):
+                if req.op == "save":
+                    if ed.version() != req.base:
+                        raise StaleEdit(f"the README of {lib} changed meanwhile" + (" (it was created)" if req.base is None
+                                        else "") + ": saving would undo that; load it again and redo your edit")
+                    ed.save(req.text)
+                elif req.op == "undo":
+                    ed.undo()
+                elif req.op == "redo":
+                    ed.redo()
+                else:
+                    raise ValueError(f"unknown README operation {req.op}")
+            if not ed.exists():                               # undone back to no README
+                return _json({"text": "", "sha": None, "readonly": False, "undo": ed.can_undo_redo()})
+            return _json(_readme_view(project, lib))
+        except Exception as e:
+            raise _err(e)
 
     # ---------------------------------------------------------- RTL (rtl.py)
 

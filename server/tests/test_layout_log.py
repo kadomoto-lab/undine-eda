@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import klayout.db as kdb  # noqa: E402
+import cellfiles  # noqa: E402
 from undine.layouts import layout, layoutstore  # noqa: E402
 from undine.layouts.layout import LayoutDB  # noqa: E402
 from undine.store.oplog import OpLog  # noqa: E402
@@ -171,7 +172,7 @@ def test_cells_generated_for_devices_are_flagged():
     db.place(dev + "_par", dev, 0, 0)
     db.place("top", dev + "_par", 0, 0)
     db.save()
-    (d / "amp_abc123.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")   # the pattern, but a schematic
+    cellfiles.at(d, "amp_abc123.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")   # the pattern, but a schematic
     flags = {c["name"]: c["device"] for c in lib.cells()}
     assert flags[dev] and flags[dev + "_par"] and flags[dev.replace("ed09c5", "16f291")]
     assert not flags["top"] and not flags["sub"] and not flags["amp_abc123"]

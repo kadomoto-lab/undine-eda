@@ -76,7 +76,7 @@ def test_an_apply_onto_a_branch_with_no_commit_says_so_and_history_makes_the_fir
     assert body["commit"] == head and body["head"]["sha"] == head and body["cells"] == [] and body["repo"] is True
     assert body["index_note"] is None
     assert tg.git(p, "log", "-1", "--format=%an|%cn|%s") == "user|Undine|Project p: its first commit, its files as they were"
-    assert "value=10k" in tg.git(p, "show", "HEAD:libs/l/top.sch") and tg.status(p) == []
+    assert "value=10k" in tg.git(p, "show", "HEAD:libs/l/top/top.sch") and tg.status(p) == []
     assert not [f for f in tg.tree(p, "HEAD") if f.startswith(("changesets/", "runs/"))]
     r = c.post("/api/p/p/git/first-commit")                                 # once only
     assert r.status_code == 409 and r.json()["code"] == "has_commits" and tg.git(p, "rev-parse", "HEAD") == head

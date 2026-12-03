@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_pkg_index import World, _git, _tools_here  # noqa: E402,F401
 from test_pkg_publish import (PDK_COMMIT, _clean, _cli, _done, _library, _manifest, _problems,  # noqa: E402
                               _release, _report_of, _runner, _sch)
-from undine.store import cas, checkreport, gitsrc, semvercheck  # noqa: E402
+from undine.store import cas, cellpath, checkreport, gitsrc, semvercheck  # noqa: E402
 from undine.store import index as ix  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
@@ -36,7 +36,7 @@ def _sym(*pins, template: str = "") -> str:
     return out
 
 
-def _mf(version: str, exports: tuple | None = ("inv",), more: str = "", include=("*.sch", "*.sym", "*.oas"),
+def _mf(version: str, exports: tuple | None = ("inv",), more: str = "", include=("*/*.sch", "*/*.sym", "*/*.oas"),
         repo: str = "") -> str:
     return (f'[package]\nname = "analog_ip"\nversion = "{version}"\nlicense = "Apache-2.0"\nrepository = "{repo}"\n'
             f'[pdk]\nfamily = "sky130"\nvariants = ["sky130A"]\ncommits = ["{PDK_COMMIT}"]\n'
@@ -48,12 +48,20 @@ def _mf(version: str, exports: tuple | None = ("inv",), more: str = "", include=
 INV = {"inv.sym": _sym(("a", -40, 0, "in"), ("y", 40, 0, "out")), "inv.sch": _sch()}
 
 
+def _at(d: Path, name: str) -> Path:
+    """Where the file `name` of a cell (inv.sym) goes in library d: its cell folder (inv/inv.sym), made."""
+    cs = cellpath.flat_cell_of(name)
+    p = cellpath.cell_file(d, *cs) if cs is not None else d / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
 def _lib(tmp_path, files=None):
     files = dict(files or INV)
     store, prj, d = _library(tmp_path, {k: v for k, v in files.items() if isinstance(v, str)})
     for k, v in files.items():
         if isinstance(v, bytes):
-            (d / k).write_bytes(v)
+            _at(d, k).write_bytes(v)
     return store, prj, d
 
 
@@ -61,10 +69,10 @@ def _version(prj, d, version: str, files: dict | None = None, gone=(), tag: str 
     """Writes the files (removes `gone`), the manifest at `version`, commits and tags v<version> (moved when it
     exists); returns the commit."""
     for name, text in (files or {}).items():
-        p = d / name
+        p = _at(d, name)
         p.write_bytes(text) if isinstance(text, bytes) else p.write_text(text)
     for name in gone:
-        (d / name).unlink()
+        _at(d, name).unlink()
     _manifest(d, _mf(version, repo=str(prj.path), **mf_args))
     commit = _release(prj, version)
     _git(prj.path, "tag", "-f", tag or f"v{version}")
@@ -200,13 +208,13 @@ def test_a_previous_tree_that_differs_from_its_index_line_is_a_problem(tmp_path,
 
 def test_semver_previous_falls_back_to_the_release_tags_before_the_package_is_in_an_index(tmp_path):
     store, prj, d = _lib(tmp_path)
-    (d / "inv.sym").write_text(INV["inv.sym"])
+    _at(d, "inv.sym").write_text(INV["inv.sym"])
     _git(prj.path, "add", "-A")
     _git(prj.path, "commit", "-qm", "no manifest yet")
     _git(prj.path, "tag", "v0.9.5")                                  # holds no manifest of the package
     _version(prj, d, "0.8.0")
     other = prj.create_library("other").path
-    (other / "x.sym").write_text(_sym(("p", 0, 0)))
+    _at(other, "x.sym").write_text(_sym(("p", 0, 0)))
     (other / "undine-package.toml").write_text('[package]\nname = "other"\nversion = "5.0.0"\n')
     _version(prj, d, "0.9.0", tag="analog_ip-v0.9.0")
     _git(prj.path, "tag", "other-v5.0.0")
@@ -291,7 +299,7 @@ def test_the_previous_tree_comes_from_the_index_line_repository_when_the_publish
     subprocess.run(["git", "clone", "-q", str(prj.path), str(other)], check=True, capture_output=True)
     rel = d.relative_to(prj.path)
     (other / rel / "undine-package.toml").write_text(_mf("1.0.0", repo=str(other)))
-    (other / rel / "inv.sym").write_text(_sym(("a", -40, 0, "in"), ("y", 40, 0, "out"), ("en", 0, 40, "in")))
+    (other / rel / "inv" / "inv.sym").write_text(_sym(("a", -40, 0, "in"), ("y", 40, 0, "out"), ("en", 0, 40, "in")))
     _git(other, "commit", "-qam", "1.0.0 upstream")
     c100 = _git(other, "rev-parse", "HEAD")
     with cas.store_lock(shared=True):
@@ -743,7 +751,7 @@ def test_an_index_line_of_an_unreachable_repository_is_read_from_the_publishers_
     line = {**_line(prj, "1.0.0", c100), "git": url}
     w.append(line)
     ix.Index(str(w.index)).update()
-    (d / "inv.sym").write_text(_sym(("a", -40, 0, "in")))
+    _at(d, "inv.sym").write_text(_sym(("a", -40, 0, "in")))
     _manifest(d, _mf("1.0.2", repo=url))
     _release(prj, "1.0.2")
     _git(prj.path, "tag", "v1.0.2")
@@ -772,20 +780,20 @@ def test_a_store_record_whose_objects_are_gone_is_read_again(tmp_path):
     with cas.store_lock(shared=True):
         files = gitsrc.blob_tree(str(prj.path), c100, "libs/analog_ip", "include")
         assert cas.write_tree(files) == line["tree"]
-    cas.object_path(files["inv.sym"][1]).unlink()                      # as a gc that left the record
+    cas.object_path(files["inv/inv.sym"][1]).unlink()                      # as a gc that left the record
     _version(prj, d, "1.0.1", {"inv.sym": _sym(("a", -40, 0, "in"), ("y", 40, 0, "out"), template="name=x1")})
     sv = _check(store, prj, d, "1.0.1")["semver"]
     assert sv["previous"]["source"] == "index"
     assert _kinds(sv) == [("inv", "symbol_changed", "patch")] and sv["passed"] is True
     assert sv["changes"][0]["detail"] == "the symbol changed, its pins did not"
-    assert cas.object_path(files["inv.sym"][1]).is_file()
+    assert cas.object_path(files["inv/inv.sym"][1]).is_file()
 
 
 def test_a_symbol_whose_store_object_cannot_be_read_is_breaking():
     from undine.store import semverdiff
     from undine.store.semver import Version
-    a = semverdiff.Side(Version.parse("1.0.0"), {"inv.sym": ("100644", "a" * 64)}, None)
-    b = semverdiff.Side(Version.parse("1.0.1"), {"inv.sym": ("100644", "b" * 64)}, None)
+    a = semverdiff.Side(Version.parse("1.0.0"), {"inv/inv.sym": ("100644", "a" * 64)}, None)
+    b = semverdiff.Side(Version.parse("1.0.1"), {"inv/inv.sym": ("100644", "b" * 64)}, None)
     rows, _, _ = semverdiff.compare(a, b)
     assert [(c.kind, c.impact, c.detail) for c in rows] == [
         ("symbol_changed", "breaking", "the symbol changed (it cannot be read or does not parse)")]
@@ -993,7 +1001,7 @@ def test_a_generated_variant_regenerated_under_another_name_is_no_exported_cell_
     store, prj, d = _lib(tmp_path)
     _with_variant(d, "var_a")
     _version(prj, d, "1.0.0", exports=None)
-    (d / "var_a.oas").unlink()
+    _at(d, "var_a.oas").unlink()
     _with_variant(d, "var_b")
     _version(prj, d, "1.0.1", exports=None)
     rep = _check(store, prj, d, "1.0.1")
@@ -1002,7 +1010,7 @@ def test_a_generated_variant_regenerated_under_another_name_is_no_exported_cell_
     assert not [c for c in sv["changes"] if c["cell"] in ("var_a", "var_b")], sv["changes"]
     assert sv["passed"] is True and _problems(rep, "semver") == []
     # a layout-only cell that is no variant (no meta information) stays exported: its removal is breaking
-    (d / "pad.oas").write_bytes(_oas("pad", [(MET1, (0, 0, 1, 1))]))
+    _at(d, "pad.oas").write_bytes(_oas("pad", [(MET1, (0, 0, 1, 1))]))
     _version(prj, d, "1.0.2", exports=None)
     _version(prj, d, "1.0.3", gone=("pad.oas",), exports=None)
     assert _kinds(_check(store, prj, d, "1.0.3")["semver"]) == [("pad", "removed", "major")]

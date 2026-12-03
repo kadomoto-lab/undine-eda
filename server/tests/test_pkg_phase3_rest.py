@@ -91,7 +91,7 @@ def test_pkg_remove_is_lib_remove(tmp_path, capsys):
 def _release(w: World, name: str, version: str, extra: dict[str, str] | None = None) -> tuple[Path, str]:
     """A release whose manifest includes the symbols only; `extra` files lie outside the include set."""
     repo = w.repos / name
-    manifest = f'[package]\nname = "{name}"\nversion = "{version}"\n\n[files]\ninclude = ["*.sym"]\n'
+    manifest = f'[package]\nname = "{name}"\nversion = "{version}"\n\n[files]\ninclude = ["*/*.sym"]\n'
     return repo, _commit(repo, {f"{name}_cell.sym": SYM, "undine-package.toml": manifest, **(extra or {})},
                          f"{name} {version}", f"v{version}")
 
@@ -127,7 +127,7 @@ def test_migrate_turns_a_git_dependency_into_a_package_from_the_index(tmp_path, 
     e = deps.read_lock(prj.path)["libraries"]["amp"]
     assert e["index"] == str(w.index) and e["version"] == "1.0.0" and e["commit"] == commit and "rev" not in e
     assert e.get("files") == "include"
-    assert (d / "amp_cell.sym").is_file() and not (d / "tests").exists() and not (d / "README.md").exists()
+    assert (d / "amp_cell" / "amp_cell.sym").is_file() and not (d / "tests").exists() and not (d / "README.md").exists()
     prj = ProjectStore(store.root, {}).get("p")                     # as the CLI left it
     assert deps.status(prj)["ok"], deps.status(prj)["issues"]
     with pytest.raises(deps.DepError, match="package from an index already"):
@@ -145,10 +145,10 @@ def test_migrate_refuses_another_release_a_missing_version_no_manifest_and_forma
     # the index's 1.0.0 is another commit whose symbol differs: not the same release
     other = tmp_path / "fork"
     _commit(other, {"amp_cell.sym": SYM + "* changed\n", "undine-package.toml":
-                    '[package]\nname = "amp"\nversion = "1.0.0"\n\n[files]\ninclude = ["*.sym"]\n'}, "fork", "v1.0.0")
+                    '[package]\nname = "amp"\nversion = "1.0.0"\n\n[files]\ninclude = ["*/*.sym"]\n'}, "fork", "v1.0.0")
     _list(w, other, _git(other, "rev-parse", "HEAD"), "amp", "1.0.0")
     before = ((prj.path / "project.json").read_text(), (prj.path / deps.LOCK).read_text())
-    with pytest.raises(deps.DepError, match="differ from the installed ones: amp_cell.sym"):
+    with pytest.raises(deps.DepError, match="differ from the installed ones: amp_cell/amp_cell.sym"):
         deps.migrate(prj, "amp")
     assert ((prj.path / "project.json").read_text(), (prj.path / deps.LOCK).read_text()) == before
     # no manifest at all

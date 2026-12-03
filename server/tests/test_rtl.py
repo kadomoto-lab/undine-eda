@@ -52,14 +52,41 @@ def test_ports_ansi_and_non_ansi():
     assert rtl.modules(COUNTER + TB) == ["counter", "tb_counter"]
 
 
+def test_rtl_files_are_in_cell_folders(tmp_path):
+    from undine.store import cellpath
+    lib = tmp_path / "l"
+    for cell, suffix in (("counter", ".sv"), ("sub", ".v"), ("tb_counter", ".sv")):
+        cellpath.ensure_dir(lib, cell)
+        cellpath.cell_file(lib, cell, suffix).write_text(f"module {cell}; endmodule\n")
+    (lib / "counter" / "defs.svh").write_text("`define W 4\n")          # an include: no source, no cell
+    (lib / "README.md").write_text("# l\n")
+    assert rtl.find_file(lib, "counter") == lib / "counter" / "counter.sv"
+    assert rtl.find_file(lib, "sub") == lib / "sub" / "sub.v" and rtl.find_file(lib, "nope") is None
+    assert rtl.sources(lib) == [lib / "counter" / "counter.sv", lib / "sub" / "sub.v", lib / "tb_counter" / "tb_counter.sv"]
+    assert rtl.include_dirs(lib) == [lib, lib / "counter", lib / "sub", lib / "tb_counter"]
+    assert rtl.sources(tmp_path / "missing") == []
+    (lib / "old.sv").write_text("module old; endmodule\n")               # the layout before cell folders: refused
+    with pytest.raises(cellpath.FlatLayoutError):
+        rtl.sources(lib)
+    assert rtl.find_file(lib, "old") is None                               # never read where it no longer belongs
+
+
+def test_editor_replays_old_records_into_the_cell_folder(tmp_path):
+    ed = rtl.RtlEditor(tmp_path, "counter", OpLog(tmp_path / "history.jsonl"))
+    ed.replay([{"k": "v", "do": "add", "text": COUNTER, "file": "counter.sv"}], {"op": "write_rtl", "args": {}})
+    assert (tmp_path / "counter" / "counter.sv").read_text() == COUNTER and not (tmp_path / "counter.sv").exists()
+
+
 def test_editor_undo_and_changeset_adopt_and_revert(tmp_path):
     ed = rtl.RtlEditor(tmp_path, "counter", OpLog(tmp_path / "history.jsonl"))
     ed.create_file()
-    assert ed.path.name == "counter.sv" and "module counter" in ed.text()
+    assert ed.path == tmp_path / "counter" / "counter.sv" and "module counter" in ed.text()     # in its cell folder
     assert ed.save(COUNTER) and not ed.save(COUNTER)              # an unchanged save records nothing
     assert ed.undo() and "always_ff" not in ed.text()
-    assert ed.undo() and not ed.path.exists()                     # the created file goes with the creation
+    assert ed.undo() and not ed.path.exists()                     # the created file goes with the creation,
+    assert not (tmp_path / "counter").exists()                    # and its (now empty) cell folder
     assert ed.redo() and ed.redo() and ed.text() == COUNTER
+    assert ed.path == tmp_path / "counter" / "counter.sv"
 
     root, srv, cs = tc.setup()
     meta = cs.create("p", "RTL", "a counter", "agent:t")

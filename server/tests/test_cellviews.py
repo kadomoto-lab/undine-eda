@@ -28,10 +28,12 @@ def test_overview_of_a_cell():
     assert c.post("/api/projects", json={"name": "p"}).status_code == 200
     assert c.post("/api/p/p/libs", json={"name": "l"}).status_code == 200
     lib = root / "p/libs/l"
-    (lib / "amp.sch").write_text(V + "C {devices/ipin.sym} 0 0 0 0 {name=p1 lab=in}\nC {devices/opin.sym} 100 0 0 0 {name=p2 lab=out}\n")
-    (lib / "tb_amp.sch").write_text(V + "C {l/amp.sym} 0 0 0 0 {name=x1}\nC {devices/vsource.sym} 0 0 0 0 {name=V1}\n")
-    (lib / "top.sch").write_text(V + "C {amp.sym} 0 0 0 0 {name=x1}\nC {devices/ipin.sym} 0 0 0 0 {name=p1 lab=a}\n")
-    (lib / "tb_spec.sch").write_text(V + "C {devices/vsource.sym} 0 0 0 0 {name=V1}\n")          # named by a spec only
+    for cell in ("amp", "tb_amp", "top", "tb_spec"):                                          # one folder per cell
+        (lib / cell).mkdir()
+    (lib / "amp/amp.sch").write_text(V + "C {devices/ipin.sym} 0 0 0 0 {name=p1 lab=in}\nC {devices/opin.sym} 100 0 0 0 {name=p2 lab=out}\n")
+    (lib / "tb_amp/tb_amp.sch").write_text(V + "C {l/amp/amp.sym} 0 0 0 0 {name=x1}\nC {devices/vsource.sym} 0 0 0 0 {name=V1}\n")
+    (lib / "top/top.sch").write_text(V + "C {l/amp/amp.sym} 0 0 0 0 {name=x1}\nC {devices/ipin.sym} 0 0 0 0 {name=p1 lab=a}\n")
+    (lib / "tb_spec/tb_spec.sch").write_text(V + "C {devices/vsource.sym} 0 0 0 0 {name=V1}\n")  # named by a spec only
     e = "/api/p/p/l/l/c/amp/intent/edit"
     assert c.post(e, json={"op": "add_item", "item": {"kind": "goal", "text": "low offset"}}).status_code == 200
     assert c.post(e, json={"op": "add_item", "item": {"kind": "spec", "text": "gain",

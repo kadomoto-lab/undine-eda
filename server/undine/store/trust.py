@@ -328,16 +328,38 @@ def _netlist(p: Path, text: str) -> list[Finding]:
 
 
 def _cell_of(name: str) -> str:
+    """The cell a file belongs to, from its path relative to the library: the cell of a cell folder's view
+    ('inv/inv.sch': inv, cellpath.cell_of); else the path without its suffix ('inv.sch' at the top, 'inv/notes.sch'),
+    so a file outside the folder rule is still listed under a name of its own."""
+    from undine.store import cellpath
+    if (cs := cellpath.cell_of(name, (_NETLIST, ".sch", ".sym"))) is not None:
+        return cs[0]
     return name[:-len(_NETLIST)] if name.endswith(_NETLIST) else name.rsplit(".", 1)[0]
 
 
+def _code_files(d: Path) -> list[tuple[Path, str]]:
+    """(file, path relative to d) of every schematic, symbol and netlist view below `d`, at any depth, sorted: the
+    cells' views in their folders (<cell>/<cell>.sch), and any other such file (a flat one, one outside the folder
+    rule), since a reference can reach any file by its path. Hidden folders (.git) are skipped."""
+    d = Path(d)
+    out = []
+    for p in d.rglob("*"):
+        rel = p.relative_to(d)
+        if any(part.startswith(".") for part in rel.parts[:-1]):
+            continue
+        if (p.name.endswith(_NETLIST) or p.suffix in (".sch", ".sym")) and p.is_file():
+            out.append((p, rel.as_posix()))
+    return sorted(out, key=lambda x: x[1])
+
+
 def scan_dir(d: Path) -> dict:
-    """Every finding in an installed library: its cells' schematics, symbols and netlists (every value read as SPICE,
-    with no PDK root and no variables, so a $PDK_ROOT path is reported too), its RTL files at any depth and its
-    .sch and .sym files as Tcl. Only what has findings is listed. The listing a person reads before trusting it."""
+    """Every finding in an installed library: its cells' schematics, symbols and netlists at any depth (_code_files;
+    every value read as SPICE, with no PDK root and no variables, so a $PDK_ROOT path is reported too), its RTL files
+    at any depth and its .sch and .sym files as Tcl. Only what has findings is listed, cells by name (_cell_of), Tcl
+    by the file's path relative to `d` ('inv/inv.sch'). The listing a person reads before trusting it."""
     scan: dict = {"cells": {}, "rtl": {}, "tcl": {}}
     readers = {".sch": _sch, ".sym": _sym}
-    for p in sorted(x for x in d.iterdir() if x.is_file()):
+    for p, rel in _code_files(d):
         reader = _netlist if p.name.endswith(_NETLIST) else readers.get(p.suffix)
         if reader is None:
             continue
@@ -345,11 +367,11 @@ def scan_dir(d: Path) -> dict:
         try:
             found = reader(p, text)
         except Exception as e:                     # what cannot be read cannot be passed
-            found = [Finding("unparsed", 0, _short(f"cannot read {p.name}: {e}"), where=p.name)]
+            found = [Finding("unparsed", 0, _short(f"cannot read {rel}: {e}"), where=rel)]
         if found:
-            scan["cells"].setdefault(_cell_of(p.name), []).extend(found)
+            scan["cells"].setdefault(_cell_of(rel), []).extend(found)
         if p.suffix in readers and (tcl := tcl_findings(text)):
-            scan["tcl"][p.name] = [replace(f, where=p.name) for f in tcl]
+            scan["tcl"][rel] = [replace(f, where=rel) for f in tcl]
     for p in sorted(x for x in d.rglob("*") if x.suffix in RTL_SUFFIXES and x.is_file()):
         rel = p.relative_to(d).as_posix()
         if found := rtl_findings(_read(p)):
@@ -363,8 +385,10 @@ _WHY = {"control": "a .control block: ngspice runs it as commands", "control_lin
         "unparsed": "cannot be read, so it cannot be passed", "tcl": "Xschem evaluates it as Tcl when it netlists"}
 
 
-def _value_texts(p: Path, text: str) -> list[tuple[str, str]]:
-    """(where, text) of every attribute value of a .sch, .sym or .netlist.yaml file that scan_dir reads as SPICE."""
+def _value_texts(p: Path, text: str, name: str | None = None) -> list[tuple[str, str]]:
+    """(where, text) of every attribute value of a .sch, .sym or .netlist.yaml file that scan_dir reads as SPICE;
+    `where` starts with `name` (the path relative to the library, 'inv/inv.sch'), the file's name if not given."""
+    name = name or p.name
     from undine.schematics import xschem
 
     def props(where: str, d: dict) -> list[tuple[str, str]]:
@@ -382,21 +406,21 @@ def _value_texts(p: Path, text: str) -> list[tuple[str, str]]:
         out = []
         for c in raw.get("code") or []:
             if isinstance(c, dict):
-                out += props(f"{p.name} code {c.get('name', '')}".rstrip(), c.get("props") or {})
-        for name, inst in (raw.get("instances") or {}).items():
+                out += props(f"{name} code {c.get('name', '')}".rstrip(), c.get("props") or {})
+        for inst_name, inst in (raw.get("instances") or {}).items():
             if isinstance(inst, dict):
-                out += props(f"{p.name} {name}", inst.get("props") or {})
+                out += props(f"{name} {inst_name}", inst.get("props") or {})
         return out
     f = xschem.parse(text)
     if p.suffix == ".sym":
-        return symbol(p.name, f.global_props)
-    out = props(p.name, f.global_props)
+        return symbol(name, f.global_props)
+    out = props(name, f.global_props)
     if f.code.get("S"):
-        out.append((f"{p.name} S block", f.code["S"]))
+        out.append((f"{name} S block", f.code["S"]))
     for c in f.comps:
-        out += props(f"{p.name} {c.props.get('name') or c.sym}", c.props)
+        out += props(f"{name} {c.props.get('name') or c.sym}", c.props)
         if c.embedded is not None:
-            out += symbol(f"{p.name} {c.props.get('name') or c.sym} (embedded symbol)", c.embedded.global_props)
+            out += symbol(f"{name} {c.props.get('name') or c.sym} (embedded symbol)", c.embedded.global_props)
     return out
 
 
@@ -451,32 +475,30 @@ def listing(d: Path, *, allowed: list[Path] | None = None, env: dict | None = No
          "rtl": [{path, refused, findings: [{kind, line, text, path}]}]}"""
     allowed, env = list(allowed or []), dict(env or {})
     blocks: list[dict] = []
-    for p in sorted(x for x in Path(d).iterdir() if x.is_file()):
-        if not (p.name.endswith(_NETLIST) or p.suffix in (".sch", ".sym")):
-            continue
+    for p, rel in _code_files(d):
         text = _read(p)
-        cell = _cell_of(p.name)
+        cell = _cell_of(rel)
 
         def unparsed(where: str, e: Exception) -> dict:          # what cannot be read cannot be passed
-            return {"cell": cell, "file": p.name, "where": where, "kind": "unparsed", "line": 0,
+            return {"cell": cell, "file": rel, "where": where, "kind": "unparsed", "line": 0,
                     "text": _short(f"cannot read {where}: {e}"), "refused": True, "why": _WHY["unparsed"]}
         try:
-            values = _value_texts(p, text)
+            values = _value_texts(p, text, rel)
         except Exception as e:
             values = []
-            blocks.append(unparsed(p.name, e))
+            blocks.append(unparsed(rel, e))
         for where, value in values:
             try:
-                blocks += [{"cell": cell, "file": p.name, "where": where, **b}
+                blocks += [{"cell": cell, "file": rel, "where": where, **b}
                            for b in _blocks(value, allowed=allowed, env=env)]
             except Exception as e:               # a NUL in a path, say: Path() refuses it
                 blocks.append(unparsed(where, e))
         if p.suffix in (".sch", ".sym"):
             try:
-                blocks += [{"cell": cell, "file": p.name, "where": p.name, "kind": "tcl", "line": f.line,
+                blocks += [{"cell": cell, "file": rel, "where": rel, "kind": "tcl", "line": f.line,
                             "text": f.text, "refused": True, "why": _WHY["tcl"]} for f in tcl_findings(text)]
             except Exception as e:
-                blocks.append(unparsed(p.name, e))
+                blocks.append(unparsed(rel, e))
     rtl = []
     for p in sorted(x for x in Path(d).rglob("*") if x.suffix in RTL_SUFFIXES and x.is_file()):
         rel = p.relative_to(d).as_posix()
@@ -684,7 +706,7 @@ def check_netlist(result, *, untrusted: dict[Path, tuple[str, str]], pdk_root: P
                 break
             local, key = dirs[d]
             rel = Path(f).relative_to(d)
-            cell = f"{local}/{rel.with_suffix('').as_posix()}"
+            cell = f"{local}/{_cell_of(rel.as_posix())}"
             block = "code block" if s.kind in ("code", "header") else "instance"
             if s.kind == "subckt":                 # the .subckt line: the cell's name and its symbol's pin names
                 what = f".subckt line of {s.cell}" if f == s.home else f"its pins, as the .subckt line of {s.cell},"

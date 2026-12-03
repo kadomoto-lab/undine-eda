@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from undine.store import cas, gitsrc
+from undine.store import cas, cellpath, gitsrc
 from undine.store import manifest as mf
 
 
@@ -229,24 +229,30 @@ def origin_url(top: Path) -> str | None:
 
 
 def placements(d: Path) -> dict[str, dict[str, list[str]]]:
-    """{local name: {cell: [schematics placing it]}} of the `C {X/cell.sym}` instances in the top-level .sch files of
-    directory `d`. A symbol named without a library part is listed under ''."""
+    """{local name: {cell: [schematics placing it]}} of the instances in the schematics of library directory `d`'s
+    cell folders (cellpath.cells_in: FlatLayoutError for cell files at its top): `C {X/cell/cell.sym}` (a cell folder
+    of library X, cellpath.parse_ref) and `C {X/cell.sym}` (a PDK's or Xschem's devices' symbol) under X. A symbol
+    named without a library part (`cell/cell.sym`, `../cell/cell.sym`, a bare `cell.sym`) is listed under ''."""
     from undine.schematics import xschem
     out: dict[str, dict[str, list[str]]] = {}
-    for sch in sorted(Path(d).glob("*.sch")):
+    for name, views in cellpath.cells_in(Path(d), (".sch",)).items():
+        sch = views[".sch"]
         try:
             comps = xschem.parse(sch.read_bytes().decode("utf-8", "replace")).comps
         except Exception:                        # a schematic that does not parse: pkg check's netlist step says so
             continue
         for c in comps:
             sym = (c.sym or "").strip()
-            lib, sep, rest = sym.partition("/")
-            if not sep:
-                lib, rest = "", sym
-            cell = rest[:-4] if rest.endswith(".sym") else rest
+            if (r := cellpath.parse_ref(sym)) is not None:
+                lib, cell = r[0] or "", r[1]
+            else:
+                lib, sep, rest = sym.partition("/")
+                if not sep:
+                    lib, rest = "", sym
+                cell = rest[:-4] if rest.endswith(".sym") else rest
             out.setdefault(lib, {}).setdefault(cell, [])
-            if sch.stem not in out[lib][cell]:
-                out[lib][cell].append(sch.stem)
+            if name not in out[lib][cell]:
+                out[lib][cell].append(name)
     return out
 
 
@@ -323,7 +329,7 @@ def draft(src: Src, *, name: str | None = None, version: str | None = None, lice
             guessed.append(("repository", f"{repository} (git remote origin)"))
     if repository is None:
         warnings.append('no repository: publishing needs one; add repository = "<the git URL consumers fetch>"')
-    exports = tuple(sorted(p.stem for p in lib.path.glob("*.sym")))
+    exports = tuple(lib.cell_files((cellpath.SYMBOL,)))
     guessed.append(("exports.cells", f"{', '.join(exports) or '(none)'} (the cells that have a symbol)"))
     guessed.append(("files.include", ", ".join(mf.DEFAULT_INCLUDE)))
     pdk = None
@@ -353,7 +359,9 @@ def draft(src: Src, *, name: str | None = None, version: str | None = None, lice
         shown = ", ".join(sorted(cells)[:3]) + (" ..." if len(cells) > 3 else "")
         if local == lib.name:
             warnings.append(f"the schematics place the library's own cells as {local}/... ({shown}): a consumer "
-                            f"installs the package as {pname}; name the package {local}, or place them as {pname}/...")
+                            f"installs the package as {pname}, where {local}/<cell>/<cell>.sym does not resolve; name "
+                            f"the package {local}, or rename the library {pname} in this project (its folder and its "
+                            "project.json entry) and its references with it")
             continue
         spec = specs.get(local)
         if spec is not None and "git" in spec:

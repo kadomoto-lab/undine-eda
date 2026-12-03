@@ -45,7 +45,7 @@ def proposal(monkeypatch):
     case = SimpleNamespace(root=root, srv=srv, cs=cs, meta=meta, launched=[])
 
     def netlist_sha(project, lib, cell, *args, **kwargs):
-        return provenance.file_sha(srv.project(project).library(lib).path / f"{cell}.sch")
+        return provenance.file_sha(srv.project(project).library(lib).cell_path(cell, ".sch"))
 
     monkeypatch.setattr(srv, "netlist_sha", netlist_sha)
 

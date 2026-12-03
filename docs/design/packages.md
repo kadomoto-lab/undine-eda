@@ -92,14 +92,14 @@ built_with = "8afc8346a57fe1ab7934ba5a6056ea8b43078e71"   # the PDK the layouts 
 
 [dependencies]
 sar_common = "^1.2"                                # from the index this package is published in
-bias = { package = "bias_gen", version = "~0.3" }  # placed as bias/<cell>.sym in this package's schematics
+bias = { package = "bias_gen", version = "~0.3" }  # placed as bias/<cell>/<cell>.sym in this package's schematics
 tech_cells = { version = "^2", index = "acme" }    # another index
 
 [exports]
 cells = ["bandgap", "ldo", "comparator"]          # the public cells; the others are installed and netlisted too, but internal
 
 [files]
-include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**", "README.md", "LICENSE"]
+include = ["*/*.sch", "*/*.sym", "*/*.oas", "*/*.netlist.yaml", "*/*.intent.yaml", "*/*.sv", "*/*.v", "README.md", "LICENSE"]
 
 [checks]                                          # how `pkg check` runs DRC / LVS on this package's cells
 drc = { deck = "sky130A_mr.drc", options = { feol = true, beol = true, density = false } }
@@ -118,6 +118,12 @@ waive = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean o
   review of an update or of `set-pdk` lists the commits whose model files differ. PCell geometry also depends on the
   generator: the PDK's PCell code run in Undine's `pcell` pixi environment (gdsfactory, kfactory), which `GEN_VERSION`
   records (it is in every variant's name). `built_with` is always one exact commit.
+- **Cell folders.** A package's library has the layout of a project library: one folder per cell,
+  `<cell>/<cell>.sch`, `.sym`, `.oas`, `.netlist.yaml`, `.intent.yaml`, `.sv` / `.v` ([cell
+  folders](../reference/data.md#cell-folders)), with `README.md`, `LICENSE` and the manifest at its top. The default
+  `[files] include` above selects exactly that. A version published before cell folders (its cell files at the top)
+  is not read once installed: reading its cells is an error that says to update it (`lib update`) to a version
+  published with them, and `pkg check` refuses such a selection.
 - **Binary layouts** stay one `.oas` file per cell, as in a project library, so a new version shares the unchanged
   cells with the old one (see [Store](#fetch-and-store)). No git LFS: an LFS pointer file in a package is refused with
   a message.
@@ -135,7 +141,7 @@ yet, `[dependencies]` takes a git form, and the index forms above are parsed but
 *Implemented (phase 5):* `[checks]` and `[renames]` are typed (`manifest.Checks`, `Waiver`, `Manifest.renames`), each
 refusal naming its key path: `drc` takes `deck` (a deck file name, no directory) and `options` (true, false, a number
 or a string each); a waiver needs a cell, at least one rule and a reason that is not empty, and its cell must be a
-top-level cell of the include set; a `[renames]` key is a version at most `[package].version`, its old and new names
+cell (a cell folder) of the include set; a `[renames]` key is a version at most `[package].version`, its old and new names
 cell names, never one name to itself and never two old names to one new name in one version. These rules are
 publishing's (`pkg init`, `pack`, `check`): a consumer (a fetch, `lib sync`, the lock, the library list) reads both
 tables as before, of any content, so a package published or locked earlier keeps installing; the typed fields are
@@ -237,7 +243,7 @@ or when a resolution needs a version it does not have and the person agrees.
    PDK libraries must have different names. A clash is a resolution error that names the cell and both packages
    (`comparator: analog_ip 1.2.0 and sar_common 1.3.1`). One package placed under two local names is one package, not
    a clash. Prefixing subcircuit and layout cell names by library instead was not chosen ([Decisions](#decisions) 4).
-5. **Local names.** Each library declares the local names its schematics use (`bias/x.sym`) and the package each one
+5. **Local names.** Each library declares the local names its schematics use (`bias/x/x.sym`) and the package each one
    means; the lock keeps that table. Local names are project-wide: each resolved package is installed under every
    local name it is placed by (`.undine/deps/<local name>/`, hard links into the store, so a second name costs
    nothing), and the symbol search path stays one list of directories. That is what the Xschem netlister backend and
@@ -493,6 +499,9 @@ Against the previous version it reports **semver changes**: an exported cell rem
 `[renames]` entry, a symbol pin removed or renamed, or a change to an exported cell's layout bounding box, pin
 positions or pin layers (it breaks a consumer's placement and routing) needs a major version (minor before 1.0); a new
 cell needs a minor version; another layout change needs at least a patch. A spec result that changed is listed too.
+A previous version published before cell folders (its cell files at the top of the tree) cannot be compared cell by
+cell: the report has a single breaking change, `layout_format`, so the first version published with cell folders is a
+new baseline that needs a major version (a minor one before 1.0).
 
 *Implemented (phase 5):* `pkg check` makes the semver report (store/semvercheck.py, store/semverdiff.py,
 layouts/layoutpins.py), with `--no-run` too: it needs no PDK installation, only the built-in profile and KLayout.
@@ -562,7 +571,7 @@ status](#phase-5-status).
 ## Cells across versions
 
 A cell is known by its name. `[renames]` maps old names to new per version, so an update can say "`comp` is now
-`comparator`" instead of "removed + added", and rewrite the consumer's `C {analog_ip/comp.sym}` references when the
+`comparator`" instead of "removed + added", and rewrite the consumer's `C {analog_ip/comp/comp.sym}` references when the
 person agrees (in the changeset the update is). `manifest.renames_between(m, after, upto)` is the one rule that applies them over a
 range of versions (the update review and `pkg check`'s semver report share it). Stable cell ids were considered and not chosen: every cell file would
 need one, and names are already the identity in schematics, layouts and netlists.
@@ -577,8 +586,8 @@ matched by their content `sha` against the old version's cell); and the results 
 Changesets.rewrite_refs):* `celldiff.cells` compares a package's two trees from the store's objects, per cell: renamed
 rows first (so no cut drops one), then removed, changed and added, each by name. A cell the old tree has and the new
 one lacks, which the `[renames]` between the two versions names and whose new name the new tree has (and the old did
-not), is `renamed` (`from` the old name). Its files are compared with the old name's suffix by suffix (`comp.sym` with
-`comparator.sym`), so `views` lists what differs and a pure rename has `views: []`. `renames_between` composes the
+not), is `renamed` (`from` the old name). Its files are compared with the old name's suffix by suffix (`comp/comp.sym` with
+`comparator/comparator.sym`), so `views` lists what differs and a pure rename has `views: []`. `renames_between` composes the
 newer manifest's tables for the versions crossed, each version's pairs at once (a swap `{a = "b", b = "a"}` swaps;
 `a`→`b` then `b`→`c` gives `a`→`c`; a name renamed back is dropped). A rename whose old name the new tree still has
 (a swap) is not a `renamed` row: both cells are changed rows, no reference to it is rewritten (the old symbol is still
@@ -609,11 +618,11 @@ With both stored, a cell row's `specs` lists each spec whose status or value dif
 own (`views: []`). `specs_note` says these are the publisher's runs on its PDK (`built_with`), not the consumer's.
 `pkg update` fetches the reports best effort first (`checkreport.fetch` and `keep`; `--no-reports` does not). A kept
 review that found a report missing is made again once that report is in the store.
-The rewrite is `renamerefs`, from the state: references of the project's own schematics to `<dep>/<old>.sym` that the
+The rewrite is `renamerefs`, from the state: references of the project's own schematics to `<dep>/<old>/<old>.sym` that the
 locked manifest's `[renames]` explains (every version up to the locked one, composed) and whose symbol the locked tree
 no longer has. A changeset and `pkg update` also pass the lock before the update (a changeset: the lock before each of
 its dependency operations, so an update taken back in the same changeset finds the downgrade's renames). That adds a
-downgrade's renames and compares the old and new symbols' pins (`pins_differ`). Each instance's `sym` is set to `<dep>/<new>.sym`, nothing
+downgrade's renames and compares the old and new symbols' pins (`pins_differ`). Each instance's `sym` is set to `<dep>/<new>/<new>.sym`, nothing
 else, the file written as Undine writes a schematic. Each schematic gets one `rewrite_refs` record in its library's log
 (`args: {dep, renames, version}`), all one operation; Undo takes one schematic's rewrite back. Not rewritten: dependency
 libraries' schematics, embedded symbols, symbols, intents and layouts. A rename to a cell the package lacks is listed
@@ -1094,6 +1103,11 @@ A dependency change is a **changeset operation**, like any other edit, reviewed 
   says it was created. *Implemented (phase 1)* as the result of the operation that created it, since `status` cannot
   tell afterwards: every CLI command that made `undine.lock` prints `created undine.lock (format N)` (`new`, `set-pdk`,
   the `lib` commands, `pdk verify --pin`), and `relock`, `pdkops.upgrade` and `set-pdk` return `created`.
+- **Cell folders** (project format 4): a project's libraries move into cell folders when it is opened
+  ([data layout](../reference/data.md#project-format)); installed dependencies are not touched. A package is moved by
+  its publisher (the same migration on the package's project, then a new version, a major one by the semver rule
+  above), and its consumers update to that version: a dependency installed from a version before cell folders is an
+  error naming `lib update`.
 - **Profiles**: phase 6 moves each family's `Profile` to `profile.toml` and checks that the loaded data equals today's
   Python object for every family before the Python is removed.
 
@@ -1357,10 +1371,10 @@ are in `server/tests/` (the web's in `web/src/`); as in phase 1, every test runs
 
 | Item | Status | Where |
 |---|---|---|
-| `undine-package.toml` | Done | `store/manifest.py`: `parse` (the first problem refused as `<where>: undine-package.toml: <key path>: <what>: <fix>`; unknown keys refused naming the known ones, `[checks]` and `[renames]` kept as tables for phase 5; `tomllib`, else `tomli` on Python 3.10), `select` and `check_files` (the `[files]` include set: `*.sch` matches top-level files only, `rtl/**` any depth, the manifest always in; an include set with no cell, or without an exported cell, refused), `from_files`, `from_tree`, `from_archive`, `from_dir` (store objects re-hashed before they are parsed; a symlinked manifest refused). `store/semver.py`: `Version` (strict SemVer 2.0.0, build metadata ignored in precedence) and `Req` (bare, `^`, `~`, `=`, `*`; comparators and comma lists refused with the phase 3 hint). `gitsrc.blob_tree(files="include")` reads only the included blobs, and `gitsrc.read_file` one file at a commit. Tests: `test_manifest.py` (`test_the_design_example_parses`, `test_git_and_sibling_requirements`, `test_each_refusal_names_its_key_path_and_what_to_do`, `test_select_matches_whole_paths_segment_by_segment`, `test_check_files_wants_a_top_level_cell_and_every_export`, `test_from_files_refuses_a_modified_store_object`, `test_parse_falls_back_to_tomli_on_python_3_10`, ...), `test_semver.py` (`test_precedence_follows_semver_section_11`, `test_requirement_meanings`, `test_ranges_are_refused_with_the_phase_3_hint`, ...), `test_gitsrc_include.py` (`test_the_include_tree_is_the_selected_files_plus_the_manifest_and_nothing_else_is_read`, `test_without_files_or_without_a_manifest_include_gives_the_all_tree`, `test_a_link_or_submodule_is_refused_only_inside_the_include_set`, `test_an_oversized_or_irregular_manifest_is_refused_before_any_other_blob_is_read`, `test_read_file_reads_one_file_without_the_tree`, ...) |
+| `undine-package.toml` | Done | `store/manifest.py`: `parse` (the first problem refused as `<where>: undine-package.toml: <key path>: <what>: <fix>`; unknown keys refused naming the known ones, `[checks]` and `[renames]` kept as tables for phase 5; `tomllib`, else `tomli` on Python 3.10), `select` and `check_files` (the `[files]` include set: `*.sch` matches top-level files only (so the default selects cell folders as `*/*.sch`), `**` any depth, the manifest always in; an include set with no cell, or without an exported cell, refused), `from_files`, `from_tree`, `from_archive`, `from_dir` (store objects re-hashed before they are parsed; a symlinked manifest refused). `store/semver.py`: `Version` (strict SemVer 2.0.0, build metadata ignored in precedence) and `Req` (bare, `^`, `~`, `=`, `*`; comparators and comma lists refused with the phase 3 hint). `gitsrc.blob_tree(files="include")` reads only the included blobs, and `gitsrc.read_file` one file at a commit. Tests: `test_manifest.py` (`test_the_design_example_parses`, `test_git_and_sibling_requirements`, `test_each_refusal_names_its_key_path_and_what_to_do`, `test_select_matches_whole_paths_segment_by_segment`, `test_check_files_wants_a_top_level_cell_and_every_export`, `test_from_files_refuses_a_modified_store_object`, `test_parse_falls_back_to_tomli_on_python_3_10`, ...), `test_semver.py` (`test_precedence_follows_semver_section_11`, `test_requirement_meanings`, `test_ranges_are_refused_with_the_phase_3_hint`, ...), `test_gitsrc_include.py` (`test_the_include_tree_is_the_selected_files_plus_the_manifest_and_nothing_else_is_read`, `test_without_files_or_without_a_manifest_include_gives_the_all_tree`, `test_a_link_or_submodule_is_refused_only_inside_the_include_set`, `test_an_oversized_or_irregular_manifest_is_refused_before_any_other_blob_is_read`, `test_read_file_reads_one_file_without_the_tree`, ...) |
 | Transitive dependencies from manifests (git URLs) | Done | `store/resolve.py`: `resolve` (the walk: one node per package name, each problem collected as a `Problem` with its code and chains, `ResolveError` once), `same_package` (equal trees, or the mixed files modes rule), `chain_text`, `lock_graph`, `reachable`, `incomplete`. `store/locked.py`: `files_of` and `manifest_of`, a locked entry's files and manifest from the store or a verified install, else `NotAvailable` ("run lib sync first"). `store/deps.py`: `add`, `update` (only the named requirement's subtree), `remove` (from the lock graph, no fetch; keeps what another package still places), `relock` (`upgrade=` for `lib lock --format 2`), all through `_Graph`; `NotDirect` for a name a package placed, `NeedsFormat2` on a format 1 lock. Tests: `test_resolve.py` (`test_conflicting_requirements_name_both_chains`, `test_a_phase_1_entry_and_an_include_requirement_at_one_commit_agree_and_the_locked_one_stands`, `test_a_sibling_is_read_at_the_requirer_s_commit_with_a_root_relative_subdir`, `test_every_problem_of_a_requirement_is_collected_in_one_error`, `test_a_cycle_is_walked_once`, ...), `test_locked.py`, `test_deps_phase2.py` (`test_update_moves_a_package_and_its_dependencies_and_drops_what_it_no_longer_needs`, `test_update_of_a_placed_name_is_refused_and_remove_keeps_a_name_another_package_places`, `test_a_fresh_clone_must_sync_before_add`, `test_format_1_refuses_dependencies_and_another_name_and_adds_a_plain_package_as_a_sha_entry`, `test_relock_upgrade_writes_format_2_once_and_a_refusal_leaves_format_1`, `test_plain_dependencies_keep_phase_1_entries_and_a_phase_1_entry_is_not_converted`, `test_a_remote_manifest_may_not_name_a_local_repository`, `test_over_http_dep_root_applies_to_the_urls_a_manifest_names`, ...) |
 | Project-wide local names, a package installed under each | Done | `resolve.resolve` gives each node its names (the requirers' keys and the package's own name) and refuses a name claimed for two packages or reserved (casefolded); `deps._reserved` and `deps._shadowed` (project and PDK libraries, `devices`, Xschem's library folders, `symbol_paths` folders); `deps._apply` and `deps.sync` install one tree under every name, hard-linked from the store, each with its marker (`name`, `direct`, `package`, `version`, `via`). `store/project.py`: a transitive name is a read-only dependency `Library` with `package`, `direct` and `via`, learnt from markers (cached by inode, mtime and size; the lock is never read); `create_library` refuses an installed name. Tests: `test_an_alias_installs_one_package_under_both_names`, `test_one_local_name_for_two_packages_is_refused_naming_both_requirers`, `test_two_local_names_differing_only_in_case_are_one_name`, `test_a_reserved_local_name_is_refused_naming_the_chain` (`test_resolve.py`); `test_an_alias_installs_the_package_under_both_names_sharing_inodes`, `test_one_local_name_for_two_packages_is_refused_naming_both` (`test_deps_phase2.py`); `test_a_transitive_install_is_a_read_only_dependency_library_and_the_lock_is_never_read`, `test_markers_and_manifests_are_read_once_until_they_change`, `test_create_library_refuses_an_installed_local_name` (`test_project_phase2.py`); `test_a_new_local_name_may_not_be_a_folder_of_xschems_library_or_of_symbol_paths`, `test_a_name_project_json_already_gives_keeps_working_and_status_notes_what_it_shadows` (`test_reserved_names_phase2.py`) |
-| Cell-name disjointness | Done | `resolve.cell_names` (top-level logic views, and layout-only `.oas` cells) and `resolve.check_disjoint`, fed by `deps._project_cells` and `deps._pdk_cells`; refused only with a package with a manifest on one side; `status` reports the rest (`Project.dependency_cell_names`). Tests: `test_check_disjoint`, `test_cell_names_are_top_level_logic_and_layout_only_cells` (`test_resolve.py`); `test_cell_names_clash_between_packages_but_not_with_one_package_under_two_names_or_a_layout_copy` (`test_deps_phase2.py`); `test_a_project_cell_named_like_a_packages_cell_is_an_issue_a_layout_copy_is_not` (`test_store_sync_phase2.py`) |
+| Cell-name disjointness | Done | `resolve.cell_names` (cell folders with a logic view, and layout-only `.oas` cells) and `resolve.check_disjoint`, fed by `deps._project_cells` and `deps._pdk_cells`; refused only with a package with a manifest on one side; `status` reports the rest (`Project.dependency_cell_names`). Tests: `test_check_disjoint`, `test_cell_names_are_top_level_logic_and_layout_only_cells` (`test_resolve.py`); `test_cell_names_clash_between_packages_but_not_with_one_package_under_two_names_or_a_layout_copy` (`test_deps_phase2.py`); `test_a_project_cell_named_like_a_packages_cell_is_an_issue_a_layout_copy_is_not` (`test_store_sync_phase2.py`) |
 | PDK compatibility | Done | `pdks/compat.py`: `project_target` (the lock's pin, or a format 1 id as a prefix), `check` (family through `family_of`, variants, full commits, `built_with`; a PDK with no version or no PDK refused with what to do), `note` (drawn on another commit than used), `tag_commits` (the phase 6 seam, knows no tag), `locked_incompatible` and `IncompatiblePdk`, which `Project.set_pdk` raises before hashing and again under `editing()`; `pdkops.upgrade` and `verify --pin` report a pin a locked package does not accept as `incompatible`. Tests: `test_pdk_compat.py` (`test_family_variant_and_commit_accepted_and_each_refusal`, `test_a_format_1_prefix_matches_a_full_commit`, `test_compat_only_is_refused_with_the_phase_6_hint`, `test_a_pdk_without_a_version_and_no_pdk_are_refused`, `test_ihp_family_accepts_its_variant`, ...), `test_pdk_check_names_a_transitive_package_and_its_chain` (`test_resolve.py`), `test_set_pdk_is_refused_listing_every_locked_package_that_does_not_accept_it`, `test_plain_git_dependencies_never_block_set_pdk`, `test_upgrade_reports_locked_packages_the_new_pin_does_not_accept` (`test_project_phase2.py`) |
 | The trust rule for code blocks and RTL | Done | `store/trust.py`: the scanners (`spice_findings`, `rtl_findings`, `tcl_findings`, `scan_dir`), the record (`key_of`, `trusted_keys`, the real project's keys only in a changeset worktree, `untrusted_dirs`, `set_trusted`, `drop`) and the gates (`check_netlist`, `check_tcl`, `check_rtl`, raising `UntrustedContent`). `schematic.spice` records each line's `Source` (cell body and symbol) and `owner` names it. The gates run in `Server.start_sim` (rules `sim`), at `Run.launch` for KLayout and netgen LVS (`Server._paths_gate`, rules `paths`), in the netlist route with `backend=xschem` (Tcl only), in `rtl.lint` and `rtl.submit_sim`, and in `librelane.submit` (a flow whose top library is a dependency; `run_librelane` returns the refusal, the run route answers 403 `untrusted`, and the sign-off suite returns an LVS refusal per check with its code and findings). Tests: `test_trust_scan.py` (`test_control_blocks_and_control_lines_with_their_lines`, `test_paths_after_substitution`, `test_an_include_into_a_dependency_install_is_refused`, `test_rtl_findings`, `test_tcl_findings_in_a_symbol`, `test_scan_dir_lists_cells_rtl_and_tcl`, ...), `test_netlist_sources.py` (`test_code_blocks_are_attributed_to_their_cell_body_with_the_exact_text`, `test_a_trusted_symbol_placed_in_a_dependency_cell_is_attributed_to_that_cell`, `test_owner_names_packages_plain_dependencies_and_directories`, ...), `test_trust_run.py` (below) |
 | Frozen sync, leftovers and status over the lock graph | Done | `deps.sync` installs every entry of the lock graph under each name (`_plan`, `_frozen`, `_fetch_missing`), from the store when it can, rewrites a package's marker when its names or requirers moved, and removes what no `project.json` dependency still reaches; plain-dependency rows stay `{name, action, commit}`. `deps.status` (`_Installed`) gives one row per local name with `package`, `version`, `names`, `direct`, `via`, `chain`, `trusted`, `flagged`, `internal_cells` and `pdk`. Tests in `test_store_sync_phase2.py`: `test_a_frozen_sync_installs_every_package_and_name_from_the_store_with_no_fetch`, `test_offline_with_an_empty_store_names_each_missing_package_once_and_changes_nothing`, `test_plain_dependency_rows_stay_name_action_commit`, `test_a_phase_1_entry_whose_manifest_has_files_still_syncs_every_file_from_git`, `test_removing_a_dependency_from_project_json_removes_what_only_it_reached`, `test_sync_refuses_an_incomplete_graph_or_a_name_claimed_twice_before_anything_is_read`, `test_status_rows_carry_the_package_fields_and_one_row_per_local_name`, `test_status_reports_an_incompatible_package_and_notes_a_built_with_difference`, `test_a_broken_installed_manifest_is_an_issue_row_not_a_crash`, `test_a_plain_dependency_with_control_gets_the_trust_note` |
@@ -1407,7 +1421,7 @@ Decided while building phase 2 (proposed in the phase 2 PR, open to review):
   A local name spelled like an existing library in another case is refused too (`library IP exists (as ip)`), as is
   one package reached under two spellings: on a case-insensitive file system they are one directory.
 - **The self-name.** A package with a manifest is also installed under its own `[package]` name, since its own
-  schematics place its cells as `<name>/<cell>.sym`.
+  schematics place its cells as `<name>/<cell>/<cell>.sym`.
 - **Reserved local names**: project and PDK libraries, `devices`, every subdirectory of Xschem's library and of
   `project.json` `symbol_paths`; compared casefolded; names already in `project.json` are only noted.
 - **Only `project.json` may name a plain git dependency**: a manifest's dependency needs a manifest of its own

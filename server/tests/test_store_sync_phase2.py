@@ -17,6 +17,7 @@ import klayout.db as kdb
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.pdks.pdk import Pdk  # noqa: E402
 from undine.store import cas, deps, gitsrc  # noqa: E402
@@ -56,9 +57,7 @@ def _put(repo: Path, files: dict[str, str], tag: str) -> str:
         repo.mkdir(parents=True, exist_ok=True)
         _git(repo, "init", "-q")
     for rel, text in files.items():
-        p = repo / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        cellfiles.at(repo, rel).write_text(text)          # a cell's file in its folder: x.sym -> x/x.sym
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", tag)
     _git(repo, "tag", tag)
@@ -79,9 +78,10 @@ def _package(root: Path, name: str, version: str = "1.0.0", deps_: dict[str, str
     tagged v<version>."""
     repo = repo or root / name
     pre = f"{sub}/" if sub else ""
-    files = {f"{pre}{c}.sym": SYM for c in (cells or (f"{name}_cell",))}
+    files = {f"{pre}{c}/{c}.sym": SYM for c in (cells or (f"{name}_cell",))}
     files[f"{pre}{MANIFEST}"] = _manifest(name, version, deps_, body)
-    _put(repo, {**files, **{pre + k: v for k, v in (extra or {}).items()}}, f"v{version}" if not sub else f"{sub}-v")
+    _put(repo, {**files, **{pre + cellfiles.rel(k): v for k, v in (extra or {}).items()}},
+         f"v{version}" if not sub else f"{sub}-v")
     return repo
 
 
@@ -182,8 +182,8 @@ def test_a_frozen_sync_installs_every_package_and_name_from_the_store_with_no_fe
         m = _marker(prj, n)
         assert (m["name"], m["direct"], m["package"], m["via"]) == (n, False, "bias_gen", ["a"])
         assert m["tree"] == lock["packages"]["bias_gen"]["tree"]
-    assert (deps.dep_dir(prj.path, "bias") / "ref.sym").stat().st_ino == \
-        (deps.dep_dir(prj.path, "bias_gen") / "ref.sym").stat().st_ino
+    assert (deps.dep_dir(prj.path, "bias") / "ref" / "ref.sym").stat().st_ino == \
+        (deps.dep_dir(prj.path, "bias_gen") / "ref" / "ref.sym").stat().st_ino
     assert _marker(prj, "a")["direct"] is True and "via" not in _marker(prj, "a")
     st = deps.status(store.get("p"))
     assert st["ok"], st["issues"]
@@ -221,8 +221,8 @@ def test_a_frozen_sync_of_a_diamond_installs_the_shared_package_once_from_the_st
         m = _marker(prj, "c")
         assert (m["direct"], sorted(m["via"])) == (False, ["a", "b"])
         files = cas.read_tree(lock["packages"]["c"]["tree"])
-        sym = deps.dep_dir(prj.path, "c") / "c_cell.sym"
-        assert sym.stat().st_ino == cas.object_path(files["c_cell.sym"][1]).stat().st_ino
+        sym = deps.dep_dir(prj.path, "c") / "c_cell" / "c_cell.sym"
+        assert sym.stat().st_ino == cas.object_path(files["c_cell/c_cell.sym"][1]).stat().st_ino
 
 
 def test_offline_with_an_empty_store_names_each_missing_package_once_and_changes_nothing(tmp_path, monkeypatch):
@@ -255,7 +255,7 @@ def test_packages_of_one_repository_and_commit_are_fetched_once(tmp_path, monkey
     rows = deps.sync(store.get("p"))
     assert sorted(r["name"] for r in rows) == ["p1", "p2", "top"]
     assert _fetched(log, mono) == 1 and _fetched(log, top) == 1, log.read_text()
-    assert (deps.dep_dir(prj.path, "p2") / "p2_cell.sym").is_file()
+    assert (deps.dep_dir(prj.path, "p2") / "p2_cell" / "p2_cell.sym").is_file()
 
 
 def test_plain_dependency_rows_stay_name_action_commit(tmp_path):
@@ -275,7 +275,7 @@ def test_a_phase_1_entry_whose_manifest_has_files_still_syncs_every_file_from_gi
     """A format 2 entry as phase 1 wrote it (no files key: every file) of a commit whose manifest has [files]: a sync
     after the store is emptied reads it from git again over every file, and the tree matches."""
     src = tmp_path / "src"
-    ip = _package(src, "analog_ip", "1.2.0", body='\n[files]\ninclude = ["*.sym"]\n', extra={"README": "docs\n"})
+    ip = _package(src, "analog_ip", "1.2.0", body='\n[files]\ninclude = ["*/*.sym"]\n', extra={"README": "docs\n"})
     commit = _git(ip, "rev-parse", "v1.2.0")
     store, prj = _project(tmp_path)
     gitsrc.fetch(str(ip), None, "v1.2.0")
@@ -446,11 +446,11 @@ def test_a_project_cell_named_like_a_packages_cell_is_an_issue_a_layout_copy_is_
     lib = store.get("p").create_library("mylib")
     ly = kdb.Layout()
     ly.create_cell("comparator")
-    ly.write(str(lib.path / "comparator.oas"))
+    ly.write(str(cellfiles.at(lib.path, "comparator.oas")))
     st = deps.status(store.get("p"))
     assert st["ok"], st["issues"]                                        # a layout copy of a placed cell
-    (lib.path / "comparator.sch").write_text("v {}\n")
-    (lib.path / "inv.sym").write_text(SYM)
+    cellfiles.at(lib.path, "comparator.sch").write_text("v {}\n")
+    cellfiles.at(lib.path, "inv.sym").write_text(SYM)
     st = deps.status(store.get("p"))
     assert st["issues"] == ["comparator: x 1.0.0 and project library mylib: a netlist has one subcircuit per name: "
                             "rename one of them"]

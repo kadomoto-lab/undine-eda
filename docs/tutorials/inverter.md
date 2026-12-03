@@ -67,8 +67,8 @@ Open <http://127.0.0.1:8700> and choose `demo` in the project menu at the top le
 
 === "Command line"
 
-    `examples/make_inverter.py` creates the library if it does not exist, then writes `inv.sch`, `inv.sym` and
-    `tb_inv.sch` into it. It covers steps 1 to 4:
+    `examples/make_inverter.py` creates the library if it does not exist, then writes `inv/inv.sch`, `inv/inv.sym` and
+    `tb_inv/tb_inv.sch` into it, a folder per cell; the testbench places the inverter as `invlib/inv/inv.sym`. It covers steps 1 to 4:
 
     ```sh
     pixi run python examples/make_inverter.py demo invlib
@@ -116,7 +116,7 @@ The inverter is two transistors between the supplies, with their gates joined (i
 
     Press **Esc** when you are done. A dot marks each T junction. The status bar shows `Instances: 6 · Wires: ...`.
 
-    Edits are saved to `inv.sch` as you make them; there is no save step. Details of every tool are in the
+    Edits are saved to `inv/inv.sch` as you make them; there is no save step. Details of every tool are in the
     [Schematic editor](../guide/schematic.md) guide.
 
 === "Command line"
@@ -156,7 +156,7 @@ A testbench places the inverter through its symbol.
 
 === "Command line"
 
-    `make_inverter.py` wrote `inv.sym`, a square with `A` on the left, `Y` on the right and the supplies on top and
+    `make_inverter.py` wrote `inv/inv.sym`, a square with `A` on the left, `Y` on the right and the supplies on top and
     bottom.
 
 ## 4. Build a testbench
@@ -190,7 +190,7 @@ A testbench is a schematic that places the cell and drives it. It has no ports o
 
 === "Command line"
 
-    `make_inverter.py` wrote `tb_inv.sch` with the same sources and load. It also has a code block with the model
+    `make_inverter.py` wrote `tb_inv/tb_inv.sch` with the same sources and load. It also has a code block with the model
     library and its own `.control` script (`tran 20p 20n`), so you can run it with **Use commands in the schematic** in
     the next step.
 
@@ -286,7 +286,7 @@ read it, and so does an AI agent working on the cell. Here you describe the port
 Click **Close the editor**. The cell page now lists the spec under **What it has to do**, says
 *Ready for simulation and layout.*, and shows `tb_inv` as a testbench that *measures s1*.
 
-The intent is stored next to the cell, in `libs/invlib/inv.intent.yaml` of the project. The kinds of item and the
+The intent is stored next to the cell, in `libs/invlib/inv/inv.intent.yaml` of the project. The kinds of item and the
 intent editor are in [Cells, intent and views](../guide/cells.md) and the [design document](../design/intent.md); what
 a spec can measure, and its `analysis` and `meas`, are in the **Specs** paragraph of
 [The tool surface](../guide/assistant.md#the-tool-surface).

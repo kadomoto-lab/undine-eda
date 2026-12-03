@@ -49,7 +49,7 @@ def cell_file(tmp: Path, *edits, cell: str = "amp") -> bytes:
         e(ly)
     d = tmp / f"lib{next(_n)}"
     layoutstore.write(d, ly, {})
-    return (d / layoutstore.file_name(cell)).read_bytes()
+    return layoutstore.cell_path(d, cell).read_bytes()
 
 
 def read(tmp: Path, data: bytes) -> kdb.Layout:
@@ -574,7 +574,7 @@ def test_merged_file_reads_back_with_the_right_ghost_cells(tmp_path):
     full = amp()
     add_cap(full)
     layoutstore.write(lib, full, {})
-    (lib / "amp.oas").write_bytes(r.data)
+    layoutstore.cell_path(lib, "amp").write_bytes(r.data)
     back = kdb.Layout()
     layoutstore.read(lib, back)
     assert not any(c.is_ghost_cell() for c in back.each_cell())

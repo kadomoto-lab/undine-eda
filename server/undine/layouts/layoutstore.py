@@ -1,46 +1,55 @@
-"""Layout storage of a project library: one OASIS file per cell, next to the cell's schematic and symbol.
+"""Layout storage of a project library: one OASIS file per cell, in the cell's folder next to its schematic and symbol.
 
-    libs/<lib>/inv.sch  inv.sym  inv.oas        the views of cell `inv`
+    libs/<lib>/inv/inv.sch  inv.sym  inv.oas    the views of cell `inv` (store/cellpath.py)
+    libs/<lib>/nfet_01v8_3f2a1c/nfet_01v8_3f2a1c.oas     a layout-only cell has its folder too
 
 A cell file holds that cell's own shapes, instances and meta information (e.g. the parameters of a generated PCell).
 The cells it instantiates are in it as ghost cells, by name only, so each cell's geometry is stored once; reading
 all files of the library into one layout resolves them (in any order). Saving writes only the cells whose content
 changed and removes the files of deleted cells, so a version-control system sees exactly the cells that changed.
 
-File names are the cell names; characters outside [A-Za-z0-9_.+$-] (and a leading dot) are %-encoded.
+File and folder names are the cell names; characters outside [A-Za-z0-9_.+$-] (and a leading dot) are %-encoded
+(cellpath.encode). Deleting a cell removes its .oas and then its folder only if nothing else is left in it (its
+schematic, symbol or intent stay).
 
 Before this layout (project format 1) all cells of a library were in one `layout.oas`; `split_legacy` converts it
-(Project does this once, see project.py).
+(Project does this once, see project.py), writing cell folders directly. Formats 2 and 3 had the cell files at the
+top of the library; the format 4 migration (project.py) moves them into folders, and `cell_files` refuses a library
+that still has them (cellpath.FlatLayoutError).
 """
 from __future__ import annotations
 
 import hashlib
 import os
-import re
 from pathlib import Path
-from urllib.parse import quote, unquote
 
 import klayout.db as kdb
 
+from undine.store import cellpath
+
 SUFFIX = ".oas"
 LEGACY = "layout.oas"
-_SAFE = re.compile(r"[A-Za-z0-9_.+$-]+")
 
 
 def file_name(cell: str) -> str:
-    name = cell if _SAFE.fullmatch(cell) else quote(cell, safe="+$")
-    if name.startswith("."):
-        name = "%2E" + name[1:]
-    return name + SUFFIX
+    """The layout file's name of `cell` (inside its folder): '<encoded cell>.oas'."""
+    return cellpath.encode(cell) + SUFFIX
 
 
 def cell_name(path: Path) -> str:
-    return unquote(path.name[:-len(SUFFIX)])
+    """The cell of a layout file (its name decoded, the folder not read)."""
+    return cellpath.decode(path.name[:-len(SUFFIX)])
+
+
+def cell_path(lib_dir: Path, cell: str) -> Path:
+    """lib_dir/<cell>/<cell>.oas."""
+    return cellpath.cell_file(lib_dir, cell, SUFFIX)
 
 
 def cell_files(lib_dir: Path) -> list[Path]:
-    return sorted(p for p in lib_dir.glob(f"*{SUFFIX}") if p.is_file() and not p.name.startswith(".")) \
-        if lib_dir.is_dir() else []
+    """The layout files of the library, one per cell folder holding '<cell>.oas', sorted by cell. FlatLayoutError
+    when a .oas is at the library's top (the layout before cell folders)."""
+    return [v[SUFFIX] for v in cellpath.cells_in(lib_dir, (SUFFIX,)).values()]
 
 
 def read(lib_dir: Path, layout: kdb.Layout) -> None:
@@ -99,8 +108,9 @@ def cell_layout(layout: kdb.Layout, cell: kdb.Cell) -> kdb.Layout:
 
 
 def write(lib_dir: Path, layout: kdb.Layout, saved: dict[str, str]) -> dict[str, str]:
-    """Writes the cells whose content differs from `saved` (a snapshot of the files), removes the files of cells
-    that are gone, and returns the new snapshot. New files are written next to their targets first and renamed
+    """Writes the cells whose content differs from `saved` (a snapshot of the files), each into its folder (made when
+    missing), removes the files of cells that are gone (and their folders, when that leaves them empty), and returns
+    the new snapshot. New files are written next to their targets first and renamed
     at the end, so a failure leaves the previous files in place."""
     lib_dir.mkdir(parents=True, exist_ok=True)
     now = snapshot(layout)
@@ -109,8 +119,9 @@ def write(lib_dir: Path, layout: kdb.Layout, saved: dict[str, str]) -> dict[str,
     staged: list[tuple[Path, Path]] = []
     try:
         for name, sha in now.items():
-            if saved.get(name) != sha or not (lib_dir / file_name(name)).is_file():
-                dest = lib_dir / file_name(name)
+            dest = cell_path(lib_dir, name)
+            if saved.get(name) != sha or not dest.is_file():
+                dest.parent.mkdir(exist_ok=True)
                 tmp = dest.with_name(f".{dest.name}.tmp")
                 cell_layout(layout, layout.cell(name)).write(str(tmp), opt)
                 staged.append((tmp, dest))
@@ -121,12 +132,13 @@ def write(lib_dir: Path, layout: kdb.Layout, saved: dict[str, str]) -> dict[str,
     for tmp, dest in staged:
         os.replace(tmp, dest)
     for name in set(saved) - set(now):
-        (lib_dir / file_name(name)).unlink(missing_ok=True)
+        cell_path(lib_dir, name).unlink(missing_ok=True)
+        cellpath.remove_dir_if_empty(lib_dir, name)       # its other views keep the folder
     return now
 
 
 def split_legacy(lib_dir: Path) -> list[str]:
-    """Converts a format-1 library (all cells in layout.oas) into cell files. layout.oas is kept as
+    """Converts a format-1 library (all cells in layout.oas) into cell files, in cell folders. layout.oas is kept as
     layout.oas.pre-split (safe to delete once the cell files are checked). Returns the cells written."""
     src = lib_dir / LEGACY
     if not src.is_file():

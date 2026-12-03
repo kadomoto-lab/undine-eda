@@ -413,7 +413,7 @@ changeset は、1 つの Undine の中で、Undine が開き、チェックし�
 python -m undine git-setup demo          # クローンごとに一度: 差分とマージのドライバ
 git merge feature                        # 同じセルへの編集はオブジェクト単位でまとまる
 python -m undine merge-check             # 残っている衝突、警告、確認すべきセル
-python -m undine resolve libs/mylib/inv.sch --theirs inst:M2:placement
+python -m undine resolve libs/mylib/inv/inv.sch --theirs inst:M2:placement
 ```
 
 changeset のブランチは、ほかのブランチと同じように扱えます。push して共有することも、git でマージすること(`git merge undine/demo/cs-4ce078`)も

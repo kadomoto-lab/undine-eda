@@ -64,7 +64,7 @@ def _manifest(name: str, version: str, commits=(A,), exports=None, pdk=True) -> 
 
 
 def _files(manifest: bytes | None, cells=("comparator",)) -> dict:
-    files = {f"{c}.sym": ("100644", cas.put_bytes(f"v {{xschem version=3.4.5}}\n* {c}\n".encode())) for c in cells}
+    files = {f"{c}/{c}.sym": ("100644", cas.put_bytes(f"v {{xschem version=3.4.5}}\n* {c}\n".encode())) for c in cells}
     if manifest is not None:
         files[mf.MANIFEST] = ("100644", cas.put_bytes(manifest))
     return files
@@ -133,7 +133,7 @@ def test_a_transitive_install_is_a_read_only_dependency_library_and_the_lock_is_
     pub = sar.public()
     assert (pub["direct"], pub["via"], pub["package"], pub["origin"]) == (False, ["analog_ip"], "sar_common", "dep")
     assert [c["name"] for c in sar.cells()] == ["sar"]
-    assert netlist.protected(d / "sar.sch")                            # never written, whatever the file mode
+    assert netlist.protected(d / "sar" / "sar.sch")                            # never written, whatever the file mode
 
     _set_libraries(prj, sar_common={"git": "https://example.org/sar.git", "rev": "v1.3.1"})
     lib = store.get("p").libraries()["sar_common"]                     # a name project.json uses is left to it
@@ -149,8 +149,8 @@ def test_a_dependency_row_shows_its_package_and_cells_outside_exports_are_intern
              {"commit": IP_COMMIT, "name": "ip", "direct": True, "package": "analog_ip", "version": "1.2.0"})
     _install(prj.path, "plain", _files(_manifest("plain_ip", "0.1.0", exports=["comparator"]), ("comparator", "x")),
              {"commit": "1" * 40})                                       # a phase 1 install: no package in its marker
-    (prj.path / "libs" / "mine").mkdir(parents=True)
-    (prj.path / "libs" / "mine" / "x.sym").write_text("v {}\n")
+    (prj.path / "libs" / "mine" / "x").mkdir(parents=True)
+    (prj.path / "libs" / "mine" / "x" / "x.sym").write_text("v {}\n")
     libs = store.get("p").libraries()
     ip = libs["ip"]
     assert ip.version == "analog_ip 1.2.0 (v1.2.0 @ 2299146)" and ip.package == "analog_ip" and ip.direct
@@ -210,7 +210,8 @@ def test_symbol_paths_hold_the_deps_directory_once(tmp_path):
     _install(prj.path, "sar", _files(None, ("sar",)),
              {"commit": SAR_COMMIT, "name": "sar", "direct": False, "package": "sar_common", "version": "1.3.1"})
     paths = store.get("p").symbol_paths()
-    assert isinstance(paths, list) and paths.count(root) == 1 and paths.index(root) < paths.index(root / "sar")
+    assert isinstance(paths, list) and paths.count(root) == 1
+    assert root / "sar" not in paths                  # a dependency's cells are placed as sar/<cell>/<cell>.sym
     _set_libraries(prj, mine="libs/mine", ip={"git": "https://example.org/ip.git"})
     paths = store.get("p").symbol_paths()
     assert paths.count(root) == 1 and paths[:2] == [prj.path / "libs", root]

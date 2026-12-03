@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_gh import FakeGh  # noqa: E402
 from test_pkg_index import SYM, World, _commit, _git, _project, _tools_here  # noqa: E402,F401
 from test_pkg_publish import _basic, _clean, _cli, _done, _library, _manifest, _release, _runner  # noqa: E402
+from undine.store import cellpath  # noqa: E402
 from undine.store import checkreport, publish  # noqa: E402
 from undine.store import index as ix  # noqa: E402
 
@@ -310,7 +311,7 @@ def test_publish_refuses_a_tree_the_repository_does_not_serve(tmp_path, monkeypa
     g = Gw(tmp_path, monkeypatch)
     _manifest(g.d, _basic(repository=PKG_GH))
     first = _release(g.prj)
-    (g.d / "inv.sym").write_text(SYM + "* 1.0.0\n")
+    (g.d / "inv" / "inv.sym").write_text(SYM + "* 1.0.0\n")
     g.release()
     served = tmp_path / "served.git"
     subprocess.run(["git", "init", "-q", "--bare", str(served)], check=True)
@@ -330,7 +331,7 @@ def test_publish_refuses_a_tree_the_repository_does_not_serve(tmp_path, monkeypa
 def test_publish_tag_name_v_version_in_a_repository_of_two_packages(tmp_path, monkeypatch, capsys):
     g = Gw(tmp_path, monkeypatch, permission="WRITE")
     other = g.prj.create_library("bias_gen").path
-    (other / "b.sym").write_text(SYM)
+    cellpath.ensure_dir(other, "b").joinpath("b.sym").write_text(SYM)
     _manifest(other, '[package]\nname = "bias_gen"\nversion = "0.3.0"\n')
     g.release(tag="analog_ip-v1.0.0")
     assert g.cli("publish", str(g.d), "--yes") == 0
@@ -373,7 +374,7 @@ def test_publish_refuses_a_local_repository_for_a_remote_index_and_an_index_with
     assert g.cli("publish", str(g.d), "--yes") == 1
     assert f"error: p/analog_ip: package.repository is a local path ({g.prj.path}): consumers of undine " \
            f"({INDEX_GH}) cannot fetch it: give the git URL they fetch from" in capsys.readouterr().out
-    (g.d / "inv.sym").write_text(SYM + "* 1.0.1\n")
+    (g.d / "inv" / "inv.sym").write_text(SYM + "* 1.0.1\n")
     g.release(_basic(version="1.0.1", repository=PKG_GH), tag="v1.0.1")
     empty = tmp_path / "empty.git"
     subprocess.run(["git", "init", "-q", "--bare", str(empty)], check=True)

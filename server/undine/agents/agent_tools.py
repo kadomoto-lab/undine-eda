@@ -21,7 +21,7 @@ from undine.design import intent, librelane, rtl
 from undine.server import live
 from undine.agents import llm_context, results
 from undine.checks import parasitics
-from undine.store import deps, packages, provenance
+from undine.store import cellpath, deps, packages, provenance
 from undine.store import index as ix
 from undine.schematics import netlist, schematic, xschem
 from undine.simulation import derived, specs as specsmod, spectrum
@@ -55,6 +55,31 @@ def stopping(srv) -> bool:
 
 class ToolError(Exception):
     """A problem the model should see (bad arguments, not found ...); returned as an error result."""
+
+
+# ------------------------------------------------------------------ cell folders (cellpath.py)
+
+
+def check_cell_target(library, name: str) -> None:
+    """Refuses to create a view of cell `name` in `library` where it would not be read (also for the server's create
+    and import routes): a project's or a dependency's library still holding cell files at its top (the layout before
+    cell folders: cellpath.FlatLayoutError, saying to migrate the project), or a file of the library's own (README.md,
+    LICENSE) where the cell's folder would go."""
+    library.cell_files()                   # FlatLayoutError for a flat project or dependency library
+    d = library.cell_dir(name)
+    if library.origin != "pdk" and d.exists() and not d.is_dir():
+        raise ValueError(f"{name} cannot be a cell of {library.name}: {d.name} is a file of the library, where the "
+                         f"cell's folder would be ({library.name}/{d.name}/{d.name}.sch); choose another name")
+
+
+def import_refs(prj, library, text: str) -> tuple[str, int, list[str]]:
+    """(text, references rewritten, references resolving to nothing) of an Xschem file brought into `library` from
+    outside: its references to the project's and its dependencies' cells as a flat layout wrote them (`lib/cell.sym`,
+    a bare `cell.sym` of the same library) become `lib/cell/cell.sym` (cellpath.sym_ref), the way the format 4
+    migration rewrote the project's own files (cellmigrate.Rewriter). PDK and device references are left as written."""
+    from undine.store import cellmigrate
+    rw = cellmigrate.Rewriter(cellmigrate._libs(prj), cellmigrate._legacy_paths(prj))
+    return rw.rewrite_text(text, library.path)
 
 
 @dataclass
@@ -306,6 +331,24 @@ def list_cells(c: ToolCtx, a: dict):
             for n, l in libs.items()}
 
 
+def _flat_ref_hint(prj, ref: str) -> str:
+    """A hint for a reference to a project's or a dependency's cell in the flat form (`lib/cell.sym`): such a cell is
+    a folder, placed as `lib/cell/cell.sym` (cellpath.sym_ref); '' for anything else."""
+    lib, _, name = str(ref).replace("\\", "/").rpartition("/")
+    lib = lib.rpartition("/")[2]
+    try:
+        library = prj.library(lib) if lib else None
+    except KeyError:
+        library = None
+    if library is None or library.origin == "pdk" or not name.endswith(cellpath.SYMBOL) or \
+            cellpath.parse_ref(ref) is not None or len(name) == len(cellpath.SYMBOL):
+        return ""
+    cell = name[:-len(cellpath.SYMBOL)]
+    if not library.cell_path(cell, cellpath.SYMBOL).is_file():
+        return ""
+    return f" (a cell of {lib} is a folder: place it as {cellpath.sym_ref(lib, cell)})"
+
+
 def list_symbols(c: ToolCtx, a: dict):
     """What can be placed in a schematic. With `ref`: that symbol's pins and default parameters."""
     prj = c.srv.project(c.work)
@@ -313,7 +356,8 @@ def list_symbols(c: ToolCtx, a: dict):
         res = xschem.SymbolResolver(prj.symbol_paths())
         p = res.find(a["ref"], None)
         if p is None:
-            raise ToolError(f"symbol {a['ref']} not found; list_symbols without ref shows what exists")
+            raise ToolError(f"symbol {a['ref']} not found{_flat_ref_hint(prj, a['ref'])}; list_symbols without ref "
+                            "shows what exists")
         sym = xschem.parse(p.read_text(errors="replace"))
         return {"ref": a["ref"], "pins": [{"name": pn.name, "x": pn.x, "y": pn.y} for pn in schematic.sym_pins(sym)],
                 "note": "pin x / y are relative to the symbol's origin, unrotated; connect_pins needs no coordinates",
@@ -503,8 +547,8 @@ def get_changeset(c: ToolCtx, a: dict):
     if refs:                              # the working copy places cells a dependency renamed
         n_refs = len(refs) + ((g.get("deps_renames") or {}).get("refs_more") or 0)
         out["renamed_refs"] = n_refs
-        out["renamed_refs_first"] = [f"{r['lib']}/{r['cell']} {r['instance']}: {r['dep']}/{r['from']}.sym -> "
-                                     f"{r['dep']}/{r['to']}.sym" for r in refs[:DEP_ROWS]]
+        out["renamed_refs_first"] = [f"{r['lib']}/{r['cell']} {r['instance']}: {cellpath.sym_ref(r['dep'], r['from'])} "
+                                     f"-> {cellpath.sym_ref(r['dep'], r['to'])}" for r in refs[:DEP_ROWS]]
         out["next"] = ("rewrite_renamed_references(reason=...) rewrites them (the instances' symbol only); then "
                        "run_checks on the cells that place them")
         out["data_rule"] = DATA_RULE
@@ -748,10 +792,11 @@ def _create_cell(c: ToolCtx, a: dict):
         if library.readonly:
             raise ToolError(f"library {lib} is read-only (a dependency or the PDK); create the cell in a project library")
         name = check_name(a["cell"])
+        check_cell_target(library, name)
     except (KeyError, ValueError) as e:
         raise ToolError(str(e).strip("'\"")) from e
     views = [v for v in ("schematic", "symbol", "rtl", "layout") if v in views]
-    exists = {"schematic": (library.path / f"{name}.sch").exists(), "symbol": (library.path / f"{name}.sym").exists(),
+    exists = {"schematic": library.cell_path(name, ".sch").exists(), "symbol": library.cell_path(name, ".sym").exists(),
               "rtl": rtl.find_file(library.path, name) is not None,
               "layout": name in ((_layout_cells(c, work, lib, library) or ([], []))[0])}
     if taken := [v for v in views if exists[v]]:
@@ -776,14 +821,14 @@ def _create_cell(c: ToolCtx, a: dict):
             if v == "schematic":
                 text = xschem.dump(xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n"))
             else:
-                sch = library.path / f"{name}.sch"
+                sch = library.cell_path(name, ".sch")
                 ports = schematic.connectivity(sch, xschem.SymbolResolver(prj.symbol_paths())).ports if sch.is_file() else []
                 text = xschem.dump(xschem.make_symbol(ports, _intent_sides(c, lib, name)))
             with ed.recording("create_cell", {"cell": name, "view": v}, c.actor, why, c.changeset):
                 ed.create_file(text)
     c.writes += 1
     out = {"ok": True, "cell": f"{lib}/{name}", "created": views}
-    if "symbol" in views and not (prj.library(lib).path / f"{name}.sch").is_file():
+    if "symbol" in views and not prj.library(lib).cell_path(name, ".sch").is_file():
         out["note"] = "the cell has no schematic, so the symbol has no pins"
     return out
 
@@ -1123,7 +1168,7 @@ def set_port_order(c: ToolCtx, a: dict):
         raise ToolError("order is required: every port name once, in the subcircuit's pin order")
     res = {"ok": True, "order": _write(c, a, "set_port_order", lambda ed: ed.set_port_order([str(p) for p in order]))}
     lib, cell = _lib_cell(a)
-    if a.get("symbol", True) and (c.srv.project(c.work).library(lib).path / f"{cell}.sym").is_file():
+    if a.get("symbol", True) and c.srv.project(c.work).library(lib).cell_path(cell, ".sym").is_file():
         try:                                     # the pins' order only: nothing a schematic placing it has to follow
             res["symbol"] = _sync_symbol(c, a, {}, False, "set_port_order", order_only=True)
         except (ToolError, live.WriteLocked) as e:
@@ -1177,7 +1222,7 @@ def _schematic_base(c: ToolCtx, lib: str, cell: str) -> list[str] | None:
     known)."""
     try:
         base = c.cs._load(c.project, c.changeset)["baseline"]
-        if not (c.srv.project(base).library(lib).path / f"{cell}.sch").is_file():
+        if not c.srv.project(base).library(lib).cell_path(cell, ".sch").is_file():
             return None
         return _schematic_findings(c, lib, cell, base)
     except (KeyError, ValueError, OSError, ChangesetError):
@@ -1189,8 +1234,8 @@ def _symbol_issues(c: ToolCtx, lib: str, cell: str, work: str | None = None) -> 
     the working copy (or project `work`)."""
     from undine.schematics import symbolcheck
     prj = c.srv.project(work or c.work)
-    d = prj.library(lib).path
-    if not (d / f"{cell}.sch").is_file() or not (d / f"{cell}.sym").is_file():
+    library = prj.library(lib)
+    if not library.cell_path(cell, ".sch").is_file() or not library.cell_path(cell, ".sym").is_file():
         return None
     return symbolcheck.compare(symbolcheck.capture(prj, lib, cell))
 
@@ -1199,14 +1244,14 @@ def check_symbol(c: ToolCtx, a: dict):
     from undine.schematics import symedit
     lib, cell = _lib_cell(a)
     prj = c.srv.project(c.work)
-    d = prj.library(lib).path
-    if not (d / f"{cell}.sch").is_file():
+    library = prj.library(lib)
+    if not library.cell_path(cell, ".sch").is_file():
         raise ToolError(f"{lib}/{cell} has no schematic: a symbol is checked against the schematic's ports")
-    if not (d / f"{cell}.sym").is_file():
+    if not library.cell_path(cell, ".sym").is_file():
         return {"match": False, "issues": [{"code": "missing_symbol", "message": "The cell has no symbol view."}],
                 "fix": "sync_symbol creates it from the ports (sides from the intent)"}
     cmp = _symbol_issues(c, lib, cell)
-    sym = xschem.parse((d / f"{cell}.sym").read_text(errors="replace"))
+    sym = xschem.parse(library.cell_path(cell, ".sym").read_text(errors="replace"))
     have = symedit.pin_sides(sym)
     wanted = _intent_sides(c, lib, cell)
     sides = {n: {"symbol": have.get(n), "intent": wanted[n]} for n in wanted if have.get(n) and have[n] != wanted[n]}
@@ -1244,7 +1289,7 @@ def _schematic_findings(c: ToolCtx, lib: str, cell: str, work: str | None = None
     out += v.get("warnings") or []
     if v["netlist"]["pending"]:
         out.append(f"{len(v['netlist']['pending'])} connections in the netlist are not drawn (pending)")
-    sch = c.srv.project(work).library(lib).path / f"{cell}.sch"
+    sch = c.srv.project(work).library(lib).cell_path(cell, ".sch")
     out += nl.drawing_warnings(sch, xschem.SymbolResolver(c.srv.project(work).symbol_paths()))
     return out
 
@@ -1273,10 +1318,10 @@ def _ldb(c: ToolCtx, a: dict, write: bool = True, need: bool = True):
         raise ToolError(str(e).strip("'\"")) from e
     if need and db.layout.cell(cell) is None:
         library = c.srv.project(work).library(lib)
-        if (library.path / f"{cell}.sch").is_file():
+        if library.cell_path(cell, ".sch").is_file():
             raise ToolError(f"{cell} has no layout view yet: sync_layout creates one from its schematic (or create_cell "
                             "with views [layout], empty)")
-        if any((library.path / f"{cell}.{x}").is_file() for x in ("sym", "sv", "v")):
+        if any(library.cell_path(cell, x).is_file() for x in (".sym", ".sv", ".v")):
             raise ToolError(f"{cell} has no layout view: create_cell with views [layout] makes an empty one")
         raise ToolError(f"no cell {cell} in {lib}: list_cells shows its cells")
     return work, lib, cell, db
@@ -1349,7 +1394,7 @@ def get_layout_info(c: ToolCtx, a: dict):
             by_cell[i["cell"]] = by_cell.get(i["cell"], 0) + 1
         out["unbound_by_cell"] = dict(sorted(by_cell.items(), key=lambda kv: -kv[1])[:40])
     prj = c.srv.project(work)
-    sch = prj.library(lib).path / f"{cell}.sch"
+    sch = prj.library(lib).cell_path(cell, ".sch")
     if sch.is_file():
         try:
             from undine.layouts import connectivity, sdl as sdlmod
@@ -1420,7 +1465,7 @@ def _lid(c: ToolCtx, work: str, db, spec, cell: str) -> int:
 def _schematic_pins(c: ToolCtx, work: str, lib: str, cell: str) -> dict[str, dict[str, str]]:
     """{instance: {pin: net}} of the cell's schematic (its netlist view), {} when it has none."""
     prj = c.srv.project(work)
-    sch = prj.library(lib).path / f"{cell}.sch"
+    sch = prj.library(lib).cell_path(cell, ".sch")
     if not sch.is_file():
         return {}
     try:
@@ -1998,32 +2043,37 @@ def _created(c: ToolCtx, cid: str | None) -> dict[str, dict[str, list[str]]]:
         for cell, views in cells.items():
             have = [v for v in ("layout", "schematic", "symbol") if v in views and (
                 (db is not None and (x := db.layout.cell(cell)) is not None and not x.is_ghost_cell()) if v == "layout"
-                else (library.path / f"{cell}.{'sch' if v == 'schematic' else 'sym'}").is_file())]
+                else library.cell_path(cell, ".sch" if v == "schematic" else ".sym").is_file())]
             if have:
                 out.setdefault(lib, {})[cell] = have
     return out
 
 
 def _symbol_users(c: ToolCtx, work: str, lib: str, cell: str) -> list[str]:
-    """The schematics of the project (testbenches too) that place lib/cell's symbol."""
+    """The schematics of the project (testbenches too) that place lib/cell's symbol: every cell folder's schematic
+    whose instances reference `lib/cell/cell.sym` (cellpath.parse_ref), or `cell/cell.sym` relative to a schematic of
+    `lib` itself. A library still in the flat layout is refused (cellpath.FlatLayoutError): a deletion must never
+    miss a user because a library was not read."""
     prj = c.srv.project(work)
     users = []
     for name in prj.library_specs():
         try:
-            path = prj.library(name).path
+            schs = prj.library(name).cell_files((".sch",))
         except KeyError:
             continue
-        for sch in sorted(path.glob("*.sch")):
-            if sch.parent == prj.library(lib).path and sch.stem == cell:
+        except ValueError as e:                        # FlatLayoutError
+            raise ToolError(str(e)) from e
+        for user, views in schs.items():
+            if name == lib and user == cell:
                 continue
             try:
-                comps = xschem.parse(sch.read_text(errors="replace")).comps
+                comps = xschem.parse(views[".sch"].read_text(errors="replace")).comps
             except Exception:
                 continue
             for comp in comps:
-                parts = comp.sym.replace("\\", "/").split("/")
-                if parts[-1] == f"{cell}.sym" and (len(parts) < 2 or parts[-2] == lib or sch.parent == prj.library(lib).path):
-                    users.append(f"{name}/{sch.stem}")
+                ref = cellpath.parse_ref(comp.sym.replace("\\", "/"))
+                if ref is not None and ref[1] == cell and (ref[0] or name) == lib:
+                    users.append(f"{name}/{user}")
                     break
     return users
 
@@ -2053,7 +2103,7 @@ def _delete_cell(c: ToolCtx, a: dict):
         raise ToolError(str(e).strip("'\"")) from e
     if library.readonly:
         raise ToolError(f"library {lib} is read-only (a dependency or the PDK): its cells are not deleted here")
-    files = {"schematic": library.path / f"{cell}.sch", "symbol": library.path / f"{cell}.sym"}
+    files = {"schematic": library.cell_path(cell, ".sch"), "symbol": library.cell_path(cell, ".sym")}
     db = c.srv.db(work, lib) if library.has_layout() or (work, lib) in getattr(c.srv, "dbs", {}) else None
     has = {"schematic": files["schematic"].is_file(), "symbol": files["symbol"].is_file(),
            "layout": db is not None and (x := db.layout.cell(cell)) is not None and not x.is_ghost_cell()}
@@ -2091,7 +2141,7 @@ def _delete_cell(c: ToolCtx, a: dict):
         if kids:
             out["children_left"] = kids[:12] + ([f"… {len(kids) - 12} more"] if len(kids) > 12 else [])
     left = [v for v in DELETABLE_VIEWS if has[v] and v not in views]
-    intent_file = library.path / f"{cell}.intent.yaml"
+    intent_file = library.cell_path(cell, ".intent.yaml")
     if dry:
         return {"dry_run": True, **out, "note": "nothing was deleted; call again without dry_run"}
     _check_limit(c)
@@ -2125,6 +2175,8 @@ def _delete_cell(c: ToolCtx, a: dict):
             raise ToolError(f"{msg}; the views deleted before it could not all be brought back: get_changeset shows "
                             "what is left, restore_changeset to the point before this call takes it back") from e
         raise ToolError(msg + ("; the views deleted before it were brought back: nothing was deleted" if done else "")) from e
+    cellpath.remove_dir_if_empty(library.path, cell)    # its folder too once nothing is left in it (an unsaved
+    # layout's file goes, with the folder then, when the layout is saved: layoutstore.write)
     c.writes += 1
     notes = ["recorded with its content: restore_changeset to a point before this brings it back"]
     if out.get("children_left"):
@@ -2153,10 +2205,10 @@ def delete_unused_cells(c: ToolCtx, a: dict):
         db = c.srv.db(work, lib)
     except KeyError as e:
         raise ToolError(str(e).strip("'\"")) from e
-    path = c.srv.project(work).library(lib).path
+    library = c.srv.project(work).library(lib)
     with db.lock:
         unused = [n for n in sdlmod.unused_generated(db.layout)
-                  if not any((path / f"{n}.{x}").is_file() for x in ("sch", "sym"))]
+                  if not any(library.cell_path(n, x).is_file() for x in (".sch", ".sym"))]
         gen = sdlmod.generated_cells(db.layout)
         want = [str(n) for n in a.get("cells") or []]
         if want:
@@ -2230,7 +2282,7 @@ def place_array(c: ToolCtx, a: dict):
 
     def fn(db, cell):
         prj = c.srv.project(c.work)
-        sch = prj.library(a["lib"]).path / f"{cell}.sch"
+        sch = prj.library(a["lib"]).cell_path(cell, ".sch")
         if not sch.is_file():
             raise KeyError(f"no schematic {a['lib']}/{cell}: the units are bound to its devices")
         sd = sdlmod.Sdl(prj.pdk, db, sch, xschem.SymbolResolver(prj.symbol_paths()))
@@ -3015,7 +3067,7 @@ def sync_layout(c: ToolCtx, a: dict):
 
     def fn(db, cell):
         prj = c.srv.project(c.work)
-        sch = prj.library(a["lib"]).path / f"{cell}.sch"
+        sch = prj.library(a["lib"]).cell_path(cell, ".sch")
         if not sch.is_file():
             raise KeyError(f"no schematic {a['lib']}/{cell}" + ("" if db.layout.cell(cell) is not None else
                                                               f": {cell} has neither a schematic nor a layout"))
@@ -3136,7 +3188,7 @@ def _binding_note(c: ToolCtx, lib: str, cell: str, name: str) -> str | None:
     from undine.layouts import sdl as sdlmod
 
     prj = c.srv.project(c.work)
-    sch = prj.library(lib).path / f"{cell}.sch"
+    sch = prj.library(lib).cell_path(cell, ".sch")
     if not sch.is_file():
         return None
     try:
@@ -3329,7 +3381,7 @@ def run_checks(c: ToolCtx, a: dict):
     changed = {(lc["lib"], op["cell"]) for lc in c.cs.get(c.project, c.changeset)["changes"] for op in lc["ops"]
                if op.get("cell") and op.get("view") in ("schematic", "symbol", "netlist")}
     for lib, cell in sorted(changed):              # the schematic itself: its symbol, supply parameters, pending connections
-        if (c.srv.project(c.work).library(lib).path / f"{cell}.sch").is_file():
+        if c.srv.project(c.work).library(lib).cell_path(cell, ".sch").is_file():
             found = _schematic_findings(c, lib, cell)
             row = {"side": "work", "kind": "schematic", "lib": lib, "cell": cell, "state": "done", "ok": not found,
                    "detail": "; ".join(found) or
@@ -3575,7 +3627,7 @@ def run_simulation(c: ToolCtx, a: dict):
     lib, cell = _lib_cell(a)
     work = c.work
     prj = c.srv.project(work)
-    path = prj.library(lib).path / f"{cell}.sch"
+    path = prj.library(lib).cell_path(cell, ".sch")
     if not path.is_file():
         raise ToolError(f"no schematic {lib}/{cell}")
     analysis = a.get("analysis") or None
@@ -3762,8 +3814,8 @@ def _check_vary(c: ToolCtx, lib: str, points: list[dict]) -> None:
               for inst, props in insts.items() for prop in props}
     for cell, inst, prop in sorted(wanted):
         if cell not in seen:
-            path = next((l.path / f"{cell}.sch" for l in [prj.library(lib), *prj.libraries().values()]
-                         if (l.path / f"{cell}.sch").is_file()), None)
+            path = next((l.cell_path(cell, ".sch") for l in [prj.library(lib), *prj.libraries().values()]
+                         if l.cell_path(cell, ".sch").is_file()), None)
             if path is None:
                 raise ToolError(f"vary: no schematic {cell}")
             conn = schematic.connectivity(path, res, cell)
@@ -4065,8 +4117,13 @@ def get_rtl(c: ToolCtx, a: dict):
     text = ed.text()
     if not text:
         raise ToolError(f"{lib}/{cell} has no RTL (create_cell with views [rtl], or write_rtl)")
-    return {"file": rtl.find_file(lib_dir, cell).name, "text": text, "ports": rtl.module_ports(text, cell),
-            "library_rtl": [f.name for f in rtl.sources(lib_dir)]}
+    try:
+        files = rtl.sources(lib_dir)               # FlatLayoutError: a library before cell folders
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    rel = lambda f: f.relative_to(lib_dir).as_posix()      # <cell>/<cell>.sv: a file's place in the library
+    return {"file": rel(rtl.find_file(lib_dir, cell) or ed.path), "text": text, "ports": rtl.module_ports(text, cell),
+            "library_rtl": [rel(f) for f in files]}
 
 
 def write_rtl(c: ToolCtx, a: dict):
@@ -4746,10 +4803,11 @@ def _wait_signals(c: ToolCtx, events: list[str]) -> dict:
             if not lib or not cell:
                 raise ToolError(f"{ev}: use design:<lib>/<cell>")
             try:
-                d = c.srv.project(c.project).library(lib).path
-            except KeyError as e:
+                d = c.srv.project(c.project).library(lib).cell_dir(cell)   # the cell's folder: every file in it
+            except (KeyError, ValueError) as e:
                 raise ToolError(str(e).strip("'\"")) from e
-            out[ev] = tuple(sorted((f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in d.glob(f"{cell}.*") if f.is_file()))
+            out[ev] = tuple(sorted((f.name, s.st_mtime_ns, s.st_size) for f in (d.iterdir() if d.is_dir() else ())
+                                   if f.is_file() and (s := f.stat())))
         else:
             raise ToolError(f"unknown event {ev!r}: selection, changeset, job:<id>, design:<lib>/<cell>")
     return out
@@ -4907,7 +4965,7 @@ def _renamed_refs(c: ToolCtx) -> list:
 
 def rewrite_renamed_references(c: ToolCtx, a: dict):
     """Rewrites your changeset's references to cells a dependency renamed (Changesets.rewrite_refs): each instance
-    placing `<dep>/<old>.sym`, which the locked version renamed by its [renames], places `<dep>/<new>.sym`, nothing
+    placing `<dep>/<old>/<old>.sym`, which the locked version renamed by its [renames], places `<dep>/<new>/<new>.sym`, nothing
     else changed, recorded in the changeset. `left`: instances whose new symbol's pins differ (check their wiring)."""
     c.need_changeset()
     _check_limit(c)
@@ -5165,7 +5223,7 @@ TOOLS: list[dict] = [
      "description": "Find shapes drawn in the cell that overlap a placed device's transistor area (e.g. a poly bar joining two gates that reaches into the device's diffusion). That makes LVS extract a different L / W than the schematic. Use it when LVS shows odd device sizes.",
      "input_schema": _obj({**LIBCELL, "instance": S}, ["lib", "cell"])},
     {"name": "list_symbols", "write": False, "fn": list_symbols,
-     "description": "Symbols that can be placed in a schematic, as refs like sky130_fd_pr/nfet_01v8.sym (filter with query / lib). With ref: that symbol's pin names and default parameters.",
+     "description": "Symbols that can be placed in a schematic, as refs like sky130_fd_pr/nfet_01v8.sym, or <lib>/<cell>/<cell>.sym for a cell of the project's or a dependency's library (each cell is a folder) (filter with query / lib). With ref: that symbol's pin names and default parameters.",
      "input_schema": _obj({"query": S, "lib": S, "ref": S})},
     {"name": "create_cell", "write": True, "fn": create_cell,
      "description": "Create a new cell in a project library of your changeset: views is a list of schematic, symbol, rtl and / or layout (default schematic); rtl starts from a module template (or pass rtl: the file text). Nothing exists in the real project until a person applies the changeset. Create the symbol after the schematic has its ports. Then build the cell with add_instance / add_wire / set_instance_params.",
@@ -5286,7 +5344,7 @@ TOOLS: list[dict] = [
      "input_schema": _obj({**LIBCELL, "instance": S, "params": {"type": "object", "additionalProperties": {"type": "string"}}, **REASON},
                           ["lib", "cell", "instance", "params", "reason"])},
     {"name": "add_instance", "write": True, "fn": add_instance,
-     "description": "Place a symbol (e.g. sky130_fd_pr/nfet_01v8.sym, devices/res.sym) in a schematic of your changeset; without x / y it goes to free space next to the drawing, so nothing drawn moves. rot turns it by 90 degree steps, flip mirrors it left to right (e.g. the right half of a differential pair, so its gate faces outward); list_symbols gives the pin offsets before rotation / mirroring.",
+     "description": "Place a symbol (e.g. sky130_fd_pr/nfet_01v8.sym, devices/res.sym, or a project / dependency cell as <lib>/<cell>/<cell>.sym, the ref list_symbols gives) in a schematic of your changeset; without x / y it goes to free space next to the drawing, so nothing drawn moves. rot turns it by 90 degree steps, flip mirrors it left to right (e.g. the right half of a differential pair, so its gate faces outward); list_symbols gives the pin offsets before rotation / mirroring.",
      "input_schema": _obj({**LIBCELL, "symbol": S, "x": {"type": "number"}, "y": {"type": "number"}, "rot": {"type": "integer"}, "flip": {"type": "boolean"},
                            "params": {"type": "object", "additionalProperties": {"type": "string"}}, **REASON},
                           ["lib", "cell", "symbol", "reason"])},
@@ -5703,8 +5761,8 @@ TOOLS: list[dict] = [
                            "subdir": {"type": "string", "description": "add: the library's folder in the repository"},
                            **REASON}, ["action", "name", "reason"])},
     {"name": "rewrite_renamed_references", "write": True, "fn": rewrite_renamed_references,
-     "description": "Rewrite your changeset's references to cells a dependency renamed: an instance of <dep>/<old>.sym, "
-                    "which the locked version renamed in its [renames], becomes <dep>/<new>.sym (only its symbol "
+     "description": "Rewrite your changeset's references to cells a dependency renamed: an instance of <dep>/<old>/<old>.sym, "
+                    "which the locked version renamed in its [renames], becomes <dep>/<new>/<new>.sym (only its symbol "
                     "changes). get_changeset says renamed_refs when there are some. Returns rewritten, left (instances "
                     "whose new symbol's pins differ: check their wiring), unknown and other (listed, not rewritten). "
                     "Not in batch.",

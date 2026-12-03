@@ -33,8 +33,8 @@ def git(d: Path, *a: str) -> str:
 
 def ip_repo(d: Path) -> Path:
     """A git repository with a one-symbol library in lib/."""
-    (d / "lib").mkdir(parents=True)
-    (d / "lib" / "buf.sym").write_text(SYM)
+    (d / "lib" / "buf").mkdir(parents=True)                                  # one folder per cell
+    (d / "lib" / "buf" / "buf.sym").write_text(SYM)
     (d / "lib" / "sub").mkdir()
     (d / "lib" / "sub" / "notes.txt").write_text("a file one level down\n")
     git(d, "init", "-q")
@@ -71,14 +71,14 @@ def opened(srv, cs, root):
 def test_worktrees_link_the_dependency(tmp_path, in_repo):
     root, srv, cs = with_dep(tmp_path, in_repo)
     have = dep_files(srv.project("p").path)
-    assert set(have) == {deps.MARKER, "buf.sym", "sub/notes.txt"}
+    assert set(have) == {deps.MARKER, "buf/buf.sym", "sub/notes.txt"}
     meta, work, base = opened(srv, cs, root)
     if in_repo:
         assert meta["git"]["prefix"] == "p" and work.name == "p" and base.name == "p"
     for side in (work, base):
         got = dep_files(side)
         assert set(got) == set(have)
-        for rel in ("buf.sym", "sub/notes.txt"):
+        for rel in ("buf/buf.sym", "sub/notes.txt"):
             assert got[rel].st_ino == have[rel].st_ino                # the same file: no disk
             assert not stat.S_IMODE(got[rel].st_mode) & 0o222        # still read-only
         assert got[deps.MARKER].st_ino != have[deps.MARKER].st_ino    # the marker: a file of its own
@@ -100,11 +100,11 @@ def test_copies_where_linking_is_refused(tmp_path, monkeypatch, how):
     meta, work, _ = opened(srv, cs, root)
     got = dep_files(work)
     assert set(got) == set(have)
-    for rel in ("buf.sym", "sub/notes.txt"):
+    for rel in ("buf/buf.sym", "sub/notes.txt"):
         assert got[rel].st_ino != have[rel].st_ino                    # a copy
         assert not stat.S_IMODE(got[rel].st_mode) & 0o222            # read-only too
     lib = srv.project(meta["preview"]).libraries()["ip"]
-    assert (lib.path / "buf.sym").read_text() == SYM                  # the preview still sees the dependency
+    assert (lib.path / "buf" / "buf.sym").read_text() == SYM                  # the preview still sees the dependency
     cs.discard("p", meta["id"])
     shutil.rmtree(root)
 

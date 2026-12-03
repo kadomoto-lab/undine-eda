@@ -91,14 +91,14 @@ built_with = "8afc8346a57fe1ab7934ba5a6056ea8b43078e71"   # レイアウトを�
 
 [dependencies]
 sar_common = "^1.2"                                # このパッケージを公開した index から
-bias = { package = "bias_gen", version = "~0.3" }  # このパッケージの回路図では bias/<cell>.sym として置く
+bias = { package = "bias_gen", version = "~0.3" }  # このパッケージの回路図では bias/<cell>/<cell>.sym として置く
 tech_cells = { version = "^2", index = "acme" }    # 別の index
 
 [exports]
 cells = ["bandgap", "ldo", "comparator"]          # 公開するセル。ほかのセルも入り、ネットリストにも入るが内部用
 
 [files]
-include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**", "README.md", "LICENSE"]
+include = ["*/*.sch", "*/*.sym", "*/*.oas", "*/*.netlist.yaml", "*/*.intent.yaml", "*/*.sv", "*/*.v", "README.md", "LICENSE"]
 
 [checks]                                          # `pkg check` がこのパッケージのセルで DRC / LVS をどう実行するか
 drc = { deck = "sky130A_mr.drc", options = { feol = true, beol = true, density = false } }
@@ -117,6 +117,11 @@ waive = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean o
   更新や `set-pdk` のレビューは、モデルのファイルが違う commit を一覧にできます。PCell の形は生成器にもよります。Undine の
   `pcell` の pixi 環境(gdsfactory、kfactory)で動かす PDK の PCell のコードのことで、`GEN_VERSION` がそれを記録します
   (どの variant の名前にも入っている)。`built_with` は常に 1 つの commit です。
+- **セルのフォルダ。** パッケージのライブラリはプロジェクトのライブラリと同じ配置です: セルごとに 1 つのフォルダ
+  `<cell>/<cell>.sch`、`.sym`、`.oas`、`.netlist.yaml`、`.intent.yaml`、`.sv` / `.v`([セルのフォルダ](../reference/data.ja.md#cell-folders))で、
+  `README.md`、`LICENSE`、manifest は直下に置きます。上の既定の `[files] include` はちょうどそれを選びます。セルのフォルダより前に
+  公開したバージョン(セルのファイルが直下にある)は、インストールしても読みません: セルを読むとエラーになり、セルのフォルダで公開した
+  バージョンへの更新(`lib update`)を促します。`pkg check` はそのような選択を拒否します。
 - **バイナリのレイアウト**は、プロジェクトのライブラリと同じく 1 セル 1 つの `.oas` ファイルのままにします。そうすれば新しい
   バージョンは、変わっていないセルを古いバージョンと共有できます([ストア](#fetch-and-store)を参照)。git LFS は前提にしません。
   パッケージに LFS のポインタファイルがあれば、理由を示して拒否します。
@@ -132,7 +137,7 @@ waive = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean o
 
 *実装済み(段階 5):* `[checks]` と `[renames]` に型を付けました(`manifest.Checks`、`Waiver`、`Manifest.renames`)。どの拒否も
 キーのパスを示します。`drc` は `deck`(ディレクトリを含まない deck のファイル名)と `options`(それぞれ true、false、数、
-文字列)を取ります。免除にはセル、1 つ以上の規則、空でない理由が要り、そのセルは include の集合の最上位のセルでなければ
+文字列)を取ります。免除にはセル、1 つ以上の規則、空でない理由が要り、そのセルは include の集合のセル(セルのフォルダ)でなければ
 なりません。`[renames]` のキーは `[package].version` 以下のバージョンで、古い名前も新しい名前もセル名です。名前を自分自身に
 改名することも、1 つのバージョンで 2 つの古い名前を 1 つの新しい名前にすることもできません。これらの規則は公開
 (`pkg init`、`pack`、`check`)のものです。利用する側(取得、`lib sync`、lock、ライブラリの一覧)は 2 つの表を前と同じく
@@ -235,7 +240,7 @@ index の行に URL を書き、lock も URL を記録します。1 つのプロ
    (`comparator: analog_ip 1.2.0 and sar_common 1.3.1`)。1 つのパッケージを 2 つのローカル名で置くのは 1 つのパッケージで、
    重なりではありません。代わりにサブサーキットとレイアウトのセルの名前にライブラリの接頭辞を付けることは、選びませんでした
    ([決定事項](#decisions)の 4)。
-5. **ローカル名。** ライブラリごとに、その回路図が使うローカル名(`bias/x.sym`)と、それぞれがどのパッケージかを宣言し、lock が
+5. **ローカル名。** ライブラリごとに、その回路図が使うローカル名(`bias/x/x.sym`)と、それぞれがどのパッケージかを宣言し、lock が
    その表を持ちます。ローカル名はプロジェクト全体で共通です。解決した各パッケージは、置かれているローカル名のすべての下に
    install します(`.undine/deps/<ローカル名>/`。ストアへのハードリンクなので、2 つ目の名前に費用はかからない)。シンボルの
    検索パスは、ディレクトリの 1 つの一覧のままです。Xschem のネットリスタのバックエンドと、Undine の外で開いた Xschem には
@@ -483,7 +488,9 @@ undine pkg publish libs/analog_ip --index undine   # index の clone にブラ�
 前のバージョンと比べて **semver の変化**も報告します。公開するセルを `[renames]` なしで消したり改名したりしたとき、シンボルの
 ピンを消したり改名したりしたとき、公開するセルのレイアウトの外形、ピンの位置、ピンのレイヤーを変えたとき(利用側の配置と配線が
 壊れる)は、メジャーバージョン(1.0 より前はマイナー)が要ります。新しいセルにはマイナーバージョンが、ほかのレイアウトの変更には
-少なくともパッチが要ります。結果の変わったスペックも一覧にします。
+少なくともパッチが要ります。結果の変わったスペックも一覧にします。セルのフォルダより前に公開した前のバージョン(セルのファイルが
+ツリーの直下にある)はセルごとには比べられません: 報告には破壊的な変更 `layout_format` が 1 つだけ出るので、セルのフォルダで公開する
+最初のバージョンは新しい基準となり、メジャーバージョン(1.0 より前はマイナー)が要ります。
 
 *実装済み(段階 5):* `pkg check` は semver の報告を作ります(store/semvercheck.py、store/semverdiff.py、
 layouts/layoutpins.py)。PDK のインストールは要らず、組み込みのプロファイルと KLayout だけを使うので、`--no-run` でも作ります。
@@ -548,7 +555,7 @@ KLayout の deck と、プロファイルが `magic_drc` とするところで�
 ## バージョンをまたいだセル
 
 セルは名前で識別します。`[renames]` がバージョンごとに古い名前から新しい名前への対応を持つので、更新は「削除と追加」ではなく
-「`comp` は `comparator` になった」と言え、人が同意すれば(その更新である changeset の中で)利用側の `C {analog_ip/comp.sym}` を
+「`comp` は `comparator` になった」と言え、人が同意すれば(その更新である changeset の中で)利用側の `C {analog_ip/comp/comp.sym}` を
 書き換えられます。安定したセル ID も考えましたが、選びませんでした。すべてのセルファイルに ID が要り、名前はすでに回路図、
 レイアウト、ネットリストでの識別子になっているからです。バージョンの範囲に改名を当てはめる規則は `manifest.renames_between(m, after, upto)` の
 1 つだけです(更新のレビューと `pkg check` の semver の報告が共有する)。
@@ -563,8 +570,8 @@ KLayout の deck と、プロファイルが `magic_drc` とするところで�
 Changesets.rewrite_refs):* `celldiff.cells` はパッケージの 2 つの木をストアのオブジェクトから比べ、セルごとの行を作ります。
 改名の行を先に置くので、切り詰めで改名が落ちることはありません。その後に削除、変更、追加が続き、それぞれ名前の順です。
 古い木にあって新しい木にないセルで、2 つのバージョンの間の `[renames]` が名前を挙げ、その新しい名前が新しい木にある(古い木には
-なかった)ものは `renamed` です(`from` は古い名前)。そのファイルは古い名前のファイルと接尾辞ごとに比べるので(`comp.sym` と
-`comparator.sym`)、`views` には違うものだけが出て、名前だけの変更は `views: []` になります。`renames_between` は、またいだ
+なかった)ものは `renamed` です(`from` は古い名前)。そのファイルは古い名前のファイルと接尾辞ごとに比べるので(`comp/comp.sym` と
+`comparator/comparator.sym`)、`views` には違うものだけが出て、名前だけの変更は `views: []` になります。`renames_between` は、またいだ
 バージョンについて新しい manifest の表を合成します。各バージョンの組は同時に当てはめます(入れ替え `{a = "b", b = "a"}` は
 入れ替わる。`a`→`b` の後の `b`→`c` は `a`→`c`。元の名前に戻ったものは落とす)。古い名前が新しい木にも残る改名(入れ替え)は
 `renamed` の行になりません。2 つのセルはどちらも変更の行になり、その参照は書き換えません(古いシンボルがまだあるので壊れては
@@ -591,11 +598,11 @@ specs_changed}`(id ごとのスペック項目。解析できない、YAML の�
 セルにも、それだけの行ができます(`views: []`)。`specs_note` は、それが利用者の PDK ではなく、公開者が自分の PDK
 (`built_with`)で走らせた結果だと示します。`pkg update` は先にできる範囲で報告を取得します(`checkreport.fetch` と `keep`。
 `--no-reports` では取得しない)。報告がないと記録した保存済みのレビューは、その報告がストアに入ると作り直します。
-参照の書き換えは `renamerefs` が状態から行います。対象は、プロジェクト自身の回路図にある `<dep>/<old>.sym` への参照のうち、
+参照の書き換えは `renamerefs` が状態から行います。対象は、プロジェクト自身の回路図にある `<dep>/<old>/<old>.sym` への参照のうち、
 固定した manifest の `[renames]`(固定したバージョンまでのすべてを合成したもの)で説明でき、固定した木にそのシンボルがもう
 ないものです。changeset と `pkg update` は更新の前の lock も渡します(changeset は依存の操作それぞれの前の lock を渡すので、
 同じ changeset の中で戻した更新でも、ダウングレードの改名が見つかります)。それでダウングレードの改名が加わり、古いシンボルと新しい
-シンボルのピンを比べられます(`pins_differ`)。各インスタンスの `sym` を `<dep>/<new>.sym` にし、ほかは何も変えず、ファイルは
+シンボルのピンを比べられます(`pins_differ`)。各インスタンスの `sym` を `<dep>/<new>/<new>.sym` にし、ほかは何も変えず、ファイルは
 Undine が回路図を書くとおりに書きます。回路図ごとにそのライブラリのログに `rewrite_refs` の記録を 1 つ書き
 (`args: {dep, renames, version}`)、全部で 1 つの操作になります。元に戻すは回路図 1 つ分の書き換えを戻します。書き換えないもの:
 依存のライブラリの回路図、埋め込みのシンボル、シンボル、意図、レイアウト。パッケージにないセルへの改名は一覧にし(`unknown`)、
@@ -1034,6 +1041,10 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   `status` が伝えるようにします。*実装済み(段階 1):* `status` は後からそれを知れないので、作った操作の結果として伝えます。
   `undine.lock` を作った CLI のコマンド(`new`、`set-pdk`、`lib` のコマンド、`pdk verify --pin`)はどれも
   `created undine.lock (format N)` と表示し、`relock`、`pdkops.upgrade`、`set-pdk` は `created` を返します。
+- **セルのフォルダ**(プロジェクトの形式 4): プロジェクトのライブラリは、開いたときにセルのフォルダへ移ります
+  ([データ配置](../reference/data.ja.md#project-format))。インストールした依存関係には触れません。パッケージは公開する人が移し
+  (パッケージのプロジェクトで同じ変換をして、新しいバージョンを公開する。上の semver の規則でメジャーバージョン)、利用する側は
+  そのバージョンに更新します: セルのフォルダより前のバージョンからインストールした依存関係は、`lib update` を示すエラーになります。
 - **プロファイル**: 段階 6 で family ごとの `Profile` を `profile.toml` に移し、読み込んだデータが今の Python のオブジェクトと
   すべての family で等しいことを確かめてから、Python の方を消します。
 
@@ -1289,10 +1300,10 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
 
 | 項目 | 状況 | 場所 |
 |---|---|---|
-| `undine-package.toml` | 済み | `store/manifest.py`: `parse`(最初の問題を `<where>: undine-package.toml: <key path>: <what>: <fix>` として拒否する。知らないキーは知っているキーを示して拒否し、`[checks]` と `[renames]` は段階 5 のために表として残す。`tomllib`、Python 3.10 では `tomli`)、`select` と `check_files`(`[files]` の include の組: `*.sch` は最上位のファイルだけ、`rtl/**` はどの深さにも合い、manifest は常に入る。セルのない include の組や、公開するセルが入らない組は拒否する)、`from_files`、`from_tree`、`from_archive`、`from_dir`(ストアのオブジェクトは解析する前にハッシュし直す。シンボリックリンクの manifest は拒否する)。`store/semver.py`: `Version`(厳密な SemVer 2.0.0。build のメタデータは優先順位で無視する)と `Req`(素の形、`^`、`~`、`=`、`*`。比較演算子とカンマの並びは段階 3 の案内とともに拒否する)。`gitsrc.blob_tree(files="include")` は含める blob だけを読み、`gitsrc.read_file` はある commit の 1 つのファイルを読む。テスト: `test_manifest.py`(`test_the_design_example_parses`、`test_git_and_sibling_requirements`、`test_each_refusal_names_its_key_path_and_what_to_do`、`test_select_matches_whole_paths_segment_by_segment`、`test_check_files_wants_a_top_level_cell_and_every_export`、`test_from_files_refuses_a_modified_store_object`、`test_parse_falls_back_to_tomli_on_python_3_10` など)、`test_semver.py`(`test_precedence_follows_semver_section_11`、`test_requirement_meanings`、`test_ranges_are_refused_with_the_phase_3_hint` など)、`test_gitsrc_include.py`(`test_the_include_tree_is_the_selected_files_plus_the_manifest_and_nothing_else_is_read`、`test_without_files_or_without_a_manifest_include_gives_the_all_tree`、`test_a_link_or_submodule_is_refused_only_inside_the_include_set`、`test_an_oversized_or_irregular_manifest_is_refused_before_any_other_blob_is_read`、`test_read_file_reads_one_file_without_the_tree` など) |
+| `undine-package.toml` | 済み | `store/manifest.py`: `parse`(最初の問題を `<where>: undine-package.toml: <key path>: <what>: <fix>` として拒否する。知らないキーは知っているキーを示して拒否し、`[checks]` と `[renames]` は段階 5 のために表として残す。`tomllib`、Python 3.10 では `tomli`)、`select` と `check_files`(`[files]` の include の組: `*.sch` は最上位のファイルだけ(なので既定はセルのフォルダを `*/*.sch` で選ぶ)、`rtl/**` はどの深さにも合い、manifest は常に入る。セルのない include の組や、公開するセルが入らない組は拒否する)、`from_files`、`from_tree`、`from_archive`、`from_dir`(ストアのオブジェクトは解析する前にハッシュし直す。シンボリックリンクの manifest は拒否する)。`store/semver.py`: `Version`(厳密な SemVer 2.0.0。build のメタデータは優先順位で無視する)と `Req`(素の形、`^`、`~`、`=`、`*`。比較演算子とカンマの並びは段階 3 の案内とともに拒否する)。`gitsrc.blob_tree(files="include")` は含める blob だけを読み、`gitsrc.read_file` はある commit の 1 つのファイルを読む。テスト: `test_manifest.py`(`test_the_design_example_parses`、`test_git_and_sibling_requirements`、`test_each_refusal_names_its_key_path_and_what_to_do`、`test_select_matches_whole_paths_segment_by_segment`、`test_check_files_wants_a_top_level_cell_and_every_export`、`test_from_files_refuses_a_modified_store_object`、`test_parse_falls_back_to_tomli_on_python_3_10` など)、`test_semver.py`(`test_precedence_follows_semver_section_11`、`test_requirement_meanings`、`test_ranges_are_refused_with_the_phase_3_hint` など)、`test_gitsrc_include.py`(`test_the_include_tree_is_the_selected_files_plus_the_manifest_and_nothing_else_is_read`、`test_without_files_or_without_a_manifest_include_gives_the_all_tree`、`test_a_link_or_submodule_is_refused_only_inside_the_include_set`、`test_an_oversized_or_irregular_manifest_is_refused_before_any_other_blob_is_read`、`test_read_file_reads_one_file_without_the_tree` など) |
 | manifest からの推移的な依存(git の URL) | 済み | `store/resolve.py`: `resolve`(たどること。パッケージ名ごとに 1 つのノード。問題はそれぞれコードと経路を持つ `Problem` として集め、`ResolveError` は 1 回)、`same_package`(木が等しいか、files のモードが違うときの規則)、`chain_text`、`lock_graph`、`reachable`、`incomplete`。`store/locked.py`: `files_of` と `manifest_of`。固定したエントリのファイルと manifest を、ストアか確かめた install から読み、なければ `NotAvailable`(「run lib sync first」)。`store/deps.py`: `add`、`update`(名前を指定した要求の下だけ)、`remove`(lock のグラフだけから。取得しない。ほかのパッケージがまだ置くものは残す)、`relock`(`lib lock --format 2` のための `upgrade=`)。どれも `_Graph` を通る。パッケージが置いた名前には `NotDirect`、format 1 の lock では `NeedsFormat2`。テスト: `test_resolve.py`(`test_conflicting_requirements_name_both_chains`、`test_a_phase_1_entry_and_an_include_requirement_at_one_commit_agree_and_the_locked_one_stands`、`test_a_sibling_is_read_at_the_requirer_s_commit_with_a_root_relative_subdir`、`test_every_problem_of_a_requirement_is_collected_in_one_error`、`test_a_cycle_is_walked_once` など)、`test_locked.py`、`test_deps_phase2.py`(`test_update_moves_a_package_and_its_dependencies_and_drops_what_it_no_longer_needs`、`test_update_of_a_placed_name_is_refused_and_remove_keeps_a_name_another_package_places`、`test_a_fresh_clone_must_sync_before_add`、`test_format_1_refuses_dependencies_and_another_name_and_adds_a_plain_package_as_a_sha_entry`、`test_relock_upgrade_writes_format_2_once_and_a_refusal_leaves_format_1`、`test_plain_dependencies_keep_phase_1_entries_and_a_phase_1_entry_is_not_converted`、`test_a_remote_manifest_may_not_name_a_local_repository`、`test_over_http_dep_root_applies_to_the_urls_a_manifest_names` など) |
 | プロジェクト全体で共通のローカル名と、それぞれの下への install | 済み | `resolve.resolve` は各ノードに名前(要求元のキーとパッケージ自身の名前)を与え、2 つのパッケージに当てた名前や予約された名前を(大文字小文字を区別せずに)拒否する。`deps._reserved` と `deps._shadowed`(プロジェクトと PDK のライブラリ、`devices`、Xschem のライブラリのフォルダー、`symbol_paths` のフォルダー)。`deps._apply` と `deps.sync` は 1 つの木をすべての名前の下に、ストアからのハードリンクで、それぞれの目印(`name`、`direct`、`package`、`version`、`via`)とともに入れる。`store/project.py`: 推移的な名前は、`package`、`direct`、`via` を持つ読み取り専用の依存の `Library` で、目印から知る(inode、mtime、大きさでキャッシュする。lock は読まない)。`create_library` は install した名前を拒否する。テスト: `test_an_alias_installs_one_package_under_both_names`、`test_one_local_name_for_two_packages_is_refused_naming_both_requirers`、`test_two_local_names_differing_only_in_case_are_one_name`、`test_a_reserved_local_name_is_refused_naming_the_chain`(`test_resolve.py`)。`test_an_alias_installs_the_package_under_both_names_sharing_inodes`、`test_one_local_name_for_two_packages_is_refused_naming_both`(`test_deps_phase2.py`)。`test_a_transitive_install_is_a_read_only_dependency_library_and_the_lock_is_never_read`、`test_markers_and_manifests_are_read_once_until_they_change`、`test_create_library_refuses_an_installed_local_name`(`test_project_phase2.py`)、`test_a_new_local_name_may_not_be_a_folder_of_xschems_library_or_of_symbol_paths`、`test_a_name_project_json_already_gives_keeps_working_and_status_notes_what_it_shadows`(`test_reserved_names_phase2.py`) |
-| セル名が重ならないこと | 済み | `resolve.cell_names`(最上位の論理のビューと、レイアウトだけの `.oas` のセル)と `resolve.check_disjoint`。`deps._project_cells` と `deps._pdk_cells` から入力を得る。拒否するのは片方が manifest のあるパッケージのときだけで、残りは `status` が報告する(`Project.dependency_cell_names`)。テスト: `test_check_disjoint`、`test_cell_names_are_top_level_logic_and_layout_only_cells`(`test_resolve.py`)。`test_cell_names_clash_between_packages_but_not_with_one_package_under_two_names_or_a_layout_copy`(`test_deps_phase2.py`)。`test_a_project_cell_named_like_a_packages_cell_is_an_issue_a_layout_copy_is_not`(`test_store_sync_phase2.py`) |
+| セル名が重ならないこと | 済み | `resolve.cell_names`(論理のビューを持つセルのフォルダと、レイアウトだけの `.oas` のセル)と `resolve.check_disjoint`。`deps._project_cells` と `deps._pdk_cells` から入力を得る。拒否するのは片方が manifest のあるパッケージのときだけで、残りは `status` が報告する(`Project.dependency_cell_names`)。テスト: `test_check_disjoint`、`test_cell_names_are_top_level_logic_and_layout_only_cells`(`test_resolve.py`)。`test_cell_names_clash_between_packages_but_not_with_one_package_under_two_names_or_a_layout_copy`(`test_deps_phase2.py`)。`test_a_project_cell_named_like_a_packages_cell_is_an_issue_a_layout_copy_is_not`(`test_store_sync_phase2.py`) |
 | PDK の互換性 | 済み | `pdks/compat.py`: `project_target`(lock の固定、または接頭辞としての format 1 の id)、`check`(`family_of` による family、variant、commit 全体、`built_with`。バージョンのない PDK や PDK がないときは、すべきことを添えて拒否する)、`note`(描いた commit と使う commit が違う)、`tag_commits`(段階 6 のための継ぎ目。タグを知らない)、`locked_incompatible` と `IncompatiblePdk`。`Project.set_pdk` はハッシュの前と、`editing()` の中でもう一度、これを出す。`pdkops.upgrade` と `verify --pin` は、固定済みのパッケージが受け付けない固定を `incompatible` として報告する。テスト: `test_pdk_compat.py`(`test_family_variant_and_commit_accepted_and_each_refusal`、`test_a_format_1_prefix_matches_a_full_commit`、`test_compat_only_is_refused_with_the_phase_6_hint`、`test_a_pdk_without_a_version_and_no_pdk_are_refused`、`test_ihp_family_accepts_its_variant` など)、`test_pdk_check_names_a_transitive_package_and_its_chain`(`test_resolve.py`)、`test_set_pdk_is_refused_listing_every_locked_package_that_does_not_accept_it`、`test_plain_git_dependencies_never_block_set_pdk`、`test_upgrade_reports_locked_packages_the_new_pin_does_not_accept`(`test_project_phase2.py`) |
 | コードブロックと RTL についての信頼の規則 | 済み | `store/trust.py`: スキャナ(`spice_findings`、`rtl_findings`、`tcl_findings`、`scan_dir`)、記録(`key_of`、changeset の worktree では本当のプロジェクトのキーだけを読む `trusted_keys`、`untrusted_dirs`、`set_trusted`、`drop`)、ゲート(`check_netlist`、`check_tcl`、`check_rtl`。`UntrustedContent` を出す)。`schematic.spice` は各行の `Source`(セルの本体とシンボル)を記録し、`owner` がそれを名付ける。ゲートが動くのは `Server.start_sim`(規則 `sim`)、KLayout と netgen の LVS の `Run.launch`(`Server._paths_gate`、規則 `paths`)、`backend=xschem` のネットリストのルート(Tcl だけ)、`rtl.lint` と `rtl.submit_sim`、`librelane.submit`(トップのライブラリが依存であるフロー。`run_librelane` は拒否を返し、実行のルートは 403 `untrusted` を返し、sign-off のスイートは LVS の拒否をチェックごとにコードと指摘つきで返す)。テスト: `test_trust_scan.py`(`test_control_blocks_and_control_lines_with_their_lines`、`test_paths_after_substitution`、`test_an_include_into_a_dependency_install_is_refused`、`test_rtl_findings`、`test_tcl_findings_in_a_symbol`、`test_scan_dir_lists_cells_rtl_and_tcl` など)、`test_netlist_sources.py`(`test_code_blocks_are_attributed_to_their_cell_body_with_the_exact_text`、`test_a_trusted_symbol_placed_in_a_dependency_cell_is_attributed_to_that_cell`、`test_owner_names_packages_plain_dependencies_and_directories` など)、`test_trust_run.py`(下) |
 | lock のグラフにもとづく固定どおりの sync、残りもの、status | 済み | `deps.sync` は lock のグラフのすべてのエントリを各名前の下に、できればストアから入れ(`_plan`、`_frozen`、`_fetch_missing`)、名前や要求元が変わったパッケージの目印を書き直し、`project.json` のどの依存からも届かなくなったものを消す。素の依存の行は `{name, action, commit}` のまま。`deps.status`(`_Installed`)はローカル名ごとに 1 行を、`package`、`version`、`names`、`direct`、`via`、`chain`、`trusted`、`flagged`、`internal_cells`、`pdk` とともに返す。テストは `test_store_sync_phase2.py`: `test_a_frozen_sync_installs_every_package_and_name_from_the_store_with_no_fetch`、`test_offline_with_an_empty_store_names_each_missing_package_once_and_changes_nothing`、`test_plain_dependency_rows_stay_name_action_commit`、`test_a_phase_1_entry_whose_manifest_has_files_still_syncs_every_file_from_git`、`test_removing_a_dependency_from_project_json_removes_what_only_it_reached`、`test_sync_refuses_an_incomplete_graph_or_a_name_claimed_twice_before_anything_is_read`、`test_status_rows_carry_the_package_fields_and_one_row_per_local_name`、`test_status_reports_an_incompatible_package_and_notes_a_built_with_difference`、`test_a_broken_installed_manifest_is_an_issue_row_not_a_crash`、`test_a_plain_dependency_with_control_gets_the_trust_note` |
@@ -1337,7 +1348,7 @@ commit を返し、`pick_pdk` は PDK の名前だけが指定されたときに
   大文字小文字だけが違う既存のライブラリの名前も拒否し(`library IP exists (as ip)`)、1 つのパッケージを 2 通りの綴りで置くことも
   拒否します。大文字小文字を区別しないファイルシステムでは 1 つのディレクトリだからです。
 - **自身の名前。** manifest のあるパッケージは、自身の `[package]` の名前の下にも入れます。自身の回路図が自身のセルを
-  `<name>/<cell>.sym` として置くからです。
+  `<name>/<cell>/<cell>.sym` として置くからです。
 - **予約されたローカル名**: プロジェクトと PDK のライブラリ、`devices`、Xschem のライブラリと `project.json` の `symbol_paths` の
   サブディレクトリすべて。大文字小文字を区別せずに比べます。`project.json` にすでにある名前は注記だけにします。
 - **素の git 依存を書けるのは `project.json` だけ**: manifest の依存先には自身の manifest が要ります(識別、バージョン、`[pdk]` は

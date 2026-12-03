@@ -185,7 +185,7 @@ def _merge_lib(base: Path, ours: Path, theirs: Path, out: Path, prefer: dict | N
     """What git and the merge driver make of a library: a cell file both sides changed merged by layoutmerge, else the
     changed side's; the log by logmerge."""
     shutil.copytree(ours, out)
-    for name in sorted({p.name for d in (base, ours, theirs) for p in d.glob("*.oas")}):
+    for name in sorted({p.relative_to(d).as_posix() for d in (base, ours, theirs) for p in d.glob("*/*.oas")}):
         b, o, t = ((d / name).read_bytes() if (d / name).is_file() else None for d in (base, ours, theirs))
         if o == t or t == b:
             continue
@@ -195,6 +195,7 @@ def _merge_lib(base: Path, ours: Path, theirs: Path, out: Path, prefer: dict | N
             res = layoutmerge.merge(b, o, t)
             assert res.clean, res.conflicts
             data = res.data
+        (out / name).parent.mkdir(exist_ok=True)
         (out / name).write_bytes(data)
     res = logmerge.merge(_log(base), _log(ours), _log(theirs), prefer)
     (out / "history" / "t.jsonl").write_bytes(res.data)

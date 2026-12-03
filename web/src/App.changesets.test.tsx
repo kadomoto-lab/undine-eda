@@ -92,16 +92,16 @@ it("reads the open views of the files a merge wrote, and the git status, again w
   const projectReads = vi.mocked(api.project).mock.calls.length;
   const changed = (paths?: string[]) => (state.review!.onChanged as (m?: ChangesetMerge | null, a?: string) => void)(
     paths && { t: "2026-10-28T11:00:00Z", by: "user", commit: null, uncommitted: true, paths }, "apply");
-  await act(async () => { changed(["libs/l/other.sch", "history/l.jsonl"]); });
+  await act(async () => { changed(["libs/l/other/other.sch", "history/l.jsonl"]); });
   await settle();
   expect(state.mounts["l/amp/schematic"]).toBe(1);                   // none of its files
   expect(vi.mocked(api.gitStatus).mock.calls.length).toBeGreaterThan(reads);
   expect(vi.mocked(api.project).mock.calls.length).toBeGreaterThan(projectReads);
   // a schematic, not only a layout (whose reads the git status reports): the merge wrote its file
-  await act(async () => { changed(["libs/l/amp.sch"]); });
+  await act(async () => { changed(["libs/l/amp/amp.sch"]); });
   await settle();
   expect(state.mounts["l/amp/schematic"]).toBe(2);
-  await act(async () => { changed(["libs/l/inv.sym"]); });             // a symbol it may place
+  await act(async () => { changed(["libs/l/inv/inv.sym"]); });             // a symbol it may place
   await settle();
   expect(state.mounts["l/amp/schematic"]).toBe(3);
   await act(async () => { changed(undefined); });                      // a server that does not say which: all of them

@@ -11,7 +11,7 @@ layer that draws it.
 
 | Question | Decision |
 |---|---|
-| A new concept "connectivity"? | No. It is the cell's **netlist**: `<cell>.netlist.yaml` next to `<cell>.sch`. SPICE and Verilog netlists are exports of it |
+| A new concept "connectivity"? | No. It is the cell's **netlist**: `<cell>.netlist.yaml` next to `<cell>.sch` in the cell's folder. SPICE and Verilog netlists are exports of it |
 | Who writes it? | Editors write both views: every edit of the drawing is read back into the netlist. The netlist API changes connections without drawing them |
 | Who reads it? | Everything that needs the circuit and not the picture: the SPICE / VLSIR netlisters, LVS, schematic-driven layout, the agent's view of the circuit, the cell page. The editor and cross-probing read the drawing |
 | Git | The drawing is written in a deterministic order (wires and graphics sorted; instances keep their order: pin order is the subcircuit's pin order). The netlist holds connectivity only, so moving a symbol changes `<cell>.sch` and not `<cell>.netlist.yaml`; changing the circuit shows as its own diff |

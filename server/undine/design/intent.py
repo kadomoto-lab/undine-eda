@@ -1,6 +1,6 @@
 """Design intent: what a cell is meant to achieve and must respect, next to its views (docs/design/intent.md).
 
-One file per cell in its library, `<cell>.intent.yaml`:
+One file per cell in its cell folder, `<cell>/<cell>.intent.yaml` (store/cellpath.py):
 
     version: 1
     notes: |                                  # free text: the designer's context and priorities
@@ -85,7 +85,7 @@ from pathlib import Path
 import yaml
 
 from undine.simulation import spectrum
-from undine.store import oplog
+from undine.store import cellpath, oplog
 
 SUFFIX = ".intent.yaml"
 KINDS = ("goal", "preference", "constraint", "spec", "context")
@@ -197,7 +197,8 @@ def all_items(model: dict) -> list[tuple[str | None, dict]]:
 
 
 def path_of(lib_dir: Path, cell: str) -> Path:
-    return lib_dir / f"{cell}{SUFFIX}"
+    """The intent file of `cell` in the library at `lib_dir`: <cell>/<cell>.intent.yaml (it may not exist)."""
+    return cellpath.cell_file(lib_dir, cell, SUFFIX)
 
 
 def load(path: Path) -> dict:
@@ -657,7 +658,7 @@ class IntentEditor:
     def __init__(self, path: Path, log: oplog.OpLog | None = None):
         self.path = path
         self.log = log
-        self.cell = path.name[: -len(SUFFIX)]
+        self.cell = cellpath.decode(path.name[: -len(SUFFIX)])
         self.lock = threading.RLock()
         self._meta: dict = {"op": "edit", "args": {}, "actor": "user"}
 
@@ -680,7 +681,9 @@ class IntentEditor:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(text)
         else:
-            self.path.unlink(missing_ok=True)                 # an empty intent leaves no file behind
+            self.path.unlink(missing_ok=True)                 # an empty intent leaves no file behind,
+            if self.path.parent.name == cellpath.encode(self.cell):     # nor an empty cell folder
+                cellpath.remove_dir_if_empty(self.path.parent.parent, self.cell)
         return text
 
     def _commit(self, model: dict) -> list[dict]:

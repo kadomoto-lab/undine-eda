@@ -34,11 +34,19 @@ print("[INFO] args", " ".join(args)); print("[INFO] pins", Path("pin_order.cfg")
 '''
 
 
+def _f(lib, name):
+    """A cell's file in its cell folder (libs/<lib>/<cell>/<cell>.sv), the folder made."""
+    from undine.store import cellpath
+    cell, suffix = name.split(".", 1)
+    cellpath.ensure_dir(lib, cell)
+    return cellpath.cell_file(lib, cell, "." + suffix)
+
+
 def _project():
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l").path
-    (lib / "counter.sv").write_text(tr.COUNTER)
-    (lib / "tb_counter.sv").write_text(tr.TB.replace("%EXPECT%", "10"))
+    _f(lib, "counter.sv").write_text(tr.COUNTER)
+    _f(lib, "tb_counter.sv").write_text(tr.TB.replace("%EXPECT%", "10"))
     return root, srv, cs, lib
 
 
@@ -98,7 +106,7 @@ def _macro_run(path: Path, flow: str, design: str) -> Path:
 def test_caravel_macro_and_wrapper_flows(tmp_path):
     root, srv, cs, lib = _project()
     path = srv.project("p").path
-    (lib / "counter.sv").write_text(tr.COUNTER.replace("module counter (", "module counter (\n`ifdef USE_POWER_PINS\n"
+    _f(lib, "counter.sv").write_text(tr.COUNTER.replace("module counter (", "module counter (\n`ifdef USE_POWER_PINS\n"
                                                        "    inout vccd1, inout vssd1,\n`endif"))
     macro = librelane.save_flow(path, "counter", {"top": {"lib": "l", "cell": "counter"}, "clock": {"port": "clk", "period_ns": 25},
                                                   "caravel": {"role": "macro"}})
@@ -108,12 +116,12 @@ def test_caravel_macro_and_wrapper_flows(tmp_path):
     assert librelane.requirements(macro, lib, ed.model(), path) == []        # vccd1 / vssd1 need no side: the PDN connects them
     cfg = librelane.derive(macro, lib, ed.model(), "sky130A", path)["config"]
     assert cfg["VDD_NETS"] == ["vccd1"] and cfg["GND_NETS"] == ["vssd1"] and cfg["FP_PDN_MULTILAYER"] is False and cfg["RT_MAX_LAYER"] == "met4"
-    (lib / "plain.sv").write_text("module plain (input logic clk); endmodule\n")
+    _f(lib, "plain.sv").write_text("module plain (input logic clk); endmodule\n")
     plain = {"top": {"lib": "l", "cell": "plain"}, "clock": {"port": "clk", "period_ns": 25}, "caravel": {"role": "macro"}}
     assert any("vccd1 and vssd1" in m["message"] for m in librelane.requirements(plain, lib, None, path))
 
     tpl = _template(tmp_path)
-    (lib / "user_project_wrapper.v").write_text("module user_project_wrapper (input wb_clk_i);\n  counter mprj (.clk(wb_clk_i));\nendmodule\n")
+    _f(lib, "user_project_wrapper.v").write_text("module user_project_wrapper (input wb_clk_i);\n  counter mprj (.clk(wb_clk_i));\nendmodule\n")
     wrapper = librelane.save_flow(path, "wrapper", {"top": {"lib": "l", "cell": "user_project_wrapper"}, "caravel": {
         "role": "wrapper", "template": str(tpl), "macros": [{"flow": "counter", "instance": "mprj", "location": [60, 15]}]}})
     assert wrapper["caravel"]["macros"][0]["orientation"] == "N" and wrapper["caravel"]["macros"][0]["power"] == "vccd1 vssd1"
@@ -133,10 +141,10 @@ def test_caravel_macro_and_wrapper_flows(tmp_path):
     assert cfg["PDN_MACRO_CONNECTIONS"] == ["mprj vccd1 vssd1 vccd1 vssd1"]
     assert {rel for _, rel in d["copies"]} >= {"macros/counter/counter.gds", "macros/counter/counter.nl.v"}
     assert [f.name for f in librelane.design_sources(lib, "counter")] == ["counter.sv"]        # not the wrapper beside it
-    (lib / "sub.v").write_text("module sub (input a); endmodule\n")
-    (lib / "counter.sv").write_text((lib / "counter.sv").read_text().replace("endmodule", "  sub u_sub (.a(clk));\nendmodule"))
+    _f(lib, "sub.v").write_text("module sub (input a); endmodule\n")
+    _f(lib, "counter.sv").write_text(_f(lib, "counter.sv").read_text().replace("endmodule", "  sub u_sub (.a(clk));\nendmodule"))
     assert [f.name for f in librelane.design_sources(lib, "counter")] == ["counter.sv", "sub.v"]  # what it instantiates
-    (lib / "user_project_wrapper.v").write_text("module user_project_wrapper (input wb_clk_i);\nendmodule\n")
+    _f(lib, "user_project_wrapper.v").write_text("module user_project_wrapper (input wb_clk_i);\nendmodule\n")
     assert [m["message"] for m in librelane.requirements(wrapper, lib, None, path)] == ["an instance mprj of counter in the wrapper's RTL"]
     with pytest.raises(ValueError, match="orientation"):
         librelane.save_flow(path, "bad", {"caravel": {"role": "wrapper", "macros": [{"flow": "a", "instance": "b", "orientation": "Q"}]}})

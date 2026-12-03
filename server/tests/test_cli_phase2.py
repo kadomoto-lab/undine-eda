@@ -120,7 +120,7 @@ def test_lib_add_prints_the_packages_it_brings_and_what_is_not_trusted(tmp_path)
         f"bias: bias_gen 0.3.0 at {_c12(bias, 'v0.3.0')} (1 cells), locked in undine.lock",
         "  installed as bias and bias_gen"], out
     assert _meta(p)["libraries"]["bias"]["package"] == "bias_gen"
-    assert (p / deps.DEPS / "bias_gen" / "ref.sym").is_file()
+    assert (p / deps.DEPS / "bias_gen" / "ref" / "ref.sym").is_file()
 
 
 def test_lib_status_shows_via_and_alias_rows_and_remove_names_what_stays_placed(tmp_path):
@@ -154,7 +154,7 @@ def test_lib_status_shows_via_and_alias_rows_and_remove_names_what_stays_placed(
     # sar_common is direct and placed by analog_ip: removing it from project.json keeps it installed
     code, out = _cli(root, base, "lib", "remove", "p", "sar_common")
     assert code == 0 and "sar_common: still placed by analog_ip" in out.splitlines(), out
-    assert (p / deps.DEPS / "sar_common" / "comparator.sym").is_file()
+    assert (p / deps.DEPS / "sar_common" / "comparator" / "comparator.sym").is_file()
     code, out = _cli(root, base, "lib", "remove", "p", "analog_ip")
     assert code == 0, out
     assert "removed analog_ip 1.2.0 (installed as analog_ip)" in out, out
@@ -254,7 +254,7 @@ def test_lib_lock_format_2_converts_and_resolves_in_one_write_or_leaves_format_1
     lines = out.splitlines()
     assert lines[0].startswith(f"a: {_c12(a, 'v1.0.0')} (tree sha256:") and lines[0].endswith(", a 1.0.0"), out
     assert "  + c 1.0.0 as c, via a" in lines and "undine.lock: format 2, no PDK" in lines, out
-    assert (root / "p" / deps.DEPS / "c" / "comparator.sym").is_file()
+    assert (root / "p" / deps.DEPS / "c" / "comparator" / "comparator.sym").is_file()
 
     before = (root / "q" / deps.LOCK).read_bytes()
     code, out = _cli(root, base, "lib", "lock", "q", "--format", "2")
@@ -328,7 +328,7 @@ def test_lib_sync_shows_a_package_the_locked_pdk_does_not_fit(tmp_path):
     shutil.rmtree(p / deps.DEPS / "solo")
     code, out = _cli(root, base, "lib", "sync", "p")
     assert "solo: installed" in out and "~ p -> solo (git " in out and "does not fit the PDK" in out, out
-    assert (p / deps.DEPS / "solo" / "solo_cell.sym").is_file()
+    assert (p / deps.DEPS / "solo" / "solo_cell" / "solo_cell.sym").is_file()
 
 
 def test_lib_add_prints_a_conflict_with_both_chains_and_every_problem(tmp_path):

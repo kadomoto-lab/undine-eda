@@ -19,7 +19,7 @@ from pathlib import Path
 from undine import _core
 
 from undine.schematics import xschem
-from undine.store import cas
+from undine.store import cas, cellpath
 from undine.schematics.xschem import XComp, XFile
 
 PIN_LAYER = 5
@@ -426,15 +426,26 @@ def _marker(d: Path) -> dict | None:
     return m if isinstance(m, dict) else None
 
 
+def library_dir(path: Path) -> Path:
+    """The library folder a cell's file is in: the parent of its cell folder for <lib>/<cell>/<cell><suffix>
+    (store/cellpath.py; `path` may also be <lib>/<cell>/<cell>, a file's path without its suffix), else the file's
+    own directory (a PDK's flat library, sky130_fd_pr/nfet_01v8.sym)."""
+    path = Path(path)
+    folder = path.parent.name
+    if folder and (path.name == folder or cellpath.cell_of(f"{folder}/{path.name}", cellpath.ALL_SUFFIXES)):
+        return path.parent.parent
+    return path.parent
+
+
 def owner(path: Path) -> str:
     """Who a netlisted file belongs to, for messages: "analog_ip 1.2.0 (ip)" for a package installed under local name
-    ip, "ip (git 229914698b1f)" for a dependency without a manifest, else the name of the file's directory (a project
-    or PDK library). Never raises: a message about a netlist must not fail on a broken marker."""
-    path = Path(path)
-    m = _marker(path.parent)
+    ip, "ip (git 229914698b1f)" for a dependency without a manifest, else the name of the file's library (a project
+    or PDK library: library_dir). Never raises: a message about a netlist must not fail on a broken marker."""
+    lib = library_dir(path)
+    m = _marker(lib)
     if m is None:
-        return path.parent.name
-    local = m.get("name") if isinstance(m.get("name"), str) and m.get("name") else path.parent.name
+        return lib.name
+    local = m.get("name") if isinstance(m.get("name"), str) and m.get("name") else lib.name
     if isinstance(m.get("package"), str) and m["package"]:
         version = m.get("version")
         label = f"{m['package']} {version}" if isinstance(version, str) and version else m["package"]
@@ -446,7 +457,8 @@ def owner(path: Path) -> str:
 def _side(path: Path, cell: str) -> str:
     """One side of a SameNameError: "inv in analog_ip 1.2.0 (ip)" for an installed dependency, "lib/inv" (as before
     markers existed) for a plain directory."""
-    return f"{cell} in {owner(path)}" if _marker(path.parent) is not None else f"{path.parent.name}/{cell}"
+    lib = library_dir(path)
+    return f"{cell} in {owner(path)}" if _marker(lib) is not None else f"{lib.name}/{cell}"
 
 
 @dataclass
@@ -625,7 +637,7 @@ def spice(path: Path, resolver: xschem.SymbolResolver, env: dict[str, str] | Non
             other, s = names.setdefault(d.symname, (home, stand))
             if other != home and (s := stand or s) is not None:
                 raise ValueError(f"substitute {s.replaces} -> {s.name}: another cell named {s.cell} is netlisted in "
-                                 f"this testbench as well ({(other if stand else home).parent.name}/{s.cell}), and a "
+                                 f"this testbench as well ({library_dir(other if stand else home).name}/{s.cell}), and a "
                                  "netlist has one subcircuit per name: choose a stand-in of a name of its own")
         if d.symname in stack:
             cyc = stack[stack.index(d.symname):]          # the cells from the one called down to `cell`, which calls it
@@ -832,14 +844,18 @@ def _find_sch(resolver: xschem.SymbolResolver, comp: XComp, base: Path) -> Path 
     sym = resolver.find(comp.sym, base)
     if sym is None:
         return None
-    sch = sym.with_suffix(".sch")
+    sch = sym.with_suffix(".sch")                         # lib/cell/cell.sym -> lib/cell/cell.sch, its cell's schematic
     if sch.is_file():
         return sch
-    nm = Path(comp.sym).with_suffix(".sch").name
+    # the schematic elsewhere on the search path: a cell's at its reference's place (lib/cell/cell.sch), else (a
+    # PDK's flat symbol, not a cell folder) a schematic of the symbol's name in any searched directory
+    rel = Path(comp.sym).with_suffix(".sch")
+    names = [rel] if cellpath.parse_ref(comp.sym) is not None else [rel.name]
     for pth in resolver.paths:
-        cand = pth / nm
-        if cand.is_file():
-            return cand
+        for nm in names:
+            cand = pth / nm
+            if cand.is_file():
+                return cand
     return None
 
 
@@ -940,7 +956,9 @@ class XschemOrder(xschem.SymbolResolver):
     """Finds a symbol where Xschem does: on the search path first (XSCHEM_LIBRARY_PATH, first hit), in the placing
     schematic's directory only when the path has none, or for a ./ or ../ name. Undine's own netlister looks in that
     directory first (SymbolResolver.find), so a bare `inv.sym` placed from two libraries may be two cells there and one
-    in Xschem."""
+    in Xschem. Undine writes a project's or a dependency's cell as `lib/cell/cell.sym` (cellpath.sym_ref), which
+    both find at the same place (the libraries' parent on the search path); the two orders differ only for bare
+    names, a PDK's (or a schematic still carrying one)."""
 
     def find(self, name: str, base: Path | None) -> Path | None:
         if base is not None and not name.startswith(("./", "../")):

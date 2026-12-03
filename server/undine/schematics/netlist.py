@@ -1,6 +1,6 @@
 """The netlist of a cell: its connectivity as a view of its own, next to the schematic that draws it.
 
-<cell>.netlist.yaml beside <cell>.sch:
+<cell>.netlist.yaml beside <cell>.sch, in the cell's folder (libs/<lib>/<cell>/, store/cellpath.py):
 
     version: 1
     ports:                                    # in the schematic's order: the subcircuit's pin order
@@ -40,7 +40,7 @@ from pathlib import Path
 
 import yaml
 
-from undine.store import oplog
+from undine.store import cellpath, oplog
 from undine.schematics import schematic, xschem
 from undine.schematics.xschem import XComp
 
@@ -51,6 +51,7 @@ _AUTO = re.compile(r"^net\d+$")
 
 
 def path_of(sch: Path) -> Path:
+    """The netlist view of the schematic `sch`: <cell>.netlist.yaml beside it (in the cell folder)."""
     return sch.with_name(sch.stem + SUFFIX)
 
 
@@ -96,6 +97,7 @@ def _write(path: Path, model: dict) -> str:
         raise PermissionError(f"{path.parent} is read-only (a PDK or a pinned dependency): its netlist is not written")
     text = dump(model)
     if not path.is_file() or path.read_text(errors="replace") != text:
+        path.parent.mkdir(parents=True, exist_ok=True)      # a new cell's folder (a netlist written before its drawing)
         path.write_text(text)
     return text
 
@@ -352,7 +354,10 @@ class Watcher(threading.Thread):
                 d = prj.lib_path(spec["path"]) if "path" in spec else None
                 if d is None or not d.is_dir():
                     continue
-                for sch in sorted(d.glob("*.sch")):
+                # the cell folders' schematics; a library still in the layout before cell folders (its migration
+                # refused) is not watched: reading it says why (cellpath.FlatLayoutError), every second here would not
+                for cell, views in cellpath.cells_in(d, (".sch",), strict=False).items():
+                    sch = views[".sch"]
                     try:
                         st = sch.stat()
                     except OSError:
@@ -362,8 +367,8 @@ class Watcher(threading.Thread):
                     if self.last.get(str(sch)) == sig:
                         continue
                     resolver = resolver or xschem.SymbolResolver(prj.symbol_paths())
-                    current(sch, resolver, write=True, on_import=lambda before, after, prj=prj, lib=lib, sch=sch:
-                            self._log(prj.name, lib, sch.stem, before, after))
+                    current(sch, resolver, write=True, on_import=lambda before, after, prj=prj, lib=lib, cell=cell:
+                            self._log(prj.name, lib, cell, before, after))
                     read.append(str(sch))
         self.last = seen
         return read

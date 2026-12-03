@@ -100,7 +100,7 @@ pixi run python examples/make_tt_inverter.py demo mylib  # a Tiny Tapeout tile a
 
 | スクリプト | 作るもの | 表示される内容 |
 |---|---|---|
-| `make_inverter.py` | セル `inv`(回路図とシンボル。PMOS と NMOS が 1 つずつ、ポートは `A`、`Y`、`VDD`、`VSS`)と、テストベンチ `tb_inv` | `wrote .../libs/mylib/inv.sch`、`inv.sym`、`tb_inv.sch` の 3 行 |
+| `make_inverter.py` | セル `inv`(回路図とシンボル。PMOS と NMOS が 1 つずつ、ポートは `A`、`Y`、`VDD`、`VSS`)と、テストベンチ `tb_inv` | `wrote .../libs/mylib/inv/inv.sch`、`inv/inv.sym`、`tb_inv/tb_inv.sch` の 3 行 |
 | `route_inverter.py` | `inv` のレイアウト。トランジスタを回路図から PDK の PCell として生成し、Design API を通して手で配線します。続いて LVS を実行します | 約 30 秒後に `done {"match": true, ...}` と、比較したデバイス、ピン、ネットがそれぞれ `Match` |
 | `make_tt_inverter.py` | `tt_um_undine_inv`。1x2 の Tiny Tapeout のアナログタイルで、インバータを `ua[0]` から `ua[1]` へつないだもの | 何も表示されません。約 40 秒で戻ります |
 
@@ -251,16 +251,18 @@ Undine がプロジェクトについて知っていることは、すべてそ�
     project.json          the project: its name, the pinned PDK, its libraries
     undine.lock           the PDK and tool versions the project is locked to
     libs/mylib/
-        inv.sch, inv.sym  the schematic and the symbol, in Xschem format
-        inv.netlist.yaml  the schematic's netlist view (its connectivity)
-        inv.oas           the inverter's layout (OASIS), one file per cell
-        tb_inv.sch, tt_um_undine_inv.sch, tt_um_undine_inv.oas, ...
+        inv/              one folder per cell:
+          inv.sch, inv.sym    the schematic and the symbol, in Xschem format
+          inv.netlist.yaml    the schematic's netlist view (its connectivity)
+          inv.oas             the inverter's layout (OASIS)
+        tb_inv/tb_inv.sch, tt_um_undine_inv/tt_um_undine_inv.sch, tt_um_undine_inv/tt_um_undine_inv.oas, ...
     history/mylib.jsonl   the operation log: who changed what, and why
     runs/<job>/           each simulation, DRC and LVS run: inputs, netlists, logs, results
     changesets/           the changesets and what they leave behind
 ```
 
-Xschem は `libs/mylib` をそのまま開けます。KLayout も `.oas` ファイルを読めますが、各ファイルは 1 つのセルだけを持ち、置いているセルは
+`libs`(ライブラリの親)を `XSCHEM_LIBRARY_PATH` に入れれば、Xschem はセルをそのまま開けます: 回路図はほかのセルを
+`mylib/inv/inv.sym` として配置します([セルのフォルダ](../reference/data.ja.md#cell-folders))。KLayout も `.oas` ファイルを読めますが、各ファイルは 1 つのセルだけを持ち、置いているセルは
 中身なしで名前だけを記録しています。階層全体を見るには、ライブラリのすべてのファイルを 1 つのレイアウトに読み込みます
 ([レイアウトのセルのファイル](../reference/data.ja.md#layout-cell-files))。changeset、テープアウトのバンドル、エージェントのファイルを含む
 全体の配置は [データの配置](../reference/data.ja.md#data-layout-server-side) にあります。

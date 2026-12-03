@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from undine.store import cellpath  # noqa: E402
 from undine.checks import magicflow  # noqa: E402
 from undine.schematics import schematic, xschem
 import test_changeset as tc  # noqa: E402
@@ -42,11 +43,12 @@ def test_netgen_verdicts():
 def test_netgen_netlist_keeps_subcircuit_instances():
     root, srv, cs = tc.setup()
     prj = srv.project("p")
-    sch = prj.library("l").path / "n.sch"
+    sch = prj.library("l").cell_path("n", ".sch")
+    sch.parent.mkdir()
     f = xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    (prj.library("l").path / "fet.sym").write_text('v {}\nK {type=nmos\nlvs_format="@spiceprefix@name @pinlist sky130_fd_pr__nfet_01v8 L=@L W=@W"\n'
+    cellpath.ensure_dir(prj.library("l").path, "fet").joinpath("fet.sym").write_text('v {}\nK {type=nmos\nlvs_format="@spiceprefix@name @pinlist sky130_fd_pr__nfet_01v8 L=@L W=@W"\n'
                                                    'template="name=M1 L=0.15 W=1 spiceprefix=X"}\nB 5 -2.5 -2.5 2.5 2.5 {name=D}\n')
-    f.comps = [xschem.XComp("fet.sym", 0, 0, 0, 0, {"name": "M1", "L": "0.15", "W": "1", "spiceprefix": "X"})]
+    f.comps = [xschem.XComp("l/fet/fet.sym", 0, 0, 0, 0, {"name": "M1", "L": "0.15", "W": "1", "spiceprefix": "X"})]
     sch.write_text(xschem.dump(f))
     res = xschem.SymbolResolver(prj.symbol_paths())
     net = schematic.spice(sch, res, {}, mode="netgen", top_subckt=True, top_name="n").text

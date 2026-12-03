@@ -30,14 +30,14 @@ pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
 MET1 = (68, 20)
 HEADER = "v {xschem version=3.4.5 file_version=1.2\n}\nG {}\nK {}\nV {}\nS {}\nE {}\n"
-BUF = HEADER + "C {inv.sym} 0 0 0 0 {name=x1}\nC {inv.sym} 200 0 0 0 {name=x2}\n"
-TOP = HEADER + "C {buf.sym} 0 0 0 0 {name=x1}\n"
-SCH = "libs/l/inv.sch"
+BUF = HEADER + "C {l/inv/inv.sym} 0 0 0 0 {name=x1}\nC {l/inv/inv.sym} 200 0 0 0 {name=x2}\n"
+TOP = HEADER + "C {l/buf/buf.sym} 0 0 0 0 {name=x1}\n"
+SCH = "libs/l/inv/inv.sch"
 M1_W3 = ("name=M1\nL=0.15\nW=2", "name=M1\nL=0.15\nW=3")       # theirs' edit of M1
 M2_L = ("name=M2\nL=0.15", "name=M2\nL=0.18")                  # ours' edit of M2
 M2_AT = "{sky130_fd_pr/nfet_01v8.sym} -20 60 0 0"
 OWN = ("runs/j1/status.json", "tapeout/top.gds", "llm/audit.jsonl", ".undine/deps/lib/x.sch",
-       "libs/l/layout.oas.pre-split", "changesets/cs-1.json", "changesets/cs-1/evidence/manifest.json")
+       "libs/l/layout/layout.oas.pre-split", "changesets/cs-1.json", "changesets/cs-1/evidence/manifest.json")
 
 
 @pytest.fixture(autouse=True)
@@ -98,12 +98,12 @@ def comp(data: str, name: str) -> xschem.XComp:
 def project(d: Path, setup: bool = True, commit: bool = True) -> Path:
     """Project p, library l: inv (schematic, symbol, layout with the child cell via1), buf, top above buf (layout
     above inv), and the operation log; set up for Undine (git-setup), committed."""
-    write(d, "project.json", json.dumps({"name": "p", "format": 3, "pdk": None, "libraries": {"l": "libs/l"}}))
+    write(d, "project.json", json.dumps({"name": "p", "format": 4, "pdk": None, "libraries": {"l": "libs/l"}}))
     write(d, SCH, INV)
-    write(d, "libs/l/inv.sym", INV_SYM)
-    write(d, "libs/l/buf.sch", BUF)
-    write(d, "libs/l/buf.sym", INV_SYM)
-    write(d, "libs/l/top.sch", TOP)
+    write(d, "libs/l/inv/inv.sym", INV_SYM)
+    write(d, "libs/l/buf/buf.sch", BUF)
+    write(d, "libs/l/buf/buf.sym", INV_SYM)
+    write(d, "libs/l/top/top.sch", TOP)
     write(d, "history/l.jsonl", jsonl(rec(1, reason="size the inverter")))
     layout(d / "libs/l")
     if setup:
@@ -234,8 +234,8 @@ def test_snapshot_is_the_working_tree_as_it_is_and_touches_nothing(tmp_path):
     write(d, SCH, edit(INV, *M1_W3))                                        # staged, then edited again
     git(d, "add", SCH)
     write(d, SCH, edit(INV, M1_W3[0], "name=M1\nL=0.15\nW=4"))
-    write(d, "libs/l/new.sch", HEADER)                                      # untracked
-    (d / "libs/l/buf.sch").unlink()                                         # deleted, not staged
+    write(d, "libs/l/new/new.sch", HEADER)                                      # untracked
+    (d / "libs/l/buf/buf.sch").unlink()                                         # deleted, not staged
     (d / ".gitignore").unlink()                                             # Undine's output not even ignored
     for rel in OWN:
         write(d, rel, "own")
@@ -243,11 +243,11 @@ def test_snapshot_is_the_working_tree_as_it_is_and_touches_nothing(tmp_path):
                      head(d), git(d, "symbolic-ref", "HEAD"), git(d, "for-each-ref"))
     before = state()
     sha = branches.snapshot(d, "Open cs-1: size M1\n\nwhy", "agent:claude")
-    assert state() == before and tree_state(d)["libs/l/new.sch"] == HEADER.encode()
+    assert state() == before and tree_state(d)["libs/l/new/new.sch"] == HEADER.encode()
     assert parents(d, sha) == [first]
     fs = files(d, sha)
-    assert "W=4" in show(d, sha, SCH) and "libs/l/new.sch" in fs and "libs/l/buf.sch" not in fs
-    assert ".gitignore" not in fs and {"project.json", "libs/l/inv.oas", "history/l.jsonl"} <= fs
+    assert "W=4" in show(d, sha, SCH) and "libs/l/new/new.sch" in fs and "libs/l/buf/buf.sch" not in fs
+    assert ".gitignore" not in fs and {"project.json", "libs/l/inv/inv.oas", "history/l.jsonl"} <= fs
     assert not any(f.startswith(("runs/", "tapeout/", "llm/", ".undine/", "changesets/")) or f.endswith(".pre-split")
                    for f in fs)
     assert git(d, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B", sha) == \
@@ -301,11 +301,11 @@ def test_snapshot_reads_what_the_user_told_git_not_to_look_at(tmp_path):
     d = project(tmp_path / "p")
     write(d, SCH, edit(INV, *M1_W3))
     git(d, "update-index", "--assume-unchanged", SCH)
-    write(d, "libs/l/buf.sch", BUF + "C {inv.sym} 400 0 0 0 {name=x3}\n")
-    git(d, "update-index", "--skip-worktree", "libs/l/buf.sch")
+    write(d, "libs/l/buf/buf.sch", BUF + "C {l/inv/inv.sym} 400 0 0 0 {name=x3}\n")
+    git(d, "update-index", "--skip-worktree", "libs/l/buf/buf.sch")
     sha = branches.snapshot(d, "Open cs-1", "user")
-    assert "W=3" in show(d, sha, SCH) and "name=x3" in show(d, sha, "libs/l/buf.sch")
-    assert git(d, "ls-files", "-v", SCH, "libs/l/buf.sch").split() == ["S", "libs/l/buf.sch", "h", SCH]
+    assert "W=3" in show(d, sha, SCH) and "name=x3" in show(d, sha, "libs/l/buf/buf.sch")
+    assert git(d, "ls-files", "-v", SCH, "libs/l/buf/buf.sch").split() == ["S", "libs/l/buf/buf.sch", "h", SCH]
 
 
 def test_snapshot_of_a_project_whose_index_has_a_conflict(tmp_path):
@@ -357,7 +357,7 @@ def test_a_library_linked_out_of_the_project_is_refused(tmp_path):
         assert (e.code, e.library, e.path, e.kind, e.target) == ("unsupported_library", "shared", link, kind, target)
         os.unlink(d / link)
     libraries(d, shared="libs/shared")                                     # a link in it
-    write(d, "libs/shared/amp.sch", INV)
+    write(d, "libs/shared/amp/amp.sch", INV)
     os.symlink(tmp_path / "models/m.spice", d / "libs/shared/m.spice")
     with pytest.raises(branches.Unsupported, match="^library shared: libs/shared/m.spice is a symbolic link to "):
         branches.snapshot(d, "Open cs-1", "agent:claude")
@@ -365,7 +365,7 @@ def test_a_library_linked_out_of_the_project_is_refused(tmp_path):
     assert tree_state(tmp_path / "shared") == {"amp.sch": INV.encode()}
     assert outer() == before
     sha = branches.snapshot(d, "Open cs-1", "agent:claude")               # the files themselves: opened
-    assert "libs/shared/amp.sch" in files(d, sha)
+    assert "libs/shared/amp/amp.sch" in files(d, sha)
 
 
 def test_a_library_linked_inside_the_project_leads_into_the_worktree(tmp_path):
@@ -373,8 +373,8 @@ def test_a_library_linked_inside_the_project_leads_into_the_worktree(tmp_path):
     libraries(d, alias="libs/alias")
     os.symlink("l", d / "libs/alias")
     base, work = opened(d, tmp_path)
-    assert (work / "libs/alias").is_symlink() and (work / "libs/alias/inv.sch").read_text() == INV
-    write(work, "libs/alias/inv.sch", edit(INV, *M1_W3))                   # the worktree's l, not the project's
+    assert (work / "libs/alias").is_symlink() and (work / "libs/alias/inv/inv.sch").read_text() == INV
+    write(work, "libs/alias/inv/inv.sch", edit(INV, *M1_W3))                   # the worktree's l, not the project's
     assert (d / SCH).read_text() == INV and "W=3" in show(d, committed(work), SCH)
 
 
@@ -385,8 +385,8 @@ def test_a_library_link_is_judged_as_the_worktree_will_resolve_it(tmp_path):
     elsewhere from the worktree; what the tree does not keep (ignored, Undine's own output) is not in the worktree,
     the link leads nowhere there. Refused, naming the link, before the worktree is made."""
     d = project(tmp_path / "p")
-    for rel in ("vendor/shared/amp.sch", "store/shared/amp.sch", "data/shared/amp.sch", "llm/shared/amp.sch",
-                "common/amp.sch"):
+    for rel in ("vendor/shared/amp/amp.sch", "store/shared/amp/amp.sch", "data/shared/amp/amp.sch",
+                "llm/shared/amp/amp.sch", "common/amp.sch"):
         write(d, rel, INV)
     write(d, "data/m.spice", "* models\n")
     write(d, "models/m.spice", "* models\n")
@@ -405,14 +405,15 @@ def test_a_library_link_is_judged_as_the_worktree_will_resolve_it(tmp_path):
         ("libs/shared", "../vendor/shared", "vendor", str(d / "store"), "an absolute path", "link_out"),  # on the way
         ("libs/shared/m.spice", "../../data/m.spice", None, None, "which leads to data/m.spice", "link_nowhere"),
         ("libs/shared/m.spice", "../../../p/models/m.spice", None, None, "a path that climbs out", "link_out"),
-        ("libs/l/amp.sch", str(d / "common/amp.sch"), None, None, "an absolute path", "link_out"),   # in library l
+        ("libs/l/amp/amp.sch", str(d / "common/amp.sch"), None, None, "an absolute path", "link_out"),   # in library l
     ]
     for link, text, other, other_text, why, kind in cases:
         if link == "libs/shared/m.spice":
-            write(d, "libs/shared/amp.sch", INV)
+            write(d, "libs/shared/amp/amp.sch", INV)
         if other:
             shutil.move(d / other, d / "moved")
             os.symlink(other_text, d / other)
+        (d / link).parent.mkdir(parents=True, exist_ok=True)              # a cell's folder (libs/l/amp)
         os.symlink(text, d / link)
         path, target = other or link, other_text or text
         name = "l" if link.startswith("libs/l/") else "shared"
@@ -422,6 +423,8 @@ def test_a_library_link_is_judged_as_the_worktree_will_resolve_it(tmp_path):
         e = refused.value
         assert (e.library, e.path, e.kind, e.target) == (name, path, kind, target), link
         os.unlink(d / link)
+        if link.startswith("libs/l/"):
+            (d / link).parent.rmdir()
         if other:
             os.unlink(d / other)
             shutil.move(d / "moved", d / other)
@@ -438,9 +441,9 @@ def test_a_library_link_is_judged_as_the_worktree_will_resolve_it(tmp_path):
     write(d, ".gitignore", (d / ".gitignore").read_text().replace("/libs/shared\n", ""))
     base, work = opened(d, tmp_path)                                        # relative, inside, kept: opened
     assert os.readlink(work / "libs/shared") == "../vendor/shared"
-    write(work, "libs/shared/amp.sch", edit(INV, *M1_W3))                  # into the worktree's copy
-    assert (d / "vendor/shared/amp.sch").read_text() == INV and "W=3" in show(d, committed(work),
-                                                                           "vendor/shared/amp.sch")
+    write(work, "libs/shared/amp/amp.sch", edit(INV, *M1_W3))                  # into the worktree's copy
+    assert (d / "vendor/shared/amp/amp.sch").read_text() == INV and "W=3" in show(d, committed(work),
+                                                                               "vendor/shared/amp/amp.sch")
 
 
 def test_check_libraries_needs_no_repository(tmp_path):
@@ -468,7 +471,7 @@ def test_a_library_that_is_a_repository_of_its_own_is_refused(tmp_path):
     d = project(tmp_path / "p")
     libraries(d, shared="libs/shared")
     lib = d / "libs/shared"
-    write(lib, "inv.sym", INV_SYM)
+    write(lib, "inv/inv.sym", INV_SYM)
     git(lib, "init", "-q")
     git(lib, "add", "-A")
     git(lib, "commit", "-qm", "its own")
@@ -499,10 +502,10 @@ def test_a_library_that_is_a_repository_of_its_own_is_refused(tmp_path):
     git(notes, "add", "-A")
     git(notes, "commit", "-qm", "notes")
     sha = branches.snapshot(d, "Open cs-1", "agent:claude")
-    assert {"libs/shared/inv.sym", "libs/shared/cells/buf.sym"} <= files(d, sha)
+    assert {"libs/shared/inv/inv.sym", "libs/shared/cells/buf.sym"} <= files(d, sha)
     assert git(d, "ls-tree", sha, "doc/notes").startswith("160000 commit")
     base, work = opened(d, tmp_path)
-    assert (work / "libs/shared/inv.sym").read_text() == INV_SYM
+    assert (work / "libs/shared/inv/inv.sym").read_text() == INV_SYM
 
 
 def test_a_project_in_a_subdirectory_of_its_repository(tmp_path):
@@ -554,14 +557,14 @@ def test_worktrees_their_commits_and_the_kept_branch(tmp_path):
 
     assert branches.commit_worktree(work, "", "nothing yet", "agent:claude") is None
     write(work, SCH, edit(INV, *M1_W3))
-    write(work, "libs/l/new.sch", HEADER)
-    (work / "libs/l/buf.sch").unlink()
+    write(work, "libs/l/new/new.sch", HEADER)
+    (work / "libs/l/buf/buf.sch").unlink()
     for rel in OWN:
         write(work, rel, "own")
     tip = branches.commit_worktree(work, "", "size M1", "agent:claude")
     assert parents(d, tip) == [base] and branches.resolve(d, "undine/p/cs-1") == tip
     fs = files(d, tip)
-    assert "libs/l/new.sch" in fs and "libs/l/buf.sch" not in fs and "W=3" in show(d, tip, SCH)
+    assert "libs/l/new/new.sch" in fs and "libs/l/buf/buf.sch" not in fs and "W=3" in show(d, tip, SCH)
     assert not any(f.startswith(("runs/", "changesets/", "llm/", "tapeout/", ".undine/")) for f in fs)
     assert git(d, "log", "-1", "--format=%an|%cn|%s", tip) == "agent:claude|Undine|size M1"
     # the worktree's index follows its branch: only what is never committed is left (the evidence is ignored)
@@ -637,7 +640,7 @@ def test_a_worktree_inside_the_repository_is_excluded_while_it_exists(tmp_path):
     # what is kept beside the worktrees (the tip, the floor, a batch's or a restore's snapshot) is the store's too
     write(shadow, "tip.json", "{}\n")
     write(shadow, "gseq.floor", "7\n")
-    write(shadow, ".batch-x1/libs/l/inv.sch", INV)
+    write(shadow, ".batch-x1/libs/l/inv/inv.sch", INV)
     assert git(root, "status", "--porcelain", "--untracked-files=all") == ""
     git(root, "add", "-A")                                                  # the user's add: nothing of it
     assert git(root, "diff", "--cached", "--name-only") == ""
@@ -742,7 +745,7 @@ def test_a_file_unchanged_since_the_index_is_not_read_again(tmp_path):
     copy.chmod(0)
     try:
         assert branches.commit_worktree(work, "", "nothing", "agent:claude") is None       # not read again
-        write(work, "libs/l/top.sch", TOP + "C {buf.sym} 400 0 0 0 {name=x2}\n")
+        write(work, "libs/l/top/top.sch", TOP + "C {l/buf/buf.sym} 400 0 0 0 {name=x2}\n")
         tip = committed(work)
     finally:
         copy.chmod(0o644)
@@ -794,19 +797,19 @@ def test_plan_merges_what_both_sides_changed_in_different_places(tmp_path):
     write(d, SCH, edit(INV, *M2_L))                                         # ours: M2, another box, a record
     layout(d / "libs/l", add_box("inv", -5000, -5000, -4500, -4500))
     write(d, "history/l.jsonl", jsonl(rec(1, reason="size the inverter"), rec(2, cell="buf")))
-    top_before = (d / "libs/l/top.oas").read_bytes()
+    top_before = (d / "libs/l/top/top.oas").read_bytes()
 
     plan = branches.plan_merge(d, base, tip)
     assert plan["conflicts"] == [] and plan["kept"] == []
-    assert plan["paths"] == ["history/l.jsonl", "libs/l/inv.oas", "libs/l/inv.sch", "libs/l/top.oas"]
+    assert plan["paths"] == ["history/l.jsonl", "libs/l/inv/inv.oas", "libs/l/inv/inv.sch", "libs/l/top/top.oas"]
     assert sorted(plan["writes"]) == plan["paths"]
-    assert (d / "libs/l/top.oas").read_bytes() == top_before                # a plan writes nothing
+    assert (d / "libs/l/top/top.oas").read_bytes() == top_before                # a plan writes nothing
     assert branches.write_plan(d, plan) == plan["paths"]
     sch = (d / SCH).read_text()
     assert comp(sch, "M1").props["W"] == "3" and comp(sch, "M2").props["L"] == "0.18"
-    assert boxes(d / "libs/l/inv.oas", "inv") == ["box (-5000,-5000;-4500,-4500)", "box (0,0;500,2000)",
+    assert boxes(d / "libs/l/inv/inv.oas", "inv") == ["box (-5000,-5000;-4500,-4500)", "box (0,0;500,2000)",
                                                    "box (5000,5000;5500,5500)"]
-    assert boxes(d / "libs/l/top.oas", "top") == ["box (0,9000;500,9500)"]
+    assert boxes(d / "libs/l/top/top.oas", "top") == ["box (0,9000;500,9500)"]
     log = parse((d / "history/l.jsonl").read_bytes())
     assert [r["cell"] for r in log[:2]] == ["inv", "buf"] and log[2]["actor"] == "agent:claude"
     assert log[-1]["op"] == "merge"                                         # the log's own merge
@@ -817,18 +820,18 @@ def test_plan_conflicts_and_nothing_is_written(tmp_path):
     d = project(tmp_path / "p")
     base, work = opened(d, tmp_path)
     write(work, SCH, edit(INV, M2_AT, "{sky130_fd_pr/nfet_01v8.sym} 20 60 0 1"))
-    (work / "libs/l/buf.sch").unlink()                                     # theirs deletes, ours changes
-    write(work, "libs/l/top.sch", TOP + "C {buf.sym} 400 0 0 0 {name=x2}\n")    # theirs changes, ours deletes
+    (work / "libs/l/buf/buf.sch").unlink()                                     # theirs deletes, ours changes
+    write(work, "libs/l/top/top.sch", TOP + "C {l/buf/buf.sym} 400 0 0 0 {name=x2}\n")    # theirs changes, ours deletes
     tip = committed(work)
     write(d, SCH, edit(INV, M2_AT, "{sky130_fd_pr/nfet_01v8.sym} -20 80 0 0"))
-    write(d, "libs/l/buf.sch", BUF + "C {inv.sym} 400 0 0 0 {name=x3}\n")
-    (d / "libs/l/top.sch").unlink()
+    write(d, "libs/l/buf/buf.sch", BUF + "C {l/inv/inv.sym} 400 0 0 0 {name=x3}\n")
+    (d / "libs/l/top/top.sch").unlink()
     before = tree_state(d)
 
     plan = branches.plan_merge(d, base, tip)
     got = {c["path"]: (c["kind"], [x["id"] for x in c["conflicts"]]) for c in plan["conflicts"]}
-    assert got == {SCH: ("schematic", ["inst:M2:placement"]), "libs/l/buf.sch": ("schematic", ["file"]),
-                   "libs/l/top.sch": ("schematic", ["file"])}
+    assert got == {SCH: ("schematic", ["inst:M2:placement"]), "libs/l/buf/buf.sch": ("schematic", ["file"]),
+                   "libs/l/top/top.sch": ("schematic", ["file"])}
     sch = plan["conflicts"][1]["conflicts"][0]
     assert sch["what"] == "instance M2: placement" and sch["ours"]["y"] == 80 and sch["theirs"]["x"] == 20
     buf = plan["conflicts"][0]["conflicts"][0]
@@ -844,8 +847,8 @@ def test_plan_of_files_added_deleted_and_merged_by_lines(tmp_path):
     d = project(tmp_path / "p")
     write(d, "README.md", "one\ntwo\nthree\nfour\nfive\n")
     base, work = opened(d, tmp_path)
-    write(work, "libs/l/new.sch", HEADER)                                   # added
-    (work / "libs/l/buf.sch").unlink()                                     # deleted, ours untouched
+    write(work, "libs/l/new/new.sch", HEADER)                                   # added
+    (work / "libs/l/buf/buf.sch").unlink()                                     # deleted, ours untouched
     write(work, "notes.txt", "theirs\n")                                   # added on both sides, differently
     write(work, "same.txt", "same\n")                                      # added on both sides, the same
     write(work, "README.md", "ONE\ntwo\nthree\nfour\nfive\n")              # lines: both, apart
@@ -861,11 +864,11 @@ def test_plan_of_files_added_deleted_and_merged_by_lines(tmp_path):
     write(d, "notes.txt", "theirs\n")                                      # settled by hand
     plan = branches.plan_merge(d, base, tip)
     assert plan["conflicts"] == []
-    assert plan["paths"] == ["README.md", "libs/l/buf.sch", "libs/l/new.sch", "notes.txt", "same.txt"]
-    assert plan["writes"] == {"README.md": b"ONE\ntwo\nthree\nfour\nFIVE\n", "libs/l/buf.sch": None,
-                              "libs/l/new.sch": HEADER.encode()}
+    assert plan["paths"] == ["README.md", "libs/l/buf/buf.sch", "libs/l/new/new.sch", "notes.txt", "same.txt"]
+    assert plan["writes"] == {"README.md": b"ONE\ntwo\nthree\nfour\nFIVE\n", "libs/l/buf/buf.sch": None,
+                              "libs/l/new/new.sch": HEADER.encode()}
     branches.write_plan(d, plan)
-    assert not (d / "libs/l/buf.sch").exists() and (d / "libs/l/new.sch").read_text() == HEADER
+    assert not (d / "libs/l/buf/buf.sch").exists() and (d / "libs/l/new/new.sch").read_text() == HEADER
     assert (d / "README.md").read_text() == "ONE\ntwo\nthree\nfour\nFIVE\n"
 
 
@@ -888,16 +891,16 @@ def test_revert_keeps_the_files_the_changeset_added(tmp_path):
     d = project(tmp_path / "p")
     base, work = opened(d, tmp_path)
     write(work, SCH, edit(INV, *M1_W3))
-    write(work, "libs/l/ota.sch", HEADER)
+    write(work, "libs/l/ota/ota.sch", HEADER)
     tip = committed(work)
     branches.write_plan(d, branches.plan_merge(d, base, tip))               # applied
-    assert (d / "libs/l/ota.sch").is_file() and "W=3" in (d / SCH).read_text()
+    assert (d / "libs/l/ota/ota.sch").is_file() and "W=3" in (d / SCH).read_text()
 
     plan = branches.plan_merge(d, tip, base, keep_added=True)              # reverted: the tip is the base
-    assert plan["kept"] == ["libs/l/ota.sch"] and plan["paths"] == [SCH] and plan["writes"] == {SCH: INV.encode()}
-    assert branches.plan_merge(d, tip, base)["writes"] == {SCH: INV.encode(), "libs/l/ota.sch": None}
+    assert plan["kept"] == ["libs/l/ota/ota.sch"] and plan["paths"] == [SCH] and plan["writes"] == {SCH: INV.encode()}
+    assert branches.plan_merge(d, tip, base)["writes"] == {SCH: INV.encode(), "libs/l/ota/ota.sch": None}
     branches.write_plan(d, plan)
-    assert (d / SCH).read_text() == INV and (d / "libs/l/ota.sch").read_text() == HEADER
+    assert (d / SCH).read_text() == INV and (d / "libs/l/ota/ota.sch").read_text() == HEADER
 
     write(d, SCH, edit(INV, *M2_L))                                         # applied again, then edited after
     branches.write_plan(d, branches.plan_merge(d, base, tip))
@@ -909,7 +912,7 @@ def test_revert_keeps_the_files_the_changeset_added(tmp_path):
 @pytest.mark.parametrize("fail_at", range(1, 7))
 def test_write_plan_puts_everything_back_on_a_failure(tmp_path, monkeypatch, fail_at):
     d = project(tmp_path / "p")
-    plan = {"writes": {SCH: b"new inv", "libs/l/inv.sym": b"new sym", "libs/l/buf.sch": None,
+    plan = {"writes": {SCH: b"new inv", "libs/l/inv/inv.sym": b"new sym", "libs/l/buf/buf.sch": None,
                        "libs/m/sub/added.sch": HEADER.encode()}, "conflicts": []}
     before = tree_state(d)
     calls = []
@@ -927,12 +930,12 @@ def test_write_plan_puts_everything_back_on_a_failure(tmp_path, monkeypatch, fai
 
 def test_write_plan_writes_new_files_with_the_umask_mode(tmp_path):
     d = project(tmp_path / "p")
-    os.chmod(d / "libs/l/inv.sym", 0o755)
-    branches.write_plan(d, {"writes": {"libs/l/inv.sym": b"x", "libs/l/n.sch": b"y"}, "conflicts": []})
+    os.chmod(d / "libs/l/inv/inv.sym", 0o755)
+    branches.write_plan(d, {"writes": {"libs/l/inv/inv.sym": b"x", "libs/l/n/n.sch": b"y"}, "conflicts": []})
     umask = os.umask(0)
     os.umask(umask)
-    assert (d / "libs/l/inv.sym").stat().st_mode & 0o777 == 0o755
-    assert (d / "libs/l/n.sch").stat().st_mode & 0o777 == 0o666 & ~umask
+    assert (d / "libs/l/inv/inv.sym").stat().st_mode & 0o777 == 0o755
+    assert (d / "libs/l/n/n.sch").stat().st_mode & 0o777 == 0o666 & ~umask
     with pytest.raises(ValueError, match="inside the project"):
         branches.write_plan(d, {"writes": {"../x": b""}, "conflicts": []})
 
@@ -946,9 +949,9 @@ def test_is_clean(tmp_path):
     for rel in OWN:                                                         # Undine's output, the records
         write(d, rel, "own")
     assert branches.is_clean(d)
-    write(d, "libs/l/new.sch", HEADER)                                      # untracked
+    write(d, "libs/l/new/new.sch", HEADER)                                      # untracked
     assert not branches.is_clean(d)
-    (d / "libs/l/new.sch").unlink()
+    (d / "libs/l/new/new.sch").unlink()
     write(d, SCH, edit(INV, *M2_L))                                         # modified
     assert not branches.is_clean(d)
     git(d, "add", SCH)                                                      # staged
@@ -979,8 +982,8 @@ def test_commit_merge_commits_those_paths_and_resets_their_index_entries(tmp_pat
     d = project(tmp_path / "p")
     base, work = opened(d, tmp_path)
     write(work, SCH, edit(INV, *M1_W3))
-    write(work, "libs/l/ota.sch", HEADER)
-    (work / "libs/l/buf.sch").unlink()
+    write(work, "libs/l/ota/ota.sch", HEADER)
+    (work / "libs/l/buf/buf.sch").unlink()
     tip = committed(work)
     for rel in OWN:
         write(d, rel, "own")
@@ -989,32 +992,32 @@ def test_commit_merge_commits_those_paths_and_resets_their_index_entries(tmp_pat
     plan = branches.plan_merge(d, base, tip)
     branches.write_plan(d, plan)
     sha = branches.commit_merge(d, [first, tip], "Apply cs-1: size M1\n\nwhy", "user", plan["paths"])
-    assert stat_known(d, SCH) and stat_known(d, "libs/l/ota.sch")         # first: git reads them, and keeps it
+    assert stat_known(d, SCH) and stat_known(d, "libs/l/ota/ota.sch")         # first: git reads them, and keeps it
     assert head(d) == sha and git(d, "symbolic-ref", "HEAD") == branch and parents(d, sha) == [first, tip]
     assert git(d, "diff", "--name-only", "--no-renames", first, sha).splitlines() == \
-        ["libs/l/buf.sch", SCH, "libs/l/ota.sch"]
+        ["libs/l/buf/buf.sch", SCH, "libs/l/ota/ota.sch"]
     assert git(d, "log", "-1", "--format=%an|%cn|%s", sha) == "user|Undine|Apply cs-1: size M1"
     assert git(d, "diff", "--cached", "--name-only") == "" and git(d, "diff", "--name-only") == ""
     assert branches.is_clean(d) and "changesets/cs-1.json" not in files(d, sha)
 
     # not clean: commit_merge takes those paths only, what else is modified or staged stays as it is
-    write(d, "libs/l/top.sch", TOP + "* staged\n")
-    git(d, "add", "libs/l/top.sch")
-    write(d, "libs/l/inv.sym", INV_SYM + "* modified\n")
+    write(d, "libs/l/top/top.sch", TOP + "* staged\n")
+    git(d, "add", "libs/l/top/top.sch")
+    write(d, "libs/l/inv/inv.sym", INV_SYM + "* modified\n")
     write(d, SCH, edit(INV, *M2_L))
     assert not branches.is_clean(d)
     second = branches.commit_merge(d, [sha], "Revert cs-2", "user", [SCH])
     assert git(d, "diff", "--name-only", sha, second) == SCH and parents(d, second) == [sha]
-    assert git(d, "diff", "--cached", "--name-only") == "libs/l/top.sch"
-    assert git(d, "diff", "--name-only") == "libs/l/inv.sym"
+    assert git(d, "diff", "--cached", "--name-only") == "libs/l/top/top.sch"
+    assert git(d, "diff", "--name-only") == "libs/l/inv/inv.sym"
 
     with pytest.raises(ValueError, match="moved"):                          # HEAD is not its first parent
         branches.commit_merge(d, [sha, tip], "Apply cs-1", "user", [SCH])
     assert head(d) == second
 
     git(d, "checkout", "-q", "--detach")                                   # a detached HEAD moves alone
-    write(d, "libs/l/inv.sym", INV_SYM)
-    third = branches.commit_merge(d, [second], "Apply cs-3", "user", ["libs/l/inv.sym"])
+    write(d, "libs/l/inv/inv.sym", INV_SYM)
+    third = branches.commit_merge(d, [second], "Apply cs-3", "user", ["libs/l/inv/inv.sym"])
     assert head(d) == third and git(d, "rev-parse", branch) == second
 
 
@@ -1032,7 +1035,7 @@ def test_first_commit_is_the_project_as_it_is_on_an_unborn_branch_only(tmp_path)
         write(d, rel, "own")
     write(d, "notes.txt", "untracked, not ignored\n")
     write(d, ".gitignore", (d / ".gitignore").read_text() + "*.bak\n")
-    write(d, "libs/l/inv.sch.bak", "ignored\n")
+    write(d, "libs/l/inv/inv.sch.bak", "ignored\n")
     branch = git(d, "symbolic-ref", "HEAD")
     assert not branches.is_clean(d)
     libraries(d, shared="libs/shared")                                     # a library no worktree can hold: refused
@@ -1044,11 +1047,11 @@ def test_first_commit_is_the_project_as_it_is_on_an_unborn_branch_only(tmp_path)
     libraries(d)
     made = branches.first_commit(d, branches.first_message("p", setup=True), "agent:claude")
     sha = made["commit"]
-    assert made["note"] is None and stat_known(d, SCH) and stat_known(d, "libs/l/inv.oas")    # first: git reads it
+    assert made["note"] is None and stat_known(d, SCH) and stat_known(d, "libs/l/inv/inv.oas")    # first: git reads it
     assert head(d) == sha and git(d, "symbolic-ref", "HEAD") == branch and parents(d, sha) == []
     fs = files(d, sha)
-    assert {SCH, "libs/l/inv.oas", "history/l.jsonl", "project.json", ".gitattributes", ".gitignore",
-            "notes.txt"} <= fs and "libs/l/inv.sch.bak" not in fs
+    assert {SCH, "libs/l/inv/inv.oas", "history/l.jsonl", "project.json", ".gitattributes", ".gitignore",
+            "notes.txt"} <= fs and "libs/l/inv/inv.sch.bak" not in fs
     assert not any(f.startswith(("runs/", "tapeout/", "llm/", ".undine/", "changesets/")) or f.endswith(".pre-split")
                    for f in fs)
     assert git(d, "log", "-1", "--format=%an <%ae>|%cn|%s", sha) == \
@@ -1231,8 +1234,8 @@ def test_diff_of_the_base_against_the_working_copy_and_the_tip(tmp_path):
     d = project(tmp_path / "p")
     base, work = opened(d, tmp_path)
     write(work, SCH, edit(INV, *M1_W3))
-    write(work, "libs/l/ota.sch", HEADER)
-    (work / "libs/l/buf.sch").unlink()
+    write(work, "libs/l/ota/ota.sch", HEADER)
+    (work / "libs/l/buf/buf.sch").unlink()
     write(work, "changesets/cs-1.json", "{}")
     want = {("l", "inv", "schematic"): "modified", ("l", "ota", "schematic"): "added",
             ("l", "buf", "schematic"): "deleted"}
@@ -1250,12 +1253,12 @@ def test_diff_of_the_base_against_the_working_copy_and_the_tip(tmp_path):
 def test_diff_of_a_base_with_files_the_index_has_not(tmp_path):
     """A base made from a working tree has its untracked files: unchanged since, they are no change."""
     d = project(tmp_path / "p")
-    write(d, "libs/l/extra.sch", HEADER)
+    write(d, "libs/l/extra/extra.sch", HEADER)
     write(d, "notes.txt", "x\n")
     base = branches.snapshot(d, "Open cs-1", "user")
     assert views(branches.diff(d, base)) == {} and branches.diff(d, base)["other"] == []
-    write(d, "libs/l/extra.sch", BUF)
-    write(d, "libs/l/later.sch", HEADER)
+    write(d, "libs/l/extra/extra.sch", BUF)
+    write(d, "libs/l/later/later.sch", HEADER)
     (d / "notes.txt").unlink()
     got = branches.diff(d, base)
     assert views(got) == {("l", "extra", "schematic"): "modified", ("l", "later", "schematic"): "added"}

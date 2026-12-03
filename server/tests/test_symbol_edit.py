@@ -257,8 +257,9 @@ def test_symbol_changeset_apply_revert_and_checkpoint_preserve_real_design(tmp_p
     srv = Server(tmp_path, {}, [tmp_path])
     prj = srv.store.create("p")
     lib = prj.create_library("l")
-    real_path = lib.path / "amp.sym"
+    real_path = lib.cell_path("amp", ".sym")
     initial = xschem.dump(xschem.make_symbol([("IN", "ipin"), ("OUT", "opin")]))
+    real_path.parent.mkdir()
     real_path.write_text(initial)
     cs = Changesets(srv)
     meta = cs.create("p", "Edit symbol")

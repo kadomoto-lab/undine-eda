@@ -19,6 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from undine.agents import agent_tools as T  # noqa: E402
 from undine.agents import mcp  # noqa: E402
 from undine.agents.client import ToolError, Undine, add_parsers, main_call, main_session  # noqa: E402
@@ -239,10 +240,10 @@ def test_two_shell_sessions_through_the_real_cli_and_a_restart(tmp_path):
 
     root, log, port = tmp_path / "root", tmp_path / "serve.log", _port()
     lib = ProjectStore(root, {}).create("p").create_library("l")
-    (lib.path / "r.sym").write_text(tc.R_SYM)
+    cellfiles.at(lib.path, "r.sym").write_text(tc.R_SYM)
     sch = xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    sch.comps = [xschem.XComp("r.sym", 0, 0, 0, 0, {"name": "R1", "value": "1k"})]
-    (lib.path / "top.sch").write_text(xschem.dump(sch))
+    sch.comps = [xschem.XComp("l/r/r.sym", 0, 0, 0, 0, {"name": "R1", "value": "1k"})]
+    cellfiles.at(lib.path, "top.sch").write_text(xschem.dump(sch))
 
     def call(who: str, *args: str):
         env = {**os.environ, "PYTHONPATH": str(SERVER), "UNDINE_CLI_SESSIONS": str(tmp_path / f"{who}.json"),

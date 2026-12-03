@@ -2,13 +2,18 @@
 
     <root>/<project>/project.json   name, format, pinned PDK, libraries, symbol paths
     <root>/<project>/libs/<lib>/    one library
-        <cell>.sch / <cell>.sym     schematic / symbol views (Xschem format,
-                                    so Xschem can open the same directory)
-        <cell>.oas                  layout view, one file per cell (layoutstore.py)
+        <cell>/                     one folder per cell (cellpath.py), holding its views:
+          <cell>.sch / <cell>.sym   schematic / symbol (Xschem format; Xschem resolves C {<lib>/<cell>/<cell>.sym}
+                                    with XSCHEM_LIBRARY_PATH at the libraries' parent)
+          <cell>.oas                layout (layoutstore.py)
+          <cell>.netlist.yaml, <cell>.intent.yaml, <cell>.sv / .v
+        README.md, LICENSE          the library's own files, at its root
 
 `format` in project.json is the version of this layout. Opening a project of an older format converts it:
     1 -> 2   layout.oas (all cells of a library) -> one <cell>.oas per cell
     2 -> 3   every schematic gets its netlist view, <cell>.netlist.yaml (netlist.py)
+    3 -> 4   each cell's files move into its folder, references become <lib>/<cell>/<cell>.sym (cellmigrate.py);
+             refused (the project stays at 3) while a changeset is open
 """
 from __future__ import annotations
 
@@ -23,14 +28,14 @@ from pathlib import Path
 
 import klayout.db as kdb
 
-from undine.store import deps
+from undine.store import cellpath, deps
 from undine.store import manifest as mf
 from undine.layouts import layoutstore
 from undine.pdks import compat, pcell, pin
 from undine import tools
 from undine.pdks.pdk import Pdk, family_of
 
-FORMAT = 3
+FORMAT = 4
 # \Z, not $: $ also matches before a final newline, and "p\n" would pass .match() (web/src/dialog.tsx: JS $ is \Z)
 NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*\Z")
 # cells generated for schematic devices: pcell.cell_name() (type, parameters, a 6-digit hash), then the wrapper's
@@ -81,11 +86,46 @@ class Library:
 
             netlist.protect(self.path)
 
+    def _hint(self) -> str | None:
+        """What FlatLayoutError advises for this library."""
+        if self.origin == "dep":
+            return (f"Dependency {self.name} was published before cell folders: update it to a version published "
+                    f"with them (`lib update`).")
+        return None
+
+    def cell_dir(self, cell: str) -> Path:
+        """The folder of `cell` (cellpath.cell_dir); a PDK library has none: its own folder."""
+        return self.path if self.origin == "pdk" else cellpath.cell_dir(self.path, cell)
+
+    def cell_path(self, cell: str, suffix: str) -> Path:
+        """The file of `cell`'s view with `suffix` (".sch", ".sym", ".oas", ".netlist.yaml", ...):
+        <lib>/<cell>/<cell><suffix> (cellpath.cell_file); in a PDK library the flat <lib>/<cell><suffix>."""
+        if self.origin == "pdk":
+            return self.path / f"{cellpath.encode(cell)}{suffix}"
+        return cellpath.cell_file(self.path, cell, suffix)
+
+    def cell_files(self, suffixes=cellpath.VIEW_SUFFIXES) -> dict[str, dict[str, Path]]:
+        """{cell: {suffix: file}} of the library's views (cellpath.cells_in; a PDK library's flat files).
+        cellpath.FlatLayoutError when a project's or a dependency's library has cell files at its top."""
+        if self.origin == "pdk":
+            out: dict[str, dict[str, Path]] = {}
+            if self.path.is_dir() and not self.layout_file:
+                for f in sorted(self.path.iterdir()):
+                    if (cs := cellpath.flat_cell_of(f.name, suffixes)) is not None and f.is_file():
+                        out.setdefault(cs[0], {})[cs[1]] = f
+            return out
+        return cellpath.cells_in(self.path, suffixes, hint=self._hint())
+
     def layout_files(self) -> list[Path]:
         if self.layout_file:
             p = self.path / self.layout_file
             return [p] if p.is_file() else []
-        return layoutstore.cell_files(self.path)
+        if self.origin == "pdk":
+            return [v[layoutstore.SUFFIX] for v in self.cell_files((layoutstore.SUFFIX,)).values()]
+        try:
+            return layoutstore.cell_files(self.path)
+        except cellpath.FlatLayoutError as e:
+            raise cellpath.FlatLayoutError(self.path, e.files, self._hint()) from None
 
     def has_layout(self) -> bool:
         return bool(self.layout_files())
@@ -97,7 +137,7 @@ class Library:
     def layout_cells(self) -> tuple[list[str], list[str]]:
         """(all cells, top cells) of the layout, cached by the files' modification times."""
         files = self.layout_files()
-        key = tuple((f.name, f.stat().st_mtime_ns) for f in files)
+        key = tuple((f.parent.name, f.name, f.stat().st_mtime_ns) for f in files)
         if self._layout_cells is None or self._layout_cells[0] != key:
             ly = kdb.Layout()
             self.read_layout(ly)
@@ -108,16 +148,13 @@ class Library:
 
     def cells(self, layout: tuple[list[str], list[str]] | None = None) -> list[dict]:
         """The library's cells with their views. `layout`: (all cells, top cells) of its layout as the server holds it
-        (a deletion or a new cell not saved yet), in place of its cell files' (layout_cells)."""
+        (a deletion or a new cell not saved yet), in place of its cell files' (layout_cells). A project's or a
+        dependency's cells are its cell folders (cellpath.cells_in: FlatLayoutError for cell files at its top), a PDK
+        library's are its flat files."""
         views: dict[str, set[str]] = {}
-        if self.path.is_dir():
-            for f in self.path.iterdir():
-                if f.suffix == ".sch":
-                    views.setdefault(f.stem, set()).add("schematic")
-                elif f.suffix == ".sym":
-                    views.setdefault(f.stem, set()).add("symbol")
-                elif f.suffix in (".sv", ".v"):
-                    views.setdefault(f.stem, set()).add("rtl")
+        kinds = {".sch": "schematic", ".sym": "symbol", ".sv": "rtl", ".v": "rtl"}
+        for c, files in self.cell_files(tuple(kinds)).items():
+            views[c] = {kinds[s] for s in files}
         all_cells, tops = layout if layout is not None else self.layout_cells()
         for c in all_cells:
             views.setdefault(c, set()).add("layout")
@@ -217,14 +254,45 @@ def pick_pdk(pdks: dict[str, Pdk], spec: str, pinned: str | None = None) -> Pdk 
 
 
 class Project:
-    def __init__(self, path: Path, pdks: dict[str, Pdk]):
+    # False on a changeset's working copy and baseline (changeset.py): their trees are a branch's and never migrate
+    MIGRATES = True
+
+    def __init__(self, path: Path, pdks: dict[str, Pdk], migrate: bool = True):
+        """`migrate`: convert an older format when opening (the default); False opens it as it is (the explicit
+        `migrate` command calls migrate() then). A project whose format 3 -> 4 step is refused (an open changeset)
+        opens at format 3 with `migration_refused` saying why."""
         self.path = path
         self.pdks = pdks
+        self.migration_refused: str | None = None
+        self.migration: dict | None = None        # what the format 4 step did when this open ran it (cellmigrate)
         self.meta = json.loads((path / "project.json").read_text())
-        if self.meta.get("format", 1) < FORMAT:
+        if migrate and self.meta.get("format", 1) < FORMAT:
             self._migrate()
 
-    def _migrate(self) -> None:
+    def migrate(self):
+        """Converts the project to the current format now, raising when the format 3 -> 4 step cannot run
+        (cellmigrate.MigrationRefused: an open changeset, a conflicting file). Returns the cellmigrate.Report of that
+        step. A project at format 4 already gets its stray cell files folded in (cellmigrate.migrate fold: cell files
+        at the top of a library since, from a merge of an older branch, an older Undine's commit, a copy); an empty
+        report when there are none."""
+        from undine.store import cellmigrate
+        if self.meta.get("format", 1) >= FORMAT:
+            if not self.MIGRATES or cellmigrate.in_changeset_copy(self.path):
+                return cellmigrate.Report(self.name)
+            with _MIGRATE:
+                rep = cellmigrate.migrate(self, fold=True)
+            if rep.changed():
+                self.migration = rep.as_dict()
+            return rep
+        rep = self._migrate(strict=True)
+        return rep if rep is not None else cellmigrate.Report(self.name)
+
+    def _migrate(self, strict: bool = False):
+        """The steps from the project's format to FORMAT (module docstring). The 3 -> 4 step (cellmigrate) is skipped
+        on a changeset's copy, and when refused: strict raises cellmigrate.MigrationRefused, else the project stays at
+        format 3 and migration_refused says why. Returns the step's report, None when it did not run."""
+        from undine.store import cellmigrate
+        rep = None
         with _MIGRATE:
             self.meta = json.loads((self.path / "project.json").read_text())   # another request may have done it
             if self.meta.get("format", 1) < 2:
@@ -233,7 +301,8 @@ class Project:
                         layoutstore.split_legacy(self.lib_path(spec["path"]))
             if self.meta.get("format", 1) < 3:
                 from undine.schematics import netlist, xschem  # every schematic gets its netlist view, once
-                resolver = xschem.SymbolResolver(self.symbol_paths())
+                # the flat layout's search path (bare `cell.sym` in a library's own folder): the files are flat still
+                resolver = xschem.SymbolResolver(cellmigrate._legacy_paths(self))
                 for spec in self.library_specs().values():
                     d = self.lib_path(spec["path"]) if "path" in spec else None
                     for sch in sorted(d.glob("*.sch")) if d and d.is_dir() else []:
@@ -242,8 +311,28 @@ class Project:
                         except Exception as e:     # a broken schematic keeps its drawing; its netlist comes later
                             import sys
                             print(f"undine: no netlist for {sch}: {e}", file=sys.stderr)
-            self.meta["format"] = FORMAT
-            self.save()
+            fmt = FORMAT
+            if self.meta.get("format", 1) < 4:
+                if not self.MIGRATES or cellmigrate.in_changeset_copy(self.path):
+                    fmt = 3
+                else:
+                    try:
+                        rep = cellmigrate.migrate(self)
+                        self.migration = rep.as_dict()
+                    except cellmigrate.MigrationRefused as e:
+                        if strict:
+                            if self.meta.get("format", 1) < 3:
+                                self.meta["format"] = 3
+                                self.save()
+                            raise
+                        import sys
+                        print(f"undine: {e}", file=sys.stderr)
+                        self.migration_refused = str(e)
+                        fmt = 3
+            if self.meta.get("format", 1) != fmt:
+                self.meta["format"] = fmt
+                self.save()
+        return rep
 
     @property
     def name(self) -> str:
@@ -422,18 +511,21 @@ class Project:
         return libs[name]
 
     def symbol_paths(self) -> list[Path]:
-        """Directories `lib/cell.sym` is looked up under, first hit. A library's parent makes `lib/` resolve, so every
+        """Directories `lib/cell/cell.sym` (cellpath.sym_ref) is looked up under, first hit. A library's parent makes
+        `lib/` resolve, so every
         dependency puts .undine/deps/ there, and with it any directory left in it: one that project.json no longer
         names keeps resolving until `lib sync` removes it, and `lib status` reports it meanwhile. Not one entry per
         declared dependency: the Rust core and Xschem (XSCHEM_LIBRARY_PATH) take the same list of directories, and a
         directory on it cannot hide one child; that would need one parent directory per dependency, another install
-        layout."""
+        layout. A PDK library's own folder is on it too (a bare `nfet_01v8.sym`); a project's or a dependency's is not:
+        its cells are folders, placed by their library-qualified reference (bare `cell.sym` references were rewritten
+        by the format 4 migration)."""
         libs = self.libraries()
         paths = [lib.path.parent for lib in libs.values()]
         root = self._deps_root()
         if root is not None:
             paths.append(root)                # also with only transitive installs, or none declared any more
-        paths += [lib.path for lib in libs.values()]
+        paths += [lib.path for lib in libs.values() if lib.origin == "pdk"]
         pdk = self.pdk
         if pdk and pdk.xschem_dir:
             paths.append(pdk.xschem_dir)
@@ -449,14 +541,16 @@ class Project:
         return out
 
     def dependency_cell_names(self) -> dict[str, str]:
-        """{casefolded cell name: local name} of the logic cells (top-level .sch, .sym, .sv, .v) of every installed
-        dependency, direct ones first: what status compares the project's own cells with."""
+        """{casefolded cell name: local name} of the logic cells (cell folders with a .sch, .sym, .sv or .v) of every
+        installed dependency, direct ones first: what status compares the project's own cells with. A dependency
+        installed in the flat layout has none here (reading its cells says why)."""
         from undine.store import resolve
         out: dict[str, str] = {}
         for lib in self.libraries().values():
             if lib.origin != "dep" or not lib.path.is_dir():
                 continue
-            logic, _ = resolve.cell_names(p.name for p in lib.path.iterdir())
+            logic, _ = resolve.cell_names(cellpath.cell_rel(c, s) for c, views in
+                                          cellpath.cells_in(lib.path, strict=False).items() for s in views)
             for cf in logic:
                 out.setdefault(cf, lib.name)
         return out
@@ -513,7 +607,9 @@ class ProjectStore:
         out = []
         for p in sorted(self.root.glob("*/project.json")):
             try:
-                out.append(Project(p.parent, self.pdks))
+                # never migrated here: a listing is no open of the project, and a migration must be seen by the
+                # opener (Server.project drops the editors and layouts holding the flat paths)
+                out.append(Project(p.parent, self.pdks, migrate=False))
             except ValueError:            # json.JSONDecodeError
                 continue
         return out

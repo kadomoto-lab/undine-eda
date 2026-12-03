@@ -464,7 +464,7 @@ DRC / LVS.
 python -m undine git-setup demo          # once per clone: the diff and merge drivers
 git merge feature                        # same-cell edits combine object by object
 python -m undine merge-check             # open conflicts, warnings, cells to check
-python -m undine resolve libs/mylib/inv.sch --theirs inst:M2:placement
+python -m undine resolve libs/mylib/inv/inv.sch --theirs inst:M2:placement
 ```
 
 A changeset's branch can be handled like any other: pushed, shared, or merged with git (`git merge

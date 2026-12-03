@@ -172,18 +172,22 @@ def pdk_env(root: Path, name: str, profile) -> tuple[list[Path], dict]:
 
 
 def _cells(files: dict) -> dict[str, list[str]]:
-    """{cell: views} of the top-level cell files of a tree."""
+    """{cell: views} of the cell folders of a tree (cellpath.cells_of: '<cell>/<cell><suffix>')."""
+    from undine.store import cellpath
     order = {".sch": "schematic", ".sym": "symbol", ".oas": "layout", ".sv": "rtl", ".v": "rtl"}
     out: dict[str, list[str]] = {}
-    for p in files:
-        if "/" in p:
-            continue
-        for suf, view in order.items():
-            if p.endswith(suf):
-                views = out.setdefault(p[: -len(suf)], [])
-                if view not in views:
-                    views.append(view)
+    for c, sufs in cellpath.cells_of(files, tuple(order)).items():
+        views = out.setdefault(c, [])
+        for suf in sufs:
+            if order[suf] not in views:
+                views.append(order[suf])
     return {c: sorted(v, key=list(order.values()).index) for c, v in sorted(out.items())}
+
+
+def _rel(cell: str, suffix: str) -> str:
+    """A cell file's path in a tree: '<cell>/<cell><suffix>' (cellpath.cell_rel)."""
+    from undine.store import cellpath
+    return cellpath.cell_rel(cell, suffix)
 
 
 def _dependencies(r: _Report, src, index_url: str, offline: bool, idx: dict | None = None,
@@ -277,7 +281,10 @@ def _local_names(r: _Report, src, tmp: Path, libs: dict) -> None:
             continue
         if local == own:
             r.problem("local_names", f"the schematics place the library's own cells as {own}/... ({where}): a "
-                                     f"consumer installs the package as {m.name}: place them as {m.name}/...")
+                                     f"consumer installs the package as {m.name}, where {own}/<cell>/<cell>.sym "
+                                     f"does not resolve: name the package {own} ([package] name), or rename the "
+                                     f"library {m.name} in this project (its folder libs/{m.name} and its "
+                                     "project.json entry) and its references with it")
             continue
         if local not in m.dependencies:
             r.problem("local_names", f"{local} is placed ({where}) but is neither the package, a declared dependency "
@@ -370,7 +377,7 @@ def static(r: _Report, src, tag: str, commit: str, *, index_url: str, offline: b
         try:
             cas.install(files, tmp / "pkg")
             _local_names(r, src, tmp / "pkg", libs)
-            inside = _inside(tmp / "pkg", cells, m, lambda c: f"{c}.intent.yaml" in files)
+            inside = _inside(tmp / "pkg", cells, m, lambda c: _rel(c, ".intent.yaml") in files)
             for c, e in out["cells"].items():
                 if inside is not None:
                     e["generated"], e["placed"] = inside.get(c) == GENERATED_WHY, inside.get(c) == PLACED_WHY
@@ -554,9 +561,9 @@ def _testbenches(files: dict, cells: dict[str, list[str]], own: set[str]) -> set
     from undine.design import intent as intentmod
     out = set()
     for c, views in cells.items():
-        if "schematic" in views and "symbol" not in views and not _sch_ports(_text(files, f"{c}.sch")):
+        if "schematic" in views and "symbol" not in views and not _sch_ports(_text(files, _rel(c, ".sch"))):
             out.add(c)
-        for ref in _intent_specs(_text(files, f"{c}{intentmod.SUFFIX}"))[1]:
+        for ref in _intent_specs(_text(files, _rel(c, intentmod.SUFFIX)))[1]:
             lib, _, tb = ref.rpartition("/")
             if lib in own and tb in cells and "symbol" not in cells[tb]:
                 out.add(tb)
@@ -571,8 +578,8 @@ def _unpublished_specs(r: _Report, src, files: dict, cells: dict) -> None:
     for c, e in cells.items():
         if not e["exported"]:
             continue
-        name = f"{c}{intentmod.SUFFIX}"
-        p = src.lib.path / name
+        name = _rel(c, intentmod.SUFFIX)
+        p = src.lib.cell_path(c, intentmod.SUFFIX)
         try:
             here = _intent_specs(p.read_text(errors="replace"))[0] if p.is_file() else []
         except OSError:
@@ -580,7 +587,7 @@ def _unpublished_specs(r: _Report, src, files: dict, cells: dict) -> None:
         missing = sorted(set(here) - set(_intent_specs(_text(files, name))[0]))
         if missing:
             r.problem("specs", f"its intent has specs ({', '.join(missing[:8])}) the published files lack"
-                      + (f": {name} is not in [files].include; add *.intent.yaml to it (a spec is the contract)"
+                      + (f": {name} is not in [files].include; add */*.intent.yaml to it (a spec is the contract)"
                          if name not in files else f": {name} at the tag differs from the library's"), c)
 
 

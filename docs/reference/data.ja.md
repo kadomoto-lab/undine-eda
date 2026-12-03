@@ -12,9 +12,12 @@
                                             read-only hard links into the store (below), and .undine-dep.json, what
                                             was installed (below)
     <project>/libs/<lib>/
-        <cell>.sch, <cell>.sym              Xschem format (Xschem can open the same directory)
-        <cell>.netlist.yaml                 the cell's netlist: its connectivity (design/netlist.md)
-        <cell>.oas                          the cell's layout (OASIS), one file per cell
+        <cell>/                             one folder per cell (cell folders, below), holding its views:
+            <cell>.sch, <cell>.sym          Xschem format (Xschem reads them, see below)
+            <cell>.netlist.yaml             the cell's netlist: its connectivity (design/netlist.md)
+            <cell>.intent.yaml              the cell's intent (design/intent.md)
+            <cell>.sv or <cell>.v           the cell's RTL (guide/rtl.md)
+            <cell>.oas                      the cell's layout (OASIS)
         README.md                           the library README: prose, a section per cell (see Libraries)
     <project>/history/<lib>.jsonl           operation log (who, what, why) for schematic and layout edits
     <project>/changesets/<id>.json          changeset records
@@ -44,30 +47,53 @@
 ```
 
 主なもの: `project.json`(名前、形式、固定した PDK、ライブラリ、シンボルの探索パス)、`undine.lock`(依存関係のコミット、PDK とツールのバージョン)、
-`libs/<lib>/` の Xschem 形式の回路図・シンボルと、セルごとのレイアウト(OASIS)、`history/<lib>.jsonl` の操作ログ、`changesets/` の changeset の記録と
+`libs/<lib>/<cell>/`(セルごとのフォルダ)の Xschem 形式の回路図・シンボルとレイアウト(OASIS)、`history/<lib>.jsonl` の操作ログ、`changesets/` の changeset の記録と
 採用・破棄時の証拠、`runs/` のジョブ、`tapeout/` の提出用バンドル、`llm/` のエージェントの監査ログ・送った画像・会話・ターン、
 `.changesets/` の changeset の作業コピー(ブランチの git worktree)と元の設計(起点のコミットのチェックアウト)、そしてエージェントの接続設定(`llm.json`)と MCP の Bearer トークン(`mcp-token`)です。
 
 PDK の Xschem ライブラリ(例: `sky130_fd_pr`)は読み取り専用のライブラリとして表示されます。追加のシンボル探索パス(例: Xschem 自身の
 `xschem_library`)は `symbol_paths` に書きます。
 
+<a id="cell-folders"></a>
+### セルのフォルダ
+
+プロジェクトのライブラリとインストールした依存関係のライブラリでは、セルごとにセル名のフォルダがあり、セルのビューはその中のファイル `<cell>.<ext>` です:
+`libs/mylib/inv/inv.sch`、`inv/inv.sym`、`inv/inv.netlist.yaml`、`inv/inv.intent.yaml`、`inv/inv.oas`、RTL のセルなら `ctr/ctr.sv`。
+テストベンチ(`tb_inv/tb_inv.sch`)もレイアウトだけのセル(PCell の変種やコピーした標準セル、`<cell>/<cell>.oas`)も、すべてのセルが自分のフォルダを持ちます。
+セルのフォルダにあるそれ以外のファイル(メモ、フローの出力)はビューではなく、Undine は無視します。パッケージの既定のファイル選択にも入りません。
+`README.md`、`LICENSE`、`undine-package.toml`、`layout.oas.pre-split` はライブラリの直下に置いたままです。
+フォルダ名とファイル名はセル名で、`A-Z a-z 0-9 _ . + $ -` 以外の文字(と先頭のドット)は % でエンコードします([レイアウトのセルのファイル](#layout-cell-files)と同じ規則)。
+回路図や RTL のセルに使える名前は、エンコードしても変わりません。PDK のライブラリ(Xschem PDK のシンボル、Xschem の `devices`)は、これまでどおりフラットな配置です。
+
+プロジェクトや依存関係のライブラリの直下にセルのファイルがある(`libs/mylib/inv.sch`、セルのフォルダより前の配置)と、そのファイル名を挙げたエラーになります。
+プロジェクトは開いたときにセルのフォルダへ移されます(形式 4、下記)。その配置でインストールされた依存関係は、セルのフォルダより前に公開されたものです。
+セルのフォルダで公開したバージョンへ更新してください(`lib update`)。
+
+回路図は、プロジェクトのライブラリや依存関係のセルを、ライブラリの親ディレクトリからのフォルダのパスで配置します: `C {<lib>/<cell>/<cell>.sym}`(`C {mylib/inv/inv.sym}`)。
+Undine のシンボル探索パスには `<project>/libs` と `<project>/.undine/deps` が入っているので、これらを `XSCHEM_LIBRARY_PATH` に入れた Xschem でも同じ参照が解決されます。
+プロジェクトや依存関係のセルを、ライブラリ名なしの参照(`inv.sym`、`./inv.sym`)で書くことも解決することも、もうありません。
+PDK とデバイスの参照は変わりません: `sky130_fd_pr/nfet_01v8.sym`、`devices/ipin.sym`。
+
 <a id="layout-cell-files"></a>
 ### レイアウトのセルのファイル
 
 セルのファイルには、そのセル自身の図形、インスタンス、メタ情報(生成した PCell なら、その PCell とパラメータ)が入ります。参照しているセルは名前だけで入っており
 (KLayout のゴーストセル)、どのセルの形状もちょうど 1 回だけ保存されます。ライブラリのファイルをどの順に全部読んでも、階層全体が得られます。
-保存では内容が変わったセルだけを書き込み、削除したセルのファイルは消します。ファイル名はセル名で、`A-Z a-z 0-9 _ . + $ -` 以外の文字は % でエンコードします。
+保存では内容が変わったセルだけを書き込み、削除したセルのファイルは消します(セルのフォルダも、ほかに何も残っていなければ消します)。
+セルのファイルは[セルのフォルダ](#cell-folders)の `<cell>/<cell>.oas` で、`A-Z a-z 0-9 _ . + $ -` 以外の文字は % でエンコードします。
 大文字・小文字だけが違うセル名を使うには、大文字と小文字を区別するファイルシステムが必要です(WSL の下の Windows のドライブは不可)。
 
-Undine の外でライブラリのレイアウトを読むには、その `.oas` ファイルをすべて 1 つのレイアウトに読み込みます(KLayout:
+Undine の外でライブラリのレイアウトを読むには、その `<cell>/<cell>.oas` ファイルをすべて 1 つのレイアウトに読み込みます(KLayout:
 `for f in files: layout.read(f)`)。または `undine.layoutstore.read(lib_dir, layout)` を使います。
 
+<a id="project-format"></a>
 ### プロジェクトの形式
 
 `project.json` の `format` が、この配置のバージョンです。Undine は古いプロジェクトを最初に開いたときに変換します:
 
 | 変換前 | 変換後 | 変わる点 |
 |---|---|---|
+| 3 | 4 | プロジェクトのライブラリの各セルを、そのフォルダ `<cell>/<cell>.<ext>` に移します([セルのフォルダ](#cell-folders)。git のリポジトリでは `git mv` で移すので、git は名前の変更として扱います)。自分のライブラリや他のプロジェクトのライブラリのセルへの参照は、回路図・シンボル・netlist ビューのどれでも `<lib>/<cell>/<cell>.sym` になります。PDK とデバイスの参照はそのままです。各ライブラリの操作ログには区切りの記録を追加するので、取り消し・やり直し・復元が移動前のファイルを書くことはありません。changeset が開いている間は変換しません(先に採用か破棄をしてください)。インストールした依存関係には触れません。`python -m undine migrate PROJECT` で明示的に実行でき、移したもの、書き換えた参照、解決できなかった参照を表示します |
 | 2 | 3 | すべての回路図に netlist ビュー `<cell>.netlist.yaml` ができます([netlist ビュー](../design/netlist.md)) |
 | 1(`format` なし) | 2 | 各ライブラリの `layout.oas`(全セル)を、セルごとの `<cell>.oas` に分けます。元のファイルは `layout.oas.pre-split` として残るので、セルが正しく見えることを確認したら削除して構いません |
 
@@ -124,7 +150,7 @@ Undine の外でライブラリのレイアウトを読むには、その `.oas`
 ドライバが衝突を示します(1 つだけならその衝突自身の説明で。複数なら ID と「ours kept」で):
 
 ```
-undine: libs/l/inv.sch: schematic, 1 conflict (inst:M2:placement): instance M2: placement; see `undine merge-check`, then `undine resolve libs/l/inv.sch --theirs ID`
+undine: libs/l/inv/inv.sch: schematic, 1 conflict (inst:M2:placement): instance M2: placement; see `undine merge-check`, then `undine resolve libs/l/inv/inv.sch --theirs ID`
 ```
 
 `python -m undine resolve PATH --theirs ID`(または `--ours ID`、`--all-theirs`、`--all-ours`)は、git のインデックスからファイルをもう一度マージし、
@@ -388,7 +414,7 @@ Undo は `merge` の記録で止まります。[ライブ changeset](../design/l
 `pkg update --rewrite-refs`、`pkg renames --rewrite`)は、回路図ごとに 1 つの記録です:
 `{"op": "rewrite_refs", "args": {"dep": "ip", "renames": {"ip/comp": "ip/comparator"}, "version": "1.1.0"},
 "cell": "top", "view": "schematic", "effects": [{"k": "i", "do": "mod", "id": "x1", "changes": {"sym":
-["ip/comp.sym", "ip/comparator.sym"]}}]}`。changeset の中では、1 回の書き換えの記録は同じ `opid` を持ちます。コマンドラインからは
+["ip/comp/comp.sym", "ip/comparator/comparator.sym"]}}]}`。changeset の中では、1 回の書き換えの記録は同じ `opid` を持ちます。コマンドラインからは
 `changeset` が null です。元に戻すは回路図 1 つ分の記録を戻します。
 
 ほかのライブラリからコピーしたレイアウトのセル(パッケージのセルを配置したとき)は、作ったセルごとの `{"k": "c", "do": "add",

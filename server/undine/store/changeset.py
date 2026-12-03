@@ -137,7 +137,7 @@ from contextlib import ExitStack, contextmanager
 from functools import wraps
 from pathlib import Path
 
-from undine.store import cas, depreview, deps, oplog, provenance
+from undine.store import cas, cellpath, depreview, deps, oplog, provenance
 from undine.layouts import layout, layoutstore
 from undine.server import live
 from undine.schematics import netlist, symbolsync, xschem
@@ -658,6 +658,7 @@ def _text(data: bytes | None) -> str | None:
 
 def _put(p: Path, data: bytes) -> None:
     """Writes the file anew (another inode: a layout sees its fingerprint change, whatever the clock's resolution)."""
+    p.parent.mkdir(parents=True, exist_ok=True)         # a cell folder a save removed with its last file
     tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex[:8]}.back")
     tmp.write_bytes(data)
     os.replace(tmp, p)
@@ -901,7 +902,9 @@ def preview(root: Path, project: str, cid: str) -> Preview:
 class Working(Project):
     """A changeset's working copy (`<project>~<id>`): the branch's worktree. A library whose folder is not in it (an
     absolute path in project.json, `~/...`, or one that climbs out) is the real library itself: read-only here, or the
-    proposal would write straight into it, as dependencies are."""
+    proposal would write straight into it, as dependencies are. Never migrated to cell folders (project.py): the project
+    is, before a changeset is opened."""
+    MIGRATES = False
 
     def libraries(self):
         here = self.path.resolve()
@@ -911,7 +914,8 @@ class Working(Project):
 
 class Baseline(Project):
     """A changeset's baseline (`<project>~<id>~base`): the base commit as checked out, never written. Every library is
-    read-only, so no journal is replayed, nothing is saved, and no route edits it."""
+    read-only, so no journal is replayed, nothing is saved, and no route edits it. Never migrated (project.py)."""
+    MIGRATES = False
 
     def libraries(self):
         return {n: lib if lib.readonly else dataclasses.replace(lib, readonly=True)
@@ -2142,7 +2146,7 @@ class Changesets:
                     else:
                         self.srv.editor(work, lib, cell, view).replay(eff, dict(m))
                 wprj = self.srv.project(work)                  # a symbol's pins back as they were: its users' netlists too
-                syms = [wprj.library(lib).path / f"{cell}.sym" for lib, view, cell in groups if view == "symbol"]
+                syms = [wprj.library(lib).cell_path(cell, ".sym") for lib, view, cell in groups if view == "symbol"]
                 self._sync_netlists(work, [s.relative_to(wprj.path).as_posix() for s in syms if s.is_relative_to(wprj.path)])
                 dropped = self._drop_made(work, made_views, made_cells, m, made_libs)
                 if dropped:                                    # their records went with them: numbering goes on past
@@ -2201,29 +2205,37 @@ class Changesets:
         def file_of(lib, view, cell):
             if view == "rtl":
                 from undine.design import rtl
-                return rtl.find_file(prj.library(lib).path, cell) or prj.library(lib).path / f"{cell}.sv"
-            return prj.library(lib).path / f"{cell}.{'sch' if view == 'schematic' else 'sym'}"
-        gone = {(lib, file_of(lib, view, cell).name) for lib, view, cell, _ in views}
+                return rtl.find_file(prj.library(lib).path, cell) or prj.library(lib).cell_path(cell, ".sv")
+            return prj.library(lib).cell_path(cell, ".sch" if view == "schematic" else ".sym")
+
+        def rel(lib, path):                              # '<cell>/<cell>.sch' below the library
+            return path.relative_to(prj.library(lib).path).as_posix()
+        gone = {(lib, rel(lib, file_of(lib, view, cell))) for lib, view, cell, _ in views}
         for lib, view, cell, text in views:
             path = file_of(lib, view, cell)
             if not path.is_file():
                 continue
             if path.read_text(errors="replace") != text:
-                raise ChangesetError(f"{lib}/{path.name} was changed outside the recorded operations")
+                raise ChangesetError(f"{lib}/{rel(lib, path)} was changed outside the recorded operations")
             users = []
             for l2 in _lib_dirs(prj):
-                for sch in sorted(prj.library(l2).path.glob("*.sch")):
-                    if (l2, sch.name) in gone:
+                for c2, files in prj.library(l2).cell_files((".sch",)).items():
+                    if (l2, cellpath.cell_rel(c2, ".sch")) in gone:
                         continue
-                    if view == "symbol" and any(c.sym.split("/")[-1] == path.name for c in xschem.parse(sch.read_text(errors="replace")).comps):
-                        users.append(f"{l2}/{sch.stem}")
-            if view == "schematic" and path.with_suffix(".sym").is_file() and (lib, f"{cell}.sym") not in gone:
-                users.append(f"its symbol {lib}/{cell}.sym")
+                    if view == "symbol" and any(
+                            (r := cellpath.parse_ref(c.sym)) is not None and (r[0] or l2, r[1]) == (lib, cell)
+                            for c in xschem.parse(files[".sch"].read_text(errors="replace")).comps):
+                        users.append(f"{l2}/{c2}")
+            if (view == "schematic" and path.with_suffix(".sym").is_file()
+                    and (lib, cellpath.cell_rel(cell, ".sym")) not in gone):
+                users.append(f"its symbol {lib}/{cellpath.cell_rel(cell, '.sym')}")
             if users:
-                raise ChangesetError(f"{lib}/{path.name} is used by {', '.join(users)}")
+                raise ChangesetError(f"{lib}/{rel(lib, path)} is used by {', '.join(users)}")
             with self.srv.lock:
                 self.srv.editors.pop(path, None)
             path.unlink()
+            if path.parent != prj.library(lib).path:     # its cell folder, once nothing is left in it (no ghost cell)
+                cellpath.remove_dir_if_empty(prj.library(lib).path, cell)
         for lib, cell, sha in cells:                      # parents first (layout._brought)
             db = self.srv.db(work, lib)
             c = db.layout.cell(cell)
@@ -2552,9 +2564,9 @@ class Changesets:
     def rewrite_refs(self, project: str, cid: str, name: str | list[str] | None = None, actor: str = "user",
                      reason: str = "") -> dict:
         """Rewrites the working copy's references to cells its dependencies renamed (store/renamerefs.py: a schematic
-        of its own libraries placing `ip/comp.sym`, which the locked tree no longer has and its [renames] names
-        `comparator`, places `ip/comparator.sym` then), as `rewrite_refs` records of the changeset in each library's
-        log, one per schematic, all one operation (restore takes them back, the adopt merges them). `name`: one
+        of its own libraries placing `ip/comp/comp.sym`, which the locked tree no longer has and its [renames] names
+        `comparator`, places `ip/comparator/comparator.sym` then), as `rewrite_refs` records of the changeset in each
+        library's log, one per schematic, all one operation (restore takes them back, the adopt merges them). `name`: one
         dependency, or several (default: every one). Holds the working copy's dependency lock without waiting (busy while a
         dependency operation runs, so the lock cannot move under the plan), then every own schematic's editor and its
         log, in path order. Returns {changeset, op: {gseq, opid} | None (nothing to rewrite), rewritten: [{lib, cell,
@@ -2587,7 +2599,7 @@ class Changesets:
                 raise ValueError(f"{n} is not a dependency of the changeset's working copy")
         before = self._deps_before(self.changes(project, meta), None)
         with deps._deps_lock(prj.path, wait=False):
-            keys = [(lib, p.stem) for lib, p in renamerefs._own_schematics(prj)]
+            keys = [(lib, cell) for lib, cell, _ in renamerefs._own_schematics(prj)]
             editors = {k: self.srv.editor(meta["preview"], k[0], k[1], "schematic") for k in keys}
             with ExitStack() as stack:
                 for ed in sorted(set(editors.values()), key=lambda ed: str(ed.path.resolve())):
@@ -3489,8 +3501,7 @@ class Changesets:
             if (lib, cell) in skip:
                 continue
             wprj = self.srv.project(work)
-            lib_path = wprj.library(lib).path
-            has_sch = (lib_path / f"{cell}.sch").is_file()
+            has_sch = wprj.library(lib).cell_path(cell, ".sch").is_file()
             # a layout as it is in memory too: a library whose layout was never saved yet (a reader commits nothing)
             has_lay = ((wprj.library(lib).has_layout() or (work, lib) in getattr(self.srv, "dbs", {}))
                        and self.srv.db(work, lib).layout.cell(cell) is not None)
@@ -3716,9 +3727,11 @@ class Changesets:
             raise ChangesetError(f"changeset {cid} was applied before changesets were git branches: it cannot be "
                                  "reverted any more")
         self._check_merging(project, cid)
-        d = self.srv.project(project).path
+        prj = self.srv.project(project)
+        d = prj.path
         tip = (meta.get("applied") or {}).get("tip") or (branches.resolve(d, g["ref"]) if g.get("ref") else None) \
             or g.get("tip") or g["base"]
+        self._refuse_flat_revert(prj, cid, tip, g["base"])
         with _busy(self._shadow_root(project, cid)):
             self._progress(cid).phase("merging")
             try:
@@ -3733,6 +3746,24 @@ class Changesets:
             self._save(project, meta)
             self._merging_file(project, cid).unlink(missing_ok=True)
         return {**meta, "git": self._git_info(project, meta)}
+
+    def _refuse_flat_revert(self, prj, cid: str, tip: str, base: str) -> None:
+        """Refuses to revert, in a project in cell folders (format 4), a changeset whose change is in the flat layout
+        (applied before the migration): its diff names cell files at the top of the libraries, which the revert would
+        write back there (a deleted cell) or find gone (a changed one: the cell moved, it was not deleted)."""
+        if prj.meta.get("format", 1) < 4:
+            return
+        libs = {Path(os.path.normpath(p)) for p in _lib_dirs(prj).values()}
+        flat = [rel for rel in self._diff_paths(prj.path, tip, base)
+                if Path(os.path.normpath(prj.path / rel)).parent in libs
+                and cellpath.flat_cell_of(Path(rel).name) is not None]
+        if flat:
+            shown = ", ".join(flat[:3]) + (f" and {len(flat) - 3} more" if len(flat) > 3 else "")
+            raise ChangesetError(
+                f"changeset {cid} was applied before the project's cells moved into cell folders (project format 4): "
+                f"its change is to {shown}, files at the top of their library that are now <cell>/<cell>.sch: it "
+                "cannot be reverted. Undo it by hand in a new changeset, or revert its commit with git and run "
+                f"`python -m undine migrate {prj.name}`")
 
     def _check_merging(self, project: str, cid: str) -> None:
         """Refuses to close a changeset whose interrupted merge _load could not finish nor take back (it would be
@@ -3896,17 +3927,17 @@ class Changesets:
     @staticmethod
     def _placing(prj, name: str) -> list[str]:
         """The project's schematics ("lib/cell") that place a cell of the dependency installed as `name` (a symbol
-        `name/<cell>.sym`)."""
+        `name/<cell>/<cell>.sym`)."""
         out = []
         for lib, lib_dir in _lib_dirs(prj).items():
-            for sch in sorted(lib_dir.glob("*.sch")):
+            for cell, views in cellpath.cells_in(lib_dir, (".sch",)).items():
                 try:
-                    comps = xschem.parse(sch.read_text(errors="replace")).comps
+                    comps = xschem.parse(views[".sch"].read_text(errors="replace")).comps
                 except Exception:
                     continue
                 if any(c.embedded is None and "/" in c.sym and c.sym.split("/")[0] == name
                        for c in comps):
-                    out.append(f"{lib}/{sch.stem}")
+                    out.append(f"{lib}/{cell}")
         return out
 
     @staticmethod
@@ -3977,23 +4008,32 @@ class Changesets:
         libs = _lib_dirs(prj)                               # the project's own: never read-only
         editors = {}
         views: set[tuple[str, str, str]] = set()
+        kinds = {".sch": "schematic", ".sym": "symbol", intentmod.SUFFIX: "intent", **{s: "rtl" for s in rtl.SUFFIXES}}
+        # cell folders (cellpath; FlatLayoutError for a flat library). A project still at format 3 (its migration was
+        # refused while this changeset is open) is flat: no editor opens its cells, so none is held; its apply or
+        # revert must work, it is what lets the migration run
+        strict = prj.meta.get("format", 1) >= 4
         for lib, lib_dir in libs.items():
-            for f in sorted(lib_dir.glob("*.sch")) + sorted(lib_dir.glob("*.sym")):
-                ed = self.srv.editor(project, lib, f.stem, "schematic" if f.suffix == ".sch" else "symbol")
-                editors[ed.path] = ed
-            views |= {(lib, f.name[:-len(intentmod.SUFFIX)], "intent") for f in lib_dir.glob(f"*{intentmod.SUFFIX}")}
-            views |= {(lib, f.stem, "rtl") for f in rtl.sources(lib_dir)}
+            for cell, files in cellpath.cells_in(lib_dir, tuple(kinds), strict=strict).items():
+                for suffix in files:
+                    if kinds[suffix] in ("schematic", "symbol"):
+                        ed = self.srv.editor(project, lib, cell, kinds[suffix])
+                        editors[ed.path] = ed
+                    else:
+                        views.add((lib, cell, kinds[suffix]))
             if readmemod.exists(lib_dir):
                 views.add((lib, "", "readme"))
         for rel in extra:
             f = d / rel
             lib = next((n for n, p in libs.items() if f.parent == p), None)
-            if lib is not None and f.name.endswith(intentmod.SUFFIX):
-                views.add((lib, f.name[:-len(intentmod.SUFFIX)], "intent"))
-            elif lib is not None and f.suffix in rtl.SUFFIXES:
-                views.add((lib, f.stem, "rtl"))
-            elif lib is not None and f.name == readmemod.FILE:
+            if lib is not None and f.name == readmemod.FILE:
                 views.add((lib, "", "readme"))
+                continue
+            lib = next((n for n, p in libs.items() if f.parent.parent == p), None)
+            cs = (cellpath.cell_of(f.relative_to(libs[lib]).as_posix(), (intentmod.SUFFIX, *rtl.SUFFIXES))
+                  if lib is not None else None)
+            if cs is not None:
+                views.add((lib, cs[0], kinds[cs[1]]))
         for lib, cell, view in sorted(views):
             try:
                 if view == "readme":                        # the library's own: a README POST asks for this one
@@ -4226,7 +4266,7 @@ class Changesets:
         def rel_of(lib: str, cell: str, view: str) -> str | None:
             if lib not in libraries:
                 return None
-            f = libraries[lib].path / f"{cell}.{'sch' if view == 'schematic' else 'sym'}"
+            f = libraries[lib].cell_path(cell, ".sch" if view == "schematic" else ".sym")
             return f.relative_to(d).as_posix() if f.is_relative_to(d) else None
 
         def ours(rel: str) -> bytes | None:
@@ -4278,11 +4318,16 @@ class Changesets:
             for lib, library in libraries.items():
                 if not library.path.is_dir():
                     continue
-                schs = set(library.path.glob("*.sch")) | {d / w for w, data in plan["writes"].items()
-                                                         if data is not None and w.endswith(".sch")
-                                                         and (d / w).parent == library.path}
-                for sch in sorted(schs):
-                    k = (lib, sch.stem, "schematic")
+                try:
+                    schs = {views[".sch"]: c for c, views in library.cell_files((".sch",)).items()}
+                except cellpath.FlatLayoutError:              # a dependency installed before cell folders: no consumer
+                    schs = {}
+                for w, data in plan["writes"].items():        # a schematic the merge adds
+                    if data is not None and (d / w).parent.parent == library.path and (
+                            cs := cellpath.cell_of((d / w).relative_to(library.path).as_posix(), (".sch",))):
+                        schs.setdefault(d / w, cs[0])
+                for sch, cell in sorted(schs.items()):
+                    k = (lib, cell, "schematic")
                     r = sch.relative_to(d).as_posix() if sch.is_relative_to(d) else None
                     data = merged(r) if r else sch.read_bytes()
                     if k in members or data is None:
@@ -4382,13 +4427,19 @@ class Changesets:
         unsaved edits replayed from the journal, as when the library is opened)."""
         for s in reversed(done):
             kept = []
+            lib_dir = s["db"].lib.path
             for p, digest in sorted(s["wrote"].items()):
                 if _file_digest(p) != digest:
-                    kept.append(p.name)                  # changed since: not the save's any more
+                    kept.append(p.relative_to(lib_dir).as_posix() if p.is_relative_to(lib_dir) else p.name)
                 elif p in s["files"]:
                     _put(p, s["files"][p])
                 else:
                     p.unlink(missing_ok=True)
+                    if p.parent != lib_dir:              # the cell folder the save made for it, now empty: no ghost
+                        try:
+                            p.parent.rmdir()
+                        except OSError:
+                            pass
             log, (size, digest) = s["log"], s["saved"]
             try:
                 data = log.read_bytes() if log.is_file() else b""

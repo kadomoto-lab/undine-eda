@@ -35,16 +35,17 @@ def _big(n=70):
     """A changeset with a cell of n transistors in a chain (net k joins Mk:D and Mk+1:S) and a code block."""
     root, srv, _ = tc.setup()
     lib = srv.project("p").library("l").path
-    (lib / "m.sym").write_text(M_SYM)
-    (lib / "code.sym").write_text(CODE_SYM)
+    for cell, text in (("m", M_SYM), ("code", CODE_SYM)):        # one folder per cell (cellpath): l/m/m.sym
+        (lib / cell).mkdir()
+        (lib / cell / f"{cell}.sym").write_text(text)
     ctx = T.ToolCtx(srv, "p", actor="agent:t")
     T.call(ctx, "open_changeset", {"title": "big", "reason": "r"})
     assert not T.call(ctx, "create_cell", {"lib": "l", "cell": "big", "reason": "x"})[1]
     if srv.editor(ctx.work, "l", "big", "schematic").resolver.load(T.LABEL_SYMBOL, lib) is None:
         shutil.rmtree(root)
         pytest.skip("Xschem's devices library is not installed")
-    insts = [{"symbol": "m.sym", "x": 200 * (i % 10), "y": 300 * (i // 10), "params": {"name": f"M{i}", "W": "2"}} for i in range(n)]
-    insts.append({"symbol": "code.sym", "x": -600, "y": 0, "params": {"name": "MEAS", "value": MEAS}})
+    insts = [{"symbol": "l/m/m.sym", "x": 200 * (i % 10), "y": 300 * (i // 10), "params": {"name": f"M{i}", "W": "2"}} for i in range(n)]
+    insts.append({"symbol": "l/code/code.sym", "x": -600, "y": 0, "params": {"name": "MEAS", "value": MEAS}})
     assert not T.call(ctx, "add_instances", {"lib": "l", "cell": "big", "instances": insts, "reason": "x"})[1]
     nets = {f"n{i}": [f"M{i}:D", f"M{i + 1}:S"] for i in range(n - 1)}
     assert not T.call(ctx, "connect_nets", {"lib": "l", "cell": "big", "nets": nets, "style": "label", "reason": "x"}, None)[1]
@@ -199,7 +200,7 @@ def test_get_netlist_pages_filters_and_shows_code_blocks():
     assert len(whole["instances"]) == 70 and "_truncated" not in whole
     assert whole["instances"]["M3"]["params"] == {"W": "2", "model": "n"}               # formula defaults left out
     assert set(json.loads(T.call(ctx, "get_netlist", {**L, "all_params": True}, None)[0])["instances"]["M3"]["params"]) >= {"ad", "pd"}
-    assert whole["code"] == [{"name": "MEAS", "symbol": "code.sym", "value": MEAS}]       # the testbench's .meas / .control
+    assert whole["code"] == [{"name": "MEAS", "symbol": "l/code/code.sym", "value": MEAS}]       # the testbench's .meas / .control
     text, err = T.call(ctx, "get_netlist", {**L, "all_params": True})                     # the in-app budget
     out = json.loads(text)
     assert not err and len(text) <= T.RESULT_CHARS and out["_truncated"]["cut"]["instances"].endswith("of 70")
@@ -225,7 +226,7 @@ def test_get_design_context_puts_the_objects_first_and_takes_plain_names():
     asked = text.index("## Objects asked for")
     assert asked < text.index("## Design intent of big")                                  # before the intent summary
     assert "- instance M3:" in text and "- net n3: pins M3.D, M4.S" in text and "- instance M4:" in text
-    assert "- code block MEAS (code.sym), its text now:\n    .meas tran tlast FIND v(n3) AT=1u" in text
+    assert "- code block MEAS (l/code/code.sym), its text now:\n    .meas tran tlast FIND v(n3) AT=1u" in text
     assert "- zzz: no instance, code block or net of this name in big" in text
     text, err = T.call(ctx, "get_design_context", {"lib": "l", "cell": "big", "objects": [{"kind": "instance"}]})
     assert err and "give names" in text

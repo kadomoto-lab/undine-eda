@@ -675,9 +675,9 @@ def test_dispatch_by_kind_or_path():
     base = amp()
     ours = deepcopy(base)
     ours["supplies"]["avss"] = "ground"
-    r = yamlmerge.merge(ib(base), ib(ours), ib(base), path="libs/analog/amp.intent.yaml")
+    r = yamlmerge.merge(ib(base), ib(ours), ib(base), path="libs/analog/amp/amp.intent.yaml")
     assert r.kind == "intent" and r.data == ib(ours)
-    assert yamlmerge.kind_of("libs/analog/inv.netlist.yaml") == "netlist" and yamlmerge.kind_of("inv.sch") is None
+    assert yamlmerge.kind_of("libs/analog/inv/inv.netlist.yaml") == "netlist" and yamlmerge.kind_of("inv.sch") is None
     assert yamlmerge.diff(None, nl(inverter()), path="inv.netlist.yaml")["kind"] == "netlist"
     with pytest.raises(ValueError, match="netlist or intent"):
         yamlmerge.merge(b"", b"", b"x", kind="schematic")

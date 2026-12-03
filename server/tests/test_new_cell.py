@@ -35,14 +35,14 @@ def test_new_cell_api_creates_views():
     views = {x["name"]: x["views"] for x in c.get("/api/p/p/l/l/cells").json()}
     assert views["amp"] == ["schematic", "layout"]
     # ports in the schematic, then the symbol is generated from them
-    sch = root / "p/libs/l/amp.sch"
+    sch = root / "p/libs/l/amp/amp.sch"
     f = xschem.parse(sch.read_text())
     for i, (n, t) in enumerate(PORTS):
         f.comps.append(xschem.XComp(f"devices/{t}.sym", -100, i * 20, 0, 0, {"name": f"p{i}", "lab": n}))
     sch.write_text(xschem.dump(f))
     r = c.post("/api/p/p/l/l/cells", json={"name": "amp", "views": ["symbol"]})
     assert r.status_code == 200
-    sym = xschem.parse((root / "p/libs/l/amp.sym").read_text())
+    sym = xschem.parse((root / "p/libs/l/amp/amp.sym").read_text())
     if schematic.extract(sch, xschem.SymbolResolver(srv.project("p").symbol_paths())).ports:  # needs Xschem's devices
         assert [b[5]["name"] for b in sym.boxes if b[0] == 5] == [n for n, _ in PORTS]
     # refused, nothing created, when a view exists; bad names and views refused

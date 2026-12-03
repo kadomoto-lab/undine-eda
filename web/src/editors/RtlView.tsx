@@ -10,6 +10,7 @@ import { IntentPanel, openCellPage } from "../panels/IntentPanel";
 import { LibreLanePanel } from "../panels/LibreLanePanel";
 import { seriesColor, WaveformChart } from "../panels/WaveformChart";
 import { Refused, refusedOr, useJobs } from "../panels/SimPanel";
+import { cellRel } from "../cellpath";
 
 // CodeMirror loads with the first RTL view, not with the app
 const CodeEditor = lazy(() => import("./CodeEditor").then((m) => ({ default: m.CodeEditor })));
@@ -75,7 +76,7 @@ export function RtlView({ project, lib, cell, readonly, rtlCells, active, onDirt
           <button className="icon" title={t("rtl:redo")} disabled={ro || dirty || !info?.undo.redo} onClick={() => step("redo")}><Redo2 size={14} /></button>
           <button className="ghost small" disabled={ro} onClick={save}><Save size={13} /> {t("rtl:save")}</button>
         </div>
-        {info && !info.file && <div className="note">{t("rtl:noFile", { file: `${cell}.sv` })}</div>}
+        {info && !info.file && <div className="note">{t("rtl:noFile", { file: cellRel(cell, ".sv") })}</div>}
         {ro && <div className="note">{t("rtl:readOnly")}</div>}
         <div className="rtlcode">
           <Suspense fallback={<div className="codeeditor" />}>

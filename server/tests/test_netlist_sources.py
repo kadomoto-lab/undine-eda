@@ -41,6 +41,11 @@ def _cell(d: Path, cell: str, comps: list[str], ports: bool = True) -> Path:
     return d / f"{cell}.sch"
 
 
+def _fcell(lib: Path, cell: str, comps: list[str], ports: bool = True) -> Path:
+    """_cell in its cell folder, lib/<cell>/<cell>.sch (store/cellpath.py), placed as '<lib>/<cell>/<cell>.sym'."""
+    return _cell(lib / cell, cell, comps, ports)
+
+
 def _r(sym: str, name: str, value: str | None = None, x: int = 0) -> list[str]:
     """A two-pin instance of `sym` from a to y."""
     val = f' value="{value}"' if value is not None else ""
@@ -131,10 +136,11 @@ def test_a_trusted_symbol_placed_in_a_dependency_cell_is_attributed_to_that_cell
     prj = tmp_path / "p"
     deps = prj / ".undine" / "deps"
     ip = deps / "ip"
-    div = _cell(ip, "div", _r("devices/res.sym", "R1", "1k\n" + CONTROL))
+    div = _fcell(ip, "div", _r("devices/res.sym", "R1", "1k\n" + CONTROL))
     _marker(ip, name="ip", package="analog_ip", version="1.2.0")
-    (ip / "bad.sym").write_text(R_SYM.replace('"@name @pinlist @value"', '"@name @pinlist @value\n.control\nshell id\n.endc"'))
-    tb = _cell(prj / "lib", "tb", [*_sub("ip/div.sym", "x1"), *_r("ip/bad.sym", "R7", x=300)], ports=False)
+    (ip / "bad").mkdir()
+    (ip / "bad" / "bad.sym").write_text(R_SYM.replace('"@name @pinlist @value"', '"@name @pinlist @value\n.control\nshell id\n.endc"'))
+    tb = _fcell(prj / "lib", "tb", [*_sub("ip/div/div.sym", "x1"), *_r("ip/bad/bad.sym", "R7", x=300)], ports=False)
     res = xschem.SymbolResolver([prj / "lib", deps, *_devices()])
     r = schematic.spice(tb, res, top_subckt=False)
 
@@ -143,7 +149,7 @@ def test_a_trusted_symbol_placed_in_a_dependency_cell_is_attributed_to_that_cell
     assert r1.symbol == (_devices()[0] / "devices" / "res.sym").resolve()
     assert ".control" in r1.text and "shell echo hi" in r1.text and r1.text in r.text
     r7, = _of(r, name="R7")
-    assert r7.home == tb.resolve() and r7.symbol == (ip / "bad.sym").resolve() and "shell id" in r7.text
+    assert r7.home == tb.resolve() and r7.symbol == (ip / "bad" / "bad.sym").resolve() and "shell id" in r7.text
     assert schematic.owner(r1.home) == "analog_ip 1.2.0 (ip)"
 
 
@@ -170,15 +176,20 @@ def test_owner_names_packages_plain_dependencies_and_directories(tmp_path):
         d.mkdir()
     _marker(ip, name="ip", package="analog_ip", version="1.2.0")
     _marker(plain)
-    assert schematic.owner(ip / "inv.sch") == "analog_ip 1.2.0 (ip)"
-    assert schematic.owner(plain / "inv.sch") == "plain (git 229914698b1f)"
-    assert schematic.owner(lib / "inv.sch") == "mylib"
+    # a cell's file is in its cell folder: the library is the folder's parent (schematic.library_dir)
+    assert schematic.owner(ip / "inv" / "inv.sch") == "analog_ip 1.2.0 (ip)"
+    assert schematic.owner(ip / "inv" / "inv.netlist.yaml") == "analog_ip 1.2.0 (ip)"
+    assert schematic.owner(plain / "inv" / "inv.sch") == "plain (git 229914698b1f)"
+    assert schematic.owner(lib / "inv" / "inv.sch") == "mylib"
+    assert schematic.owner(lib / "inv.sch") == "mylib"                     # a PDK's flat library: the file's directory
+    assert schematic.library_dir(lib / "inv" / "inv") == lib              # a file's path without its suffix too
+    assert schematic.library_dir(lib / "inv" / "other.sch") == lib / "inv"  # not a view of the folder's cell
     alias = tmp_path / "alias"                              # a package installed under another local name too
     alias.mkdir()
     _marker(alias, name="alias", package="analog_ip", version="1.2.0", direct=False, via=["sar"])
-    assert schematic.owner(alias / "inv.sch") == "analog_ip 1.2.0 (alias)"
+    assert schematic.owner(alias / "inv" / "inv.sch") == "analog_ip 1.2.0 (alias)"
     (lib / cas.MARKER).write_text("not json")                 # a broken marker is no marker: messages never fail
-    assert schematic.owner(lib / "inv.sch") == "mylib"
+    assert schematic.owner(lib / "inv" / "inv.sch") == "mylib"
 
 
 def test_same_name_error_names_installed_sides_by_owner(tmp_path):
@@ -187,18 +198,18 @@ def test_same_name_error_names_installed_sides_by_owner(tmp_path):
     prj = tmp_path / "p"
     deps = prj / ".undine" / "deps"
     for d, v in ((prj / "a", "1k"), (deps / "ip", "2k"), (deps / "old", "3k")):
-        d.mkdir(parents=True)
-        (d / "r.sym").write_text(R_SYM)
-        _cell(d, "inv", _r("r.sym", "R1", v))
+        (d / "r").mkdir(parents=True)
+        (d / "r" / "r.sym").write_text(R_SYM)
+        _fcell(d, "inv", _r(f"{d.name}/r/r.sym", "R1", v))
     _marker(deps / "ip", name="ip", package="analog_ip", version="1.2.0")
     _marker(deps / "old", name="old")
     res = xschem.SymbolResolver([prj, deps, *_devices()])
-    tb = _cell(prj / "a", "tb", [*_sub("a/inv.sym", "x0"), *_sub("ip/inv.sym", "x1", x=200)], ports=False)
+    tb = _fcell(prj / "a", "tb", [*_sub("a/inv/inv.sym", "x0"), *_sub("ip/inv/inv.sym", "x1", x=200)], ports=False)
     with pytest.raises(schematic.SameNameError,
                        match=r"tb: two cells named inv are netlisted, a/inv and inv in analog_ip 1\.2\.0 \(ip\) "
                              r"\(instance x1 in tb\), and they differ"):
         schematic.spice(tb, res, top_subckt=False)
-    tb = _cell(prj / "a", "tb2", [*_sub("old/inv.sym", "x0"), *_sub("ip/inv.sym", "x1", x=200)], ports=False)
+    tb = _fcell(prj / "a", "tb2", [*_sub("old/inv/inv.sym", "x0"), *_sub("ip/inv/inv.sym", "x1", x=200)], ports=False)
     with pytest.raises(schematic.SameNameError,
                        match=r"two cells named inv are netlisted, inv in old \(git 229914698b1f\) and inv in "
                              r"analog_ip 1\.2\.0 \(ip\) \(instance x1 in tb2\)"):

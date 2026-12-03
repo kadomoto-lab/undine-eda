@@ -28,6 +28,7 @@ VIEWS: dict[str, str] = {".sch": "schematic", ".sym": "symbol", ".oas": "layout"
 COMPOUND: dict[str, str] = {".netlist.yaml": "netlist", ".intent.yaml": "intent", ".intent.json": "intent"}
 READ_MAX = 4 * 1024 * 1024          # a symbol or intent file read for its detail at most (bigger: its view only)
 LAYOUT_MAX = 20 * 1024 * 1024       # a layout compared or summarised at most
+_SUFFIXES = tuple(COMPOUND) + tuple(VIEWS)
 RENAMED_LAYOUT = ("a renamed layout differs in its bytes (the file holds the cell's name); its geometry could not be "
                   "compared here")
 
@@ -61,15 +62,32 @@ class Side:
 
 
 def view_of(path: str) -> tuple[str, str, str] | None:
-    """(cell, view, suffix) of a library file at the top of a tree (comp.sym: comp, symbol, .sym); None for anything
-    else (a README, a model file, a file in a folder)."""
-    if "/" in path:
+    """(cell, view, suffix) of a library file of a tree, a view file of a cell folder ('comp/comp.sym': comp, symbol,
+    .sym; cellpath.cell_of), or a cell file at the top of a version before cell folders ('comp.sym', cellpath.
+    flat_cell_of: comparing such a version with one in cell folders is the update every consumer of it makes, so its
+    cells are compared by name, never read as a library); None for anything else (a README, a model file, another
+    file in a folder)."""
+    from undine.store import cellpath
+    cs = cellpath.cell_of(path, _SUFFIXES) or cellpath.flat_cell_of(path, _SUFFIXES)
+    if cs is None:
         return None
-    for suffix, view in COMPOUND.items():
-        if path.endswith(suffix) and len(path) > len(suffix):
-            return path[:-len(suffix)], view, suffix
-    p = Path(path)
-    return (p.stem, VIEWS[p.suffix], p.suffix) if p.suffix in VIEWS and p.stem else None
+    return cs[0], COMPOUND.get(cs[1]) or VIEWS[cs[1]], cs[1]
+
+
+def flat(files) -> bool:
+    """Whether a tree is in the layout before cell folders: cell files at its top and no cell folder."""
+    from undine.store import cellpath
+    files = list(files or ())
+    return bool(cellpath.flat_of(files, _SUFFIXES)) and not cellpath.cells_of(files, _SUFFIXES)
+
+
+def folder_path(path: str) -> str:
+    """A tree's path in the cell-folder layout: a cell file at the top of a version before cell folders ('comp.sym')
+    as '<cell>/<cell><suffix>', anything else as it is (so two versions on each side of the layout change compare
+    file by file)."""
+    from undine.store import cellpath
+    cs = cellpath.flat_cell_of(path, _SUFFIXES)
+    return cellpath.cell_rel(*cs) if cs is not None else path
 
 
 def by_cell(files: dict[str, str] | None) -> dict[str, dict[str, tuple[str, str, str]]]:

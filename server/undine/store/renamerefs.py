@@ -2,8 +2,8 @@
 phase 5).
 
 A package's [renames] says which cell became which in a version. After an update, a schematic of the project that
-still places `ip/comp.sym` names a symbol the locked tree no longer has; the rewrite sets those instances' symbol to
-`ip/comparator.sym` and changes nothing else. It works from the state, not from the update: `plan` finds the
+still places `ip/comp/comp.sym` names a symbol the locked tree no longer has; the rewrite sets those instances' symbol to
+`ip/comparator/comparator.sym` and changes nothing else. It works from the state, not from the update: `plan` finds the
 references the locked manifest's [renames] explains (every version up to the locked one, composed) and that the
 locked tree no longer has, so it works after the fact (`pkg renames`), for a dry run against a preview lock and in a
 changeset. `before` (the lock before an update, or each lock before one of a changeset's dependency operations, in
@@ -27,6 +27,8 @@ import uuid
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from undine.store import cellpath
 
 OP = "rewrite_refs"
 LISTED = 20               # references a listing names (the rest counted)
@@ -139,13 +141,15 @@ def renames_locked(prj_path: Path, name: str, entry: dict, before: dict | list[d
         return {}, {}, version
     ok, missing = {}, {}
     for old, new in ren.items():
-        if f"{old}.sym" in files:
+        if cellpath.cell_rel(old, cellpath.SYMBOL) in files:
             continue                                   # the old symbol is still there: nothing is broken
-        (ok if f"{new}.sym" in files else missing)[old] = new
+        (ok if cellpath.cell_rel(new, cellpath.SYMBOL) in files else missing)[old] = new
     return ok, missing, version
 
 
-def _own_schematics(prj) -> list[tuple[str, Path]]:
+def _own_schematics(prj) -> list[tuple[str, str, Path]]:
+    """(library, cell, schematic file) of the project's own writable libraries' schematics (their cell folders;
+    cellpath.FlatLayoutError for a library not migrated to them)."""
     from undine.store import deps
     out = []
     for lname, spec in prj.library_specs().items():
@@ -157,7 +161,7 @@ def _own_schematics(prj) -> list[tuple[str, Path]]:
             continue
         if lib.readonly or not lib.path.is_dir():
             continue
-        out += [(lname, p) for p in sorted(lib.path.glob("*.sch"))]
+        out += [(lname, cell, views[".sch"]) for cell, views in lib.cell_files((".sch",)).items()]
     return out
 
 
@@ -167,11 +171,12 @@ def _pins(prj_path: Path, name: str, before: list[dict], entry: dict, old: str, 
     `before` that has the old symbol), and how."""
     from undine.store import celldiff
     b = _files(entry)
-    a = next((f for f in (_files(x) for x in reversed(before)) if f is not None and f"{old}.sym" in f), None)
-    if a is None or b is None or f"{new}.sym" not in b:
+    ka, kb = cellpath.cell_rel(old, cellpath.SYMBOL), cellpath.cell_rel(new, cellpath.SYMBOL)
+    a = next((f for f in (_files(x) for x in reversed(before)) if f is not None and ka in f), None)
+    if a is None or b is None or kb not in b:
         return None, ""
     sa, sb = celldiff.Side.stored(a), celldiff.Side.stored(b)
-    ch = celldiff.pin_changes(sa.read(f"{old}.sym", celldiff.READ_MAX), sb.read(f"{new}.sym", celldiff.READ_MAX))
+    ch = celldiff.pin_changes(sa.read(ka, celldiff.READ_MAX), sb.read(kb, celldiff.READ_MAX))
     if ch is None:
         return None, ""
     differ = bool(ch["added"] or ch["removed"] or ch["moved"] or ch["dir"])
@@ -204,13 +209,14 @@ def plan(prj, names: list[str] | None = None, lock: dict | None = None, before: 
                 want[n] = (ok, missing, version, e, eb)
     if not want:
         return out
-    pats = {n: re.compile(rf"\bC \{{{re.escape(n)}/({'|'.join(re.escape(o) for o in {**ok, **missing})})\.sym\}}")
-            for n, (ok, missing, *_) in want.items()}
+    # the old cells by the reference that places them (cellpath.sym_ref: '<dep>/<old>/<old>.sym')
+    refs_of = {n: {cellpath.sym_ref(n, o): o for o in {**ok, **missing}} for n, (ok, missing, *_) in want.items()}
+    pats = {n: re.compile(rf"\bC \{{({'|'.join(re.escape(r) for r in by)})\}}") for n, by in refs_of.items()}
     pins: dict[tuple[str, str], tuple[bool | None, str]] = {}
     unknown: set[tuple[str, str]] = set()
-    for lname, sch in _own_schematics(prj):
+    for lname, cell, sch in _own_schematics(prj):
         text = sch.read_text(errors="replace")
-        hits = {n: set(p.findall(text)) for n, p in pats.items()}
+        hits = {n: {refs_of[n][r] for r in p.findall(text)} for n, p in pats.items()}
         if not any(hits.values()):
             continue
         f = xschem.parse(text)
@@ -221,7 +227,7 @@ def plan(prj, names: list[str] | None = None, lock: dict | None = None, before: 
             for n, olds in hits.items():
                 ok, missing, version, e, eb = want[n]
                 for old in olds:
-                    if c.sym != f"{n}/{old}.sym":
+                    if c.sym != cellpath.sym_ref(n, old):
                         continue
                     if old in missing:
                         unknown.add((n, old))
@@ -230,7 +236,7 @@ def plan(prj, names: list[str] | None = None, lock: dict | None = None, before: 
                     if (n, old) not in pins:
                         pins[(n, old)] = _pins(prj.path, n, eb, e, old, new)
                     differ, how = pins[(n, old)]
-                    out.refs.append(Ref(lname, sch.stem, sch, ids[i], n, old, new, version, differ, how))
+                    out.refs.append(Ref(lname, cell, sch, ids[i], n, old, new, version, differ, how))
     for n, old in sorted(unknown):
         new = want[n][1][old]
         out.unknown.append({"dep": n, "from": old, "to": new, "why": f"the package has no cell {new}"})
@@ -261,17 +267,17 @@ def _other(prj, want: dict, placed: dict[str, set[tuple[str, str]]]) -> list[dic
             continue
         if not lib.path.is_dir():
             continue
-        for p in sorted(lib.path.glob("*.intent.yaml")):
-            text = p.read_text(errors="replace")
+        for cell, views in lib.cell_files((".intent.yaml",)).items():
+            text = views[".intent.yaml"].read_text(errors="replace")
             for n, o in sorted(olds):
                 if re.search(rf"(?<![\w/]){re.escape(n)}/{re.escape(o)}(?![\w.])", text):
-                    out.append({"lib": lname, "cell": p.name[:-len(".intent.yaml")], "where": "intent",
+                    out.append({"lib": lname, "cell": cell, "where": "intent",
                                 "text": f"names {n}/{o}, which is {n}/{want[n][0][o]} now: edit it"})
         here = placed.get(lname, set())
         if not here:
             continue
         try:
-            own = set(lib.layout_cells()[0]) if any(lib.path.glob("*.oas")) else set()
+            own = set(lib.layout_cells()[0]) if lib.cell_files((".oas",)) else set()
         except Exception:
             own = set()
         for n, o in sorted(here):
@@ -282,7 +288,8 @@ def _other(prj, want: dict, placed: dict[str, set[tuple[str, str]]]) -> list[dic
 
 
 def rewritten(text: str, refs: list[Ref]) -> str:
-    """The schematic `text` with each ref's instance's symbol set to `<dep>/<new>.sym` and nothing else changed,
+    """The schematic `text` with each ref's instance's symbol set to `<dep>/<new>/<new>.sym` (cellpath.sym_ref) and
+    nothing else changed,
     written as Undine writes a schematic (xschem.canonical); ValueError when an instance is not there or no longer
     names the old symbol."""
     from undine.schematics import xschem
@@ -291,10 +298,11 @@ def rewritten(text: str, refs: list[Ref]) -> str:
     at = {k: i for i, k in enumerate(ids)}
     for r in refs:
         i = at.get(r.instance)
-        if i is None or f.comps[i].embedded is not None or f.comps[i].sym != f"{r.dep}/{r.old}.sym":
-            raise ValueError(f"{r.lib}/{r.cell}: instance {r.instance} no longer places {r.dep}/{r.old}.sym: nothing "
+        old = cellpath.sym_ref(r.dep, r.old)
+        if i is None or f.comps[i].embedded is not None or f.comps[i].sym != old:
+            raise ValueError(f"{r.lib}/{r.cell}: instance {r.instance} no longer places {old}: nothing "
                              "was rewritten, look again")
-        f.comps[i].sym = f"{r.dep}/{r.new}.sym"
+        f.comps[i].sym = cellpath.sym_ref(r.dep, r.new)
     return xschem.dump(xschem.canonical(f))
 
 
@@ -340,7 +348,8 @@ def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None
             ed.log.guard()
             if ed._text() != read[key]:
                 from undine.store import deps
-                raise deps.DepsBusy(f"{key[0]}/{key[1]}.sch changed while its references were rewritten "
+                raise deps.DepsBusy(f"{key[0]}/{cellpath.cell_rel(key[1], '.sch')} changed while its references were "
+                                    "rewritten "
                                     "(another writer): nothing was rewritten; run it again")
             ed.path.write_text(text)
             appended.wrote[ed.path] = ed.path.read_bytes()
@@ -350,8 +359,8 @@ def write(editors: dict, p: Plan, actor: str, reason: str, changeset: str | None
         ed.resolver.cache.clear()
         ed._sync_netlist()
     rows = [{"lib": k[0], "cell": k[1], "instances": [r.instance for r in refs], "dep": refs[0].dep,
-             "from": sorted({f"{r.dep}/{r.old}.sym" for r in refs}), "to": sorted({f"{r.dep}/{r.new}.sym"
-                                                                                for r in refs})}
+             "from": sorted({cellpath.sym_ref(r.dep, r.old) for r in refs}),
+             "to": sorted({cellpath.sym_ref(r.dep, r.new) for r in refs})}
             for k, refs in sorted(files.items())]
     return rows, ({"gseq": committed[0], "opid": opid} if committed else None)
 
@@ -416,8 +425,8 @@ def _drop(path: Path, seqs: set[int], created_before: bool = True) -> None:
 
 def left(p: Plan) -> list[dict]:
     """The rewritten instances a person should look at: those whose new symbol's pins differ from the old one's."""
-    return [{"lib": r.lib, "cell": r.cell, "instance": r.instance, "from": f"{r.dep}/{r.old}.sym",
-             "to": f"{r.dep}/{r.new}.sym",
+    return [{"lib": r.lib, "cell": r.cell, "instance": r.instance, "from": cellpath.sym_ref(r.dep, r.old),
+             "to": cellpath.sym_ref(r.dep, r.new),
              "why": f"its pins differ from {r.old}'s: {r.pins or 'pins changed'}; check the wiring"}
             for r in p.refs if r.pins_differ]
 
@@ -440,7 +449,7 @@ def apply_direct(prj, p: Plan, actor: str, reason: str) -> list[dict]:
     editors = {}
     for lib, cell in keys:
         log = logs.setdefault(lib, OpLog(prj.path / "history" / f"{lib}.jsonl"))
-        editors[(lib, cell)] = SchEditor(prj.library(lib).path / f"{cell}.sch",
+        editors[(lib, cell)] = SchEditor(prj.library(lib).cell_path(cell, ".sch"),
                                          xschem.SymbolResolver(prj.symbol_paths()), log)
     with ExitStack() as stack:
         stack.enter_context(deps._deps_lock(prj.path, wait=False))

@@ -43,7 +43,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from undine.store import cas, celldiff, resolve
+from undine.store import cas, celldiff, cellpath, resolve
 
 LISTED_PACKAGES = 10      # package rows a review records at most (the rest counted)
 LISTED_FILES = 20         # files per list (added, removed, modified) of a package
@@ -131,6 +131,9 @@ def _file_changes(a: dict[str, str] | None, b: dict[str, str] | None) -> dict | 
     """{added, removed, modified} (deps._diff_files' shape) from the store's records, None when one is not there."""
     if a is None or b is None:
         return None
+    # a version before cell folders compared by its cells' folder paths (deps._diff_files does the same)
+    a = {celldiff.folder_path(p): h for p, h in a.items()}
+    b = {celldiff.folder_path(p): h for p, h in b.items()}
     out: dict = {"added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)),
                  "modified": sorted(k for k in set(a) & set(b) if a[k] != b[k])}
     return out
@@ -263,8 +266,8 @@ def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, s
     as text; a layout is the whole file). `renames`: the cells the update renamed (celldiff.effective)."""
     from undine.store import deps
     renames = renames or {}
-    changed = {Path(f).stem: Path(f).suffix for f in changes["modified"] + changes["removed"]}
-    layouts = {c for c, ext in changed.items() if ext == ".oas"}
+    changed = deps.changed_cells(changes["modified"] + changes["removed"])
+    layouts = {c for c, exts in changed.items() if ".oas" in exts}
     if not changed:
         return []
     out = []
@@ -274,11 +277,11 @@ def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, s
         lib = prj.library(lname)
         if not lib.path.is_dir():
             continue
-        for sch in sorted(lib.path.glob("*.sch")):
-            text = sch.read_text(errors="replace")
-            hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(name)}/{re.escape(c)}\.sym\}}", text))
+        for cell, views in lib.cell_files((".sch",)).items():
+            text = views[".sch"].read_text(errors="replace")
+            hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(cellpath.sym_ref(name, c))}\}}", text))
             if hits:
-                out.append(f"{lname}/{sch.stem} (schematic) places "
+                out.append(f"{lname}/{cell} (schematic) places "
                            f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         if layouts:
             from undine.layouts import refresh
@@ -289,13 +292,15 @@ def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, s
 
 
 def _placements(prj, names: list[str]) -> dict[tuple[str, str], list[str]]:
-    """{(local name, cell): ["lib/schematic cell", ...]} of the project's own schematics that place `<name>/<cell>.sym`
-    (not as an embedded symbol): each read as text, and parsed only when it names one of `names`' symbols."""
+    """{(local name, cell): ["lib/schematic cell", ...]} of the project's own schematics that place
+    `<name>/<cell>/<cell>.sym` (cellpath.sym_ref; not as an embedded symbol): each read as text, and parsed only when it
+    names one of `names`' folders."""
     from undine.schematics import xschem
     from undine.store import deps
     if not names:
         return {}
-    pat = re.compile(rf"\bC \{{({'|'.join(re.escape(n) for n in names)})/([^{{}}\s/]+)\.sym\}}")
+    pat = re.compile(rf"\bC \{{({'|'.join(re.escape(n) for n in names)})/")
+    wanted = set(names)
     out: dict[tuple[str, str], list[str]] = {}
     for lname, spec in prj.library_specs().items():
         if deps.is_dep(spec):
@@ -303,16 +308,18 @@ def _placements(prj, names: list[str]) -> dict[tuple[str, str], list[str]]:
         lib = prj.library(lname)
         if not lib.path.is_dir():
             continue
-        for sch in sorted(lib.path.glob("*.sch")):
-            text = sch.read_text(errors="replace")
+        for cell, views in lib.cell_files((".sch",)).items():
+            text = views[".sch"].read_text(errors="replace")
             if not pat.search(text):
                 continue
             seen = set()
             for c in xschem.parse(text).comps:
-                m = pat.fullmatch(f"C {{{c.sym}}}") if c.embedded is None else None
-                if m and (m[1], m[2]) not in seen:
-                    seen.add((m[1], m[2]))
-                    out.setdefault((m[1], m[2]), []).append(f"{lname}/{sch.stem}")
+                r = cellpath.parse_ref(c.sym) if c.embedded is None else None
+                if r is None or r[0] not in wanted or not c.sym.startswith(f"{r[0]}/"):
+                    continue
+                if r not in seen:
+                    seen.add(r)
+                    out.setdefault(r, []).append(f"{lname}/{cell}")
     return out
 
 
@@ -399,6 +406,9 @@ def _update_cells(prj, names: list[str], ea: dict, eb: dict, fa, fb, man_b, expo
     vb = str(man_b.version) if man_b is not None else eb.get("version")
     ren = celldiff.renames_between(man_a, man_b, va, vb)
     rows = _cells(fa, fb, ren, exports, man_a.exports if man_a is not None else None)
+    if fa is not None and celldiff.flat(fa) and not celldiff.flat(fb or {}):
+        row["layout_note"] = data(f"{va or 'the installed version'} keeps its cells at the top of the package (before "
+                                  "cell folders): its cells are compared with this version's cell folders by name")
     done = {r["from"]: r["cell"] for r in rows if r["do"] == "renamed"}
     placed = _placements(prj, names)
 

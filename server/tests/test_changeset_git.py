@@ -26,6 +26,7 @@ from undine.store import changeset as csmod  # noqa: E402
 from undine.store.changeset import ChangesetError, Changesets  # noqa: E402
 from undine.store.oplog import OpLog  # noqa: E402
 from undine.vcs import branches  # noqa: E402
+import cellfiles  # noqa: E402
 import test_changeset as tc  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
@@ -87,7 +88,7 @@ def test_opening_makes_a_branch_from_the_files_and_its_worktrees():
     assert git(p, "rev-parse", f"refs/heads/{g['branch']}") == g["base"] and g["commits"] == 0 and g["ref"] is None
     # the base is the files as they are, without Undine's own output and the changeset records
     files = tree(p, g["base"])
-    assert {"libs/l/top.sch", "libs/l/r.sym", "libs/l/top.oas", "history/l.jsonl", "project.json", "notes.txt",
+    assert {"libs/l/top/top.sch", "libs/l/r/r.sym", "libs/l/top/top.oas", "history/l.jsonl", "project.json", "notes.txt",
             ".gitignore"} <= set(files)
     assert not [f for f in files if f.startswith(("runs/", "changesets/"))]
     assert meta["libs"] == ["l"] and g["base_seq"] == {"l": 3}
@@ -220,9 +221,9 @@ def test_the_working_copy_is_committed_when_the_lease_ends_and_before_the_checks
     assert msg.startswith("agent:test <undine@localhost>|Undine|Raise R1\n")
     assert f"Changeset {cid} of p: less current" in msg and "Actor: agent:test" in msg
     assert "- set_props l/top (schematic): faster" in msg and "- add_box l/top (layout): pad" in msg
-    assert 'value=10k' in git(p, "show", f"{g['tip']}:libs/l/top.sch")
+    assert 'value=10k' in git(p, "show", f"{g['tip']}:libs/l/top/top.sch")
     assert git(p, "diff", "--name-only", g["base"], g["tip"]).splitlines() == [
-        "history/l.jsonl", "libs/l/top.netlist.yaml", "libs/l/top.oas", "libs/l/top.sch"]       # the netlist view too
+        "history/l.jsonl", "libs/l/top/top.netlist.yaml", "libs/l/top/top.oas", "libs/l/top/top.sch"]       # the netlist view too
     assert git(p, "status", "--porcelain") == status                      # the user's working tree and index as they were
     assert git(p, "rev-parse", "HEAD") == head                             # and their branch
     # nothing new: no commit; a person's edit is committed before the checks
@@ -269,7 +270,7 @@ def test_discard_archives_the_commits_and_keeps_the_branch():
     assert git(p, "rev-parse", g["ref"]) == g["tip"] != g["base"]
     assert git(p, "branch", "--list", "undine/*") == "" and len(git(p, "worktree", "list").splitlines()) == 1
     assert not (root / ".changesets" / "p" / cid).exists()
-    assert "value=5k" in git(p, "show", f"{g['ref']}:libs/l/top.sch")
+    assert "value=5k" in git(p, "show", f"{g['ref']}:libs/l/top/top.sch")
     manifest = json.loads((p / closed["evidence"]["path"] / "manifest.json").read_text())
     assert manifest["version"] == 2 and manifest["commits"] == {"base": g["base"], "tip": g["tip"]}
     assert not (p / closed["evidence"]["path"] / "work" / "history").exists()
@@ -393,7 +394,7 @@ def test_a_project_in_a_subdirectory_of_its_repository(monkeypatch):
     cs.verify("p", cid)
     tip = cs.get("p", cid)["git"]["tip"]
     assert git(root, "diff", "--name-only", g["base"], tip).splitlines() == [
-        "p/history/l.jsonl", "p/libs/l/top.netlist.yaml", "p/libs/l/top.sch"]
+        "p/history/l.jsonl", "p/libs/l/top/top.netlist.yaml", "p/libs/l/top/top.sch"]
     assert git(root, "rev-parse", "HEAD") == head and status(root) == []
     d = cs.diff("p", cid)
     assert [(x["lib"], x["cell"]) for x in d["cells"]] == [("l", "top")]
@@ -439,10 +440,10 @@ def test_apply_to_a_clean_project_is_a_merge_commit():
     assert msg.startswith(f"user|Undine|Apply {cid}: Raise R1\n\nless current\n") and "Applied by: user" in msg
     assert f"the branch undine/p/{cid} (kept as refs/undine/changesets/p/{cid})" in msg
     assert "Checks:\n- LVS l/top (proposal): not run\n- LVS l/top (baseline): not run" in msg
-    assert set(a["paths"]) == {"history/l.jsonl", "libs/l/top.sch", "libs/l/top.netlist.yaml"}
+    assert set(a["paths"]) == {"history/l.jsonl", "libs/l/top/top.sch", "libs/l/top/top.netlist.yaml"}
     # the index and the working tree are the commit's: nothing is left to commit but the changeset's own records
     assert status(p) == [] and git(p, "diff", "--cached", "--name-only") == ""
-    assert "value=10k" in git(p, "show", "HEAD:libs/l/top.sch") and tc.value(srv) == "10k"
+    assert "value=10k" in git(p, "show", "HEAD:libs/l/top/top.sch") and tc.value(srv) == "10k"
     assert git(p, "diff", "--name-only", head, "HEAD").splitlines() == sorted(a["paths"])
     assert not (root / ".changesets" / "p" / cid).exists() and len(git(p, "worktree", "list").splitlines()) == 1
     shutil.rmtree(root)
@@ -459,8 +460,8 @@ def test_apply_with_other_uncommitted_edits_is_left_in_the_working_tree():
     assert out["applied"]["commit"] is None and out["applied"]["uncommitted"] is True
     assert out["applied"]["why"] == "changes"                             # what the review words for the person
     assert git(p, "rev-parse", "HEAD") == head and tc.value(srv) == "10k"
-    st = git(p, "status", "--porcelain", "--", "notes.txt", "libs/l/top.sch")
-    assert st.splitlines() == ["M libs/l/top.sch", "A  notes.txt"]                 # the user's index as it was
+    st = git(p, "status", "--porcelain", "--", "notes.txt", "libs/l/top/top.sch")
+    assert st.splitlines() == ["M libs/l/top/top.sch", "A  notes.txt"]                 # the user's index as it was
     assert git(p, "diff", "--cached", "--name-only") == "notes.txt"
     shutil.rmtree(root)
 
@@ -477,7 +478,7 @@ def test_a_concurrent_edit_of_the_same_instance_is_a_409_conflict():
     assert r.status_code == 409, r.text
     body = r.json()
     assert body["code"] == "merge_conflict" and "conflict" in body["detail"] and "nothing was written" in body["detail"]
-    top = next(f for f in body["files"] if f["path"] == "libs/l/top.sch")
+    top = next(f for f in body["files"] if f["path"] == "libs/l/top/top.sch")
     assert top["kind"] == "schematic" and all({"id", "what", "base", "ours", "theirs"} <= set(x) for x in top["conflicts"])
     assert any("R1" in x["id"] + x["what"] for x in top["conflicts"])
     assert not any(f["path"].startswith("history/") for f in body["files"])      # the log is no file to merge by lines
@@ -512,8 +513,8 @@ def test_edits_of_different_cells_are_both_kept_and_the_log_has_both():
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l")
     aux = xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    aux.comps = [xschem.XComp("r.sym", 0, 0, 0, 0, {"name": "R2", "value": "1k"})]
-    (lib.path / "aux.sch").write_text(xschem.dump(aux))
+    aux.comps = [xschem.XComp("l/r/r.sym", 0, 0, 0, 0, {"name": "R2", "value": "1k"})]
+    cellfiles.at(lib.path, "aux.sch").write_text(xschem.dump(aux))
     set_r1(srv, "p", "2k")                                                # history before the base: seq 1
     meta = cs.create("p", "Raise R1", "r", "agent:t")
     cid, P = meta["id"], meta["preview"]
@@ -563,7 +564,7 @@ def test_unsaved_layout_edits_of_the_project_are_saved_then_merged():
     save = next(r for r in recs if r["op"] == "save" and r["actor"] == "system" and not r.get("merged_seq"))
     assert save["changeset"] == cid and "saved before the apply" in save["reason"]
     assert recs.index(save) < min(i for i, r in enumerate(recs) if r.get("merged_seq")) and recs[-1]["op"] == "merge"
-    assert "libs/l/top.oas" in out["applied"]["paths"]
+    assert "libs/l/top/top.oas" in out["applied"]["paths"]
     assert layout._journal(recs)[1] == []                                 # nothing left to replay
     shutil.rmtree(root)
 
@@ -581,7 +582,7 @@ def test_revert_is_the_merge_the_other_way_and_keeps_what_the_changeset_added():
     set_r1(srv, "p", "12k")                                               # a later edit of what it changed
     r = c.post(f"/api/p/p/changesets/{cid}/revert")
     assert r.status_code == 409 and r.json()["code"] == "merge_conflict"
-    assert [f["path"] for f in r.json()["files"]][:1] == ["libs/l/top.sch"] and tc.value(srv) == "12k"
+    assert [f["path"] for f in r.json()["files"]][:1] == ["libs/l/top/top.sch"] and tc.value(srv) == "12k"
     assert cs.get("p", cid)["status"] == "applied"
     assert srv.editor("p", "l", "top", "schematic").undo() and tc.value(srv) == "10k"   # after the merge: undoable
     git(p, "checkout", "--", "history/l.jsonl")                           # the user's tree clean again
@@ -590,15 +591,15 @@ def test_revert_is_the_merge_the_other_way_and_keeps_what_the_changeset_added():
     rv = out["reverted"]
     assert out["status"] == "reverted" and tc.value(srv) == "1k"
     # kept: the cell it made, and the netlist of top it added (the base had none yet), which follows the schematic
-    assert (p / "libs" / "l" / "extra.sch").is_file()
-    assert rv["kept"] == ["libs/l/extra.netlist.yaml", "libs/l/extra.sch", "libs/l/top.netlist.yaml"]
+    assert (p / "libs" / "l" / "extra" / "extra.sch").is_file()
+    assert rv["kept"] == ["libs/l/extra/extra.netlist.yaml", "libs/l/extra/extra.sch", "libs/l/top/top.netlist.yaml"]
     # a commit with the user's HEAD as its one parent; the tree is the base's but for what the changeset added
     assert rv["commit"] == git(p, "rev-parse", "HEAD") and git(p, "rev-list", "--parents", "-n1", "HEAD").split() == \
         [rv["commit"], applied]
     assert git(p, "log", "-1", "--format=%s") == f"Revert {cid}: Raise R1" and status(p) == []
-    assert "value=1k" in git(p, "show", "HEAD:libs/l/top.sch")
-    netlist = git(p, "show", "HEAD:libs/l/top.netlist.yaml")
-    assert "1k" in netlist and "10k" not in netlist and "libs/l/top.netlist.yaml" in rv["paths"]
+    assert "value=1k" in git(p, "show", "HEAD:libs/l/top/top.sch")
+    netlist = git(p, "show", "HEAD:libs/l/top/top.netlist.yaml")
+    assert "1k" in netlist and "10k" not in netlist and "libs/l/top/top.netlist.yaml" in rv["paths"]
     # the log is not merged back: the records stay, then a merge record naming the revert
     recs = log(srv)
     assert len(recs) == n + 1 and recs[-1]["op"] == "merge" and recs[-1]["args"] == {"changeset": cid, "action": "revert"}
@@ -623,9 +624,9 @@ def test_apply_and_revert_in_a_subdirectory_of_the_repository():
     set_r1(srv, P, "3k", cid, "agent:t")
     out = cs.apply("p", cid, "user")
     assert out["applied"]["commit"] == git(root, "rev-parse", "HEAD") != head and tc.value(srv) == "3k"
-    assert sorted(out["applied"]["paths"]) == ["history/l.jsonl", "libs/l/top.netlist.yaml", "libs/l/top.sch"]
+    assert sorted(out["applied"]["paths"]) == ["history/l.jsonl", "libs/l/top/top.netlist.yaml", "libs/l/top/top.sch"]
     assert git(root, "diff", "--name-only", "HEAD~1", "HEAD").splitlines() == [
-        "p/history/l.jsonl", "p/libs/l/top.netlist.yaml", "p/libs/l/top.sch"]
+        "p/history/l.jsonl", "p/libs/l/top/top.netlist.yaml", "p/libs/l/top/top.sch"]
     recs = log(srv)
     assert [r["op"] for r in recs] == ["set_props", "set_props", "merge"] and recs[1]["merged_seq"] == 2
     assert status(root) == []

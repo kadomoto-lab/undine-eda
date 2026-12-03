@@ -27,7 +27,6 @@ import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from pathlib import PurePosixPath
 from typing import Literal
 
 from undine.store import manifest as mf
@@ -88,7 +87,7 @@ ManifestError for a bad manifest (collected as a problem) and anything else (git
 
 CODES = ("conflict", "local_name", "reserved_name", "package_mismatch", "no_manifest", "index_dependency",
          "local_url", "pdk", "cell_clash", "version", "manifest", "index_tree", "index", "no_package",
-         "no_version", "held", "yanked", "two_indexes", "too_complex")
+         "no_version", "held", "yanked", "two_indexes", "too_complex", "layout_format")
 
 
 @dataclass
@@ -479,23 +478,20 @@ class _Walk:
 
 def cell_names(paths) -> tuple[dict[str, str], dict[str, str]]:
     """The cells of a library's files (POSIX paths below its directory): (logic, layout_only), each {casefolded name:
-    name}. Logic cells are the top-level stems of .sch, .sym, .sv and .v; layout-only cells are top-level .oas cells
-    with no logic view (copies of placed cells, subcells). Generated device cells and files in subdirectories are
-    not cells of the library."""
+    name}. A cell is a cell folder (cellpath.cell_of: '<cell>/<cell><suffix>'); logic cells have a .sch, .sym, .sv or
+    .v, layout-only cells a .oas and no logic view (copies of placed cells, subcells). Generated device cells, files at
+    the top (a library in the flat layout has no cells here) and other files are not cells of the library."""
     from undine.layouts import layoutstore
+    from undine.store import cellpath
     from undine.store.project import DEVICE_CELL
     logic: dict[str, str] = {}
     layout: dict[str, str] = {}
     for p in paths:
-        if "/" in p or p.startswith("."):
+        cs = cellpath.cell_of(p, (".sch", ".sym", ".sv", ".v", layoutstore.SUFFIX))
+        if cs is None:
             continue
-        path = PurePosixPath(p)
-        if path.suffix in (".sch", ".sym", ".sv", ".v"):
-            name, into = path.stem, logic
-        elif path.suffix == layoutstore.SUFFIX and p != layoutstore.LEGACY:
-            name, into = layoutstore.cell_name(path), layout
-        else:
-            continue
+        name, suffix = cs
+        into = layout if suffix == layoutstore.SUFFIX else logic
         if not DEVICE_CELL.match(name):
             into.setdefault(name.casefold(), name)
     return logic, {cf: n for cf, n in layout.items() if cf not in logic}

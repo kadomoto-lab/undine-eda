@@ -15,7 +15,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from undine.schematics import netlist, schematic, schroute, symedit, xschem
-from undine.store import oplog
+from undine.store import cellpath, oplog
 from undine.store.oplog import OpLog
 from undine.schematics.xschem import XComp, XFile, XText
 
@@ -151,6 +151,7 @@ class SchEditor:
                 self._touched(before, f)
             xschem.canonical(f)
         text = xschem.dump(f)
+        self.path.parent.mkdir(parents=True, exist_ok=True)     # the first edit of a new cell makes its folder
         self.path.write_text(text)
         self._sync_netlist()
         if self.log is None:
@@ -173,8 +174,10 @@ class SchEditor:
                 c.props.pop(netlist.PLACED)
 
     def _sync_netlist(self) -> None:
-        """The drawing changed: read the netlist back from it (netlist.py). A schematic only; never fails an edit."""
+        """The drawing changed: read the netlist back from it (netlist.py). A schematic only; never fails an edit.
+        A view taken out (delete, undo of a create) leaves no empty cell folder behind (_drop_folder)."""
         if self.path.suffix != ".sch":
+            self._drop_folder()
             return
         try:
             if self.path.is_file():
@@ -184,6 +187,14 @@ class SchEditor:
         except Exception as e:  # the drawing is saved; the netlist is read again the next time it is needed
             import sys
             print(f"undine: netlist of {self.path.name} not updated: {e}", file=sys.stderr)
+        self._drop_folder()
+
+    def _drop_folder(self) -> None:
+        """Removes this view's cell folder (lib/<cell>/, store/cellpath.py) when its file is gone and nothing else is
+        in it, so a cell whose last view was taken out is no folder of nothing. Never a file, never a PDK's folder."""
+        d = self.path.parent
+        if d.name == self.path.stem and cellpath.is_canonical(d.name) and not self.path.exists():
+            cellpath.remove_dir_if_empty(d.parent, cellpath.decode(d.name))
 
     def _step(self, backwards: bool) -> bool:
         if self.log is None:
@@ -218,6 +229,7 @@ class SchEditor:
             f = self._load()
             oplog.apply(f, rec["effects"], backwards)
             text = xschem.dump(f)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(text)
         self._sync_netlist()
         self.log.append({"op": "undo" if backwards else "redo", "of": rec["seq"], "actor": self._meta.get("actor", "user"),

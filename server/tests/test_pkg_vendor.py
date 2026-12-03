@@ -92,7 +92,7 @@ def test_vendor_then_sync_from_vendor_with_the_repositories_and_store_gone(tmp_p
     assert meta["entries"]["amp@1.0.0"]["tree"] == lock["libraries"]["amp"]["tree"]
     assert meta["lock"]["format"] == 2 and len(meta["lock"]["sha256"]) == 64
     assert os.stat(v / "amp@1.0.0" / "tools" / "gen.sh").st_mode & 0o777 == 0o755
-    assert os.stat(v / "amp@1.0.0" / "amp.sym").st_mode & 0o777 == 0o644
+    assert os.stat(v / "amp@1.0.0" / "amp" / "amp.sym").st_mode & 0o777 == 0o644
     assert json.loads((v / "LICENSES.json").read_text())["project"] == "p" and (v / "LICENSES.md").is_file()
     assert not list(out.glob(".vendor.new*"))
     # the repositories deleted, the store emptied, the installs removed; no network
@@ -118,11 +118,11 @@ def test_a_vendored_file_changed_by_hand_is_refused_and_nothing_imported(tmp_pat
     vendor.vendor(prj, out)
     shutil.rmtree(cas.store_root())
     shutil.rmtree(prj.path / deps.DEPS)
-    (out / "vendor" / "amp@1.0.0" / "amp.sym").write_text("changed\n")
+    (out / "vendor" / "amp@1.0.0" / "amp" / "amp.sym").write_text("changed\n")
     with pytest.raises(vendor.VendorError, match="amp@1.0.0: its files do not hash to the lock's tree"):
         vendor.sync_from_vendor(prj, out)
     assert not (cas.store_root() / "trees").exists() and not (cas.store_root() / "objects").exists()
-    (out / "vendor" / "amp@1.0.0" / "amp.sym").write_text("v {}\nK {type=subcircuit}\n")
+    (out / "vendor" / "amp@1.0.0" / "amp" / "amp.sym").write_text("v {}\nK {type=subcircuit}\n")
     (out / "vendor" / "amp@1.0.0" / "extra.txt").write_text("added\n")
     with pytest.raises(vendor.VendorError, match="changed, added or removed"):
         vendor.import_vendor(prj, out)

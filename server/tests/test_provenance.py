@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import klayout.db as kdb  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+import cellfiles  # noqa: E402
 from undine.store import provenance  # noqa: E402
 from undine.checks import verify
 from undine.schematics import xschem
@@ -97,7 +98,7 @@ def test_freshness_follows_edits():
     assert c.post("/api/p/p/libs", json={"name": "l"}).status_code == 200
     lib = root / "p/libs/l"
     for name, f in _inverter_views().items():
-        (lib / name).write_text(xschem.dump(f))
+        cellfiles.at(lib, name).write_text(xschem.dump(f))
     assert c.post("/api/p/p/l/l/cells", json={"name": "inv", "views": ["layout"]}).status_code == 200
     met1 = next(x["id"] for x in c.get("/api/p/p/l/l/layout/inv/layers").json() if x["source"] == "68/20")
     c.post("/api/p/p/l/l/layout/inv/create", json={"kind": "box", "layer": met1, "pts": [0, 0, 1, 1]})

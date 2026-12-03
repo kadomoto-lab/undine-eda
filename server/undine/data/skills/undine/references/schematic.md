@@ -1,6 +1,7 @@
 # Schematic
 
-A schematic is Xschem's `.sch`. Its connectivity also lives in the **netlist view** (`<cell>.netlist.yaml`), which is
+A schematic is Xschem's `.sch` in the cell's folder (`libs/<lib>/<cell>/<cell>.sch`). Its connectivity also lives in
+the **netlist view** (`<cell>/<cell>.netlist.yaml`), which is
 the truth: netlisting, LVS, schematic-driven layout and your context read it. The drawing is how it is shown.
 
 ## Read

@@ -958,7 +958,7 @@ describe("the review of a dependency change", () => {
   it("says checked once a run of the changeset read it, and what an update changed and who uses it", async () => {
     const update: DepReviewRow = { ...added, gseq: 3, op: "dep_update", action: "update", checked: true,
       checked_by: { job: "sim-0001", kind: "sim", lib: "l", cell: "tb" }, trust_drop: ["ip@1.0.0"], used_by: ["l/top (schematic) places buf"],
-      packages: [{ ...added.packages[0], do: "mod", from: "1.0.0", to: "1.1.0", changed: { added: [], removed: ["inv.sym"], modified: ["buf.sym"] },
+      packages: [{ ...added.packages[0], do: "mod", from: "1.0.0", to: "1.1.0", changed: { added: [], removed: ["inv/inv.sym"], modified: ["buf/buf.sym"] },
         cells: [{ cell: "buf", do: "mod", views: ["symbol"] }, { cell: "inverter", do: "renamed", from: "inv", views: ["symbol"] }] }] };
     await open({ ...rec, deps: [update] });
     const [row] = screen.getAllByTestId("dep-row");
@@ -972,7 +972,7 @@ describe("the review of a dependency change", () => {
 
   it("shows a renamed cell, its pins, spec results and who places it, and rewrites the references", async () => {
     const update: DepReviewRow = { ...added, gseq: 3, op: "dep_update", action: "update", used_by: ["l/top (schematic) places comp (renamed comparator)"],
-      packages: [{ ...added.packages[0], do: "mod", from: "1.0.0", to: "1.1.0", changed: { added: ["comparator.sym"], removed: ["comp.sym"], modified: [] },
+      packages: [{ ...added.packages[0], do: "mod", from: "1.0.0", to: "1.1.0", changed: { added: ["comparator/comparator.sym"], removed: ["comp/comp.sym"], modified: [] },
         renamed: [{ from: "comp", to: "comparator", placed: 1 }], specs_state: { from: "stored", to: "not_in_store" },
         cells: [{ cell: "comparator", do: "renamed", from: "comp", views: [], placed_by: ["l/top"] },
           { cell: "buf", do: "mod", views: ["symbol"], symbol: { added: ["en"], removed: [], moved: [], dir: [] },
@@ -980,7 +980,7 @@ describe("the review of a dependency change", () => {
     const renames = { refs: [{ lib: "l", cell: "top", instance: "x1", dep: "ip", from: "comp", to: "comparator", version: "1.1.0",
       pins_differ: false }], refs_more: 0, unknown: [], other: [] };
     vi.mocked(api.rewriteRefs).mockResolvedValue({ changeset: "cs1", op: { gseq: 9, opid: "op-1" }, unknown: [], other: [], left: [],
-      rewritten: [{ lib: "l", cell: "top", instances: ["x1"], dep: "ip", from: ["ip/comp.sym"], to: ["ip/comparator.sym"] }] });
+      rewritten: [{ lib: "l", cell: "top", instances: ["x1"], dep: "ip", from: ["ip/comp/comp.sym"], to: ["ip/comparator/comparator.sym"] }] });
     const p = await open({ ...rec, deps: [update], deps_renames: renames });
     const [row] = screen.getAllByTestId("dep-row");
     const cells = within(row).getAllByTestId("dep-cell");
@@ -990,7 +990,7 @@ describe("the review of a dependency change", () => {
     expect(cells[1].textContent).toContain(t("review:deps.cell.spec", { id: "s1", from: "met 62.1", to: "met 61" }));
     expect(within(row).getByTestId("dep-specs-state").textContent).toContain("1.1.0");
     const box = screen.getByTestId("dep-renames");
-    expect(box.textContent).toContain("l/top x1: ip/comp.sym → ip/comparator.sym");
+    expect(box.textContent).toContain("l/top x1: ip/comp/comp.sym → ip/comparator/comparator.sym");
     fireEvent.click(within(box).getByTestId("dep-rewrite"));
     await act(async () => {});
     expect(api.rewriteRefs).toHaveBeenCalledWith("p", "cs1", undefined, t("review:deps.renames.reason"));

@@ -11,9 +11,12 @@
                                             read-only hard links into the store (below), and .undine-dep.json, what
                                             was installed (below)
     <project>/libs/<lib>/
-        <cell>.sch, <cell>.sym              Xschem format (Xschem can open the same directory)
-        <cell>.netlist.yaml                 the cell's netlist: its connectivity (design/netlist.md)
-        <cell>.oas                          the cell's layout (OASIS), one file per cell
+        <cell>/                             one folder per cell (cell folders, below), holding its views:
+            <cell>.sch, <cell>.sym          Xschem format (Xschem reads them, see below)
+            <cell>.netlist.yaml             the cell's netlist: its connectivity (design/netlist.md)
+            <cell>.intent.yaml              the cell's intent (design/intent.md)
+            <cell>.sv or <cell>.v           the cell's RTL (guide/rtl.md)
+            <cell>.oas                      the cell's layout (OASIS)
         README.md                           the library README: prose, a section per cell (see Libraries)
     <project>/history/<lib>.jsonl           operation log (who, what, why) for schematic and layout edits
     <project>/changesets/<id>.json          changeset records
@@ -45,16 +48,40 @@
 PDK Xschem libraries (e.g. `sky130_fd_pr`) appear as read-only libraries. Extra symbol search paths (e.g. Xschem's own
 `xschem_library`) go in `symbol_paths`.
 
+### Cell folders
+
+Each cell of a project's library, and of an installed dependency, is a folder named like the cell, and the cell's views
+are the files `<cell>.<ext>` in it: `libs/mylib/inv/inv.sch`, `inv/inv.sym`, `inv/inv.netlist.yaml`,
+`inv/inv.intent.yaml`, `inv/inv.oas`, an RTL cell's `ctr/ctr.sv`. Every cell has its own folder, a testbench
+(`tb_inv/tb_inv.sch`) and a layout-only cell (a PCell variant or a copied standard cell, `<cell>/<cell>.oas`) too. Any
+other file in a cell folder (notes, a flow's output) is not a view: Undine ignores it, and so does a package's default
+file selection. `README.md`, `LICENSE`, `undine-package.toml` and a `layout.oas.pre-split` stay at the library's top.
+Folder and file names are the cell name, with characters other than `A-Z a-z 0-9 _ . + $ -` (and a leading dot)
+%-encoded, the same rule as the [layout cell files](#layout-cell-files); every name a schematic or RTL cell may have is
+its own encoding. PDK libraries (an Xschem PDK's symbols, Xschem's `devices`) keep their own flat layout.
+
+A cell file at the top of a project's or a dependency's library (`libs/mylib/inv.sch`, the layout before cell folders)
+is an error, which names the files: a project is moved into cell folders when it is opened (format 4, below), and a
+dependency installed in that layout was published before cell folders: update it (`lib update`) to a version
+published with them.
+
+A schematic places a cell of a project library or a dependency by its folder path below the libraries' parent
+directory, `C {<lib>/<cell>/<cell>.sym}` (`C {mylib/inv/inv.sym}`). Undine's symbol search path holds `<project>/libs`
+and `<project>/.undine/deps`, so the reference resolves the same in Undine and in Xschem with those directories on
+`XSCHEM_LIBRARY_PATH`. A bare reference (`inv.sym`, `./inv.sym`) is no longer written or resolved for a project's or a
+dependency's cell. PDK and device references are unchanged: `sky130_fd_pr/nfet_01v8.sym`, `devices/ipin.sym`.
+
 ### Layout cell files
 
 A cell's file holds its own shapes, instances and meta information (for a generated PCell: the PCell and its
 parameters). The cells it instantiates are in it by name only (KLayout ghost cells), so every cell's geometry is stored
 exactly once, and reading all files of a library, in any order, gives the whole hierarchy. Saving writes only the cells
-whose content changed and removes the files of deleted cells. File names are the cell names; characters other than
-`A-Z a-z 0-9 _ . + $ -` are %-encoded. Cell names that differ only in case need a case-sensitive file system (not a
+whose content changed and removes the files of deleted cells (and a cell's folder, once nothing else is in it). A cell's
+file is `<cell>/<cell>.oas` in its [cell folder](#cell-folders); characters other than `A-Z a-z 0-9 _ . + $ -` are
+%-encoded. Cell names that differ only in case need a case-sensitive file system (not a
 Windows drive under WSL).
 
-To read a library's layout outside Undine, read all its `.oas` files into one layout (KLayout:
+To read a library's layout outside Undine, read all its `<cell>/<cell>.oas` files into one layout (KLayout:
 `for f in files: layout.read(f)`), or use `undine.layoutstore.read(lib_dir, layout)`.
 
 ### Project format
@@ -63,6 +90,7 @@ To read a library's layout outside Undine, read all its `.oas` files into one la
 
 | From | To | What changes |
 |---|---|---|
+| 3 | 4 | each cell of a project library moves into its folder, `<cell>/<cell>.<ext>` ([cell folders](#cell-folders); in a git repository with `git mv`, so git sees renames). References to the library's own and other project cells become `<lib>/<cell>/<cell>.sym`, in schematics, symbols and netlist views; PDK and device references stay. Each library's operation log gets a barrier record, so undo, redo and restore never write a file from before the move. It is refused while a changeset is open (apply or discard it first), and does not touch installed dependencies. `python -m undine migrate PROJECT` runs it explicitly and lists what it moved, rewrote and could not resolve |
 | 2 | 3 | every schematic gets its netlist view, `<cell>.netlist.yaml` ([the netlist view](../design/netlist.md)) |
 | 1 (no `format`) | 2 | each library's `layout.oas` (all cells) becomes one `<cell>.oas` per cell; the old file is kept as `layout.oas.pre-split` and can be deleted once the cells look right |
 
@@ -122,7 +150,7 @@ branches changed differently is a conflict: the file keeps ours' value for it, g
 driver names the conflict (a single one in its own words; with several, their ids and "ours kept"):
 
 ```
-undine: libs/l/inv.sch: schematic, 1 conflict (inst:M2:placement): instance M2: placement; see `undine merge-check`, then `undine resolve libs/l/inv.sch --theirs ID`
+undine: libs/l/inv/inv.sch: schematic, 1 conflict (inst:M2:placement): instance M2: placement; see `undine merge-check`, then `undine resolve libs/l/inv/inv.sch --theirs ID`
 ```
 
 `python -m undine resolve PATH --theirs ID` (or `--ours ID`, `--all-theirs`, `--all-ours`) merges the file again from
@@ -391,7 +419,7 @@ A rewrite of references to cells a dependency renamed (the review's **Rewrite re
 `rewrite_renamed_references` tool, `pkg update --rewrite-refs`, `pkg renames --rewrite`) is one record per schematic:
 `{"op": "rewrite_refs", "args": {"dep": "ip", "renames": {"ip/comp": "ip/comparator"}, "version": "1.1.0"},
 "cell": "top", "view": "schematic", "effects": [{"k": "i", "do": "mod", "id": "x1", "changes": {"sym":
-["ip/comp.sym", "ip/comparator.sym"]}}]}`. In a changeset the records of one rewrite share their `opid`; from the
+["ip/comp/comp.sym", "ip/comparator/comparator.sym"]}}]}`. In a changeset the records of one rewrite share their `opid`; from the
 command line `changeset` is null. Undo takes back one schematic's record.
 
 A layout cell copied in from another library (placing a package's cell) is a `{"k": "c", "do": "add", "cell", "src",

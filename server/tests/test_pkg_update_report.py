@@ -18,6 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from test_pkg_index import NOW, World, _commit, _git, _project, _run_cli  # noqa: E402,F401
 from undine import tools  # noqa: E402
 from undine.schematics import xschem  # noqa: E402
@@ -62,9 +63,10 @@ def _release(w: World, version: str, files: dict, renames: str = "", report: dic
     repo = w.repos / name
     for rel, text in files.items():
         if text is None:
-            (repo / rel).unlink(missing_ok=True)
+            (repo / cellfiles.rel(rel)).unlink(missing_ok=True)
     manifest = f'[package]\nname = "{name}"\nversion = "{version}"\nlicense = "MIT"\n' + renames
-    commit = _commit(repo, {**{k: v for k, v in files.items() if v is not None}, "undine-package.toml": manifest},
+    commit = _commit(repo, {**cellfiles.tree({k: v for k, v in files.items() if v is not None}),
+                            "undine-package.toml": manifest},
                      f"{name} {version}", f"v{version}")
     url = str(repo)
     with cas.store_lock(shared=True):
@@ -91,8 +93,8 @@ def _top(prj, *instances: tuple[str, str]) -> Path:
     """l/top placing each (symbol, instance name)."""
     lib = prj.library("l").path if "l" in prj.library_specs() else prj.create_library("l").path
     text = V + "".join(f"C {{{sym}}} {i * 200} 0 0 0 {{name={n}}}\n" for i, (sym, n) in enumerate(instances))
-    (lib / "top.sch").write_text(text)
-    return lib / "top.sch"
+    cellfiles.at(lib, "top.sch").write_text(text)
+    return cellfiles.at(lib, "top.sch")
 
 
 def _world(tmp_path) -> World:
@@ -114,7 +116,7 @@ def test_pkg_update_reports_cells_and_rewrites_with_rewrite_refs(tmp_path):
     _release(w, "1.0.0", {"comp.sym": SYM, "buf.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/comp.sym", "x1"), ("ip/buf.sym", "x2"))
+    sch = _top(store.get("p"), ("ip/comp/comp.sym", "x1"), ("ip/buf/buf.sym", "x2"))
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM,
                           "buf.sym": _sym(("a", "in", -20, 0), ("en", "in", -20, 40), ("out", "out", 20, 10))},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
@@ -125,15 +127,15 @@ def test_pkg_update_reports_cells_and_rewrites_with_rewrite_refs(tmp_path):
     assert "  renamed  comp -> comparator (exported)" in out and "placed by l/top" in out
     assert "  changed  buf: symbol (pins + en, - b, moved out) (exported)" in out
     assert "  used by  l/top (schematic) places buf, comp (renamed comparator)" in out
-    assert "~ 1 reference(s) to cells ip renamed (ip/comp.sym is now ip/comparator.sym): run `python -m undine pkg " \
+    assert "~ 1 reference(s) to cells ip renamed (ip/comp/comp.sym is now ip/comparator/comparator.sym): run `python -m undine pkg " \
            "renames p --rewrite` to rewrite them" in out
     assert sch.read_text() == before                                  # nothing rewritten without --rewrite-refs
     code, out = _run_cli(tmp_path, "pkg", "renames", "p")
-    assert code == 1 and "l/top x1: ip/comp.sym -> ip/comparator.sym (version 1.1.0)" in out
+    assert code == 1 and "l/top x1: ip/comp/comp.sym -> ip/comparator/comparator.sym (version 1.1.0)" in out
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--rewrite")
     assert code == 0 and "rewrote 1 reference(s) in l/top" in out
     f = xschem.parse(sch.read_text())
-    assert [c.sym for c in f.comps] == ["ip/comparator.sym", "ip/buf.sym"]
+    assert [c.sym for c in f.comps] == ["ip/comparator/comparator.sym", "ip/buf/buf.sym"]
     log = [json.loads(x) for x in (store.get("p").path / "history" / "l.jsonl").read_text().splitlines()]
     [rec] = [r for r in log if r["op"] == "rewrite_refs"]
     assert rec["changeset"] is None and rec["cell"] == "top" and rec["args"]["renames"] == {"ip/comp": "ip/comparator"}
@@ -146,7 +148,7 @@ def test_pkg_update_rewrite_refs_and_the_json_report(tmp_path):
     _release(w, "1.0.0", {"comp.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/comp.sym", "x1"))
+    sch = _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
     code, out = _cli_json(tmp_path, "pkg", "update", "p", "ip", "--rewrite-refs")
@@ -155,7 +157,7 @@ def test_pkg_update_rewrite_refs_and_the_json_report(tmp_path):
     assert pkg["cells"] == [{"cell": "comparator", "do": "renamed", "views": [], "from": "comp", "exported": True,
                              "placed_by": ["l/top"]}]
     assert out["renames"]["refs"][0]["pins_differ"] is False and out["rewritten"][0]["cell"] == "top"
-    assert "ip/comparator.sym" in sch.read_text() and out["review"]["code"] == []      # --json: no code listing
+    assert "ip/comparator/comparator.sym" in sch.read_text() and out["review"]["code"] == []      # --json: no code listing
 
 
 def test_pkg_update_dry_run_changes_nothing(tmp_path):
@@ -163,7 +165,7 @@ def test_pkg_update_dry_run_changes_nothing(tmp_path):
     _release(w, "1.0.0", {"comp.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/comp.sym", "x1"))
+    sch = _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
     P = store.get("p").path
@@ -176,7 +178,7 @@ def test_pkg_update_dry_run_changes_nothing(tmp_path):
     code, out = _run_cli(tmp_path, "pkg", "update", "p", "ip", "--dry-run", "--rewrite-refs")
     assert code == 0, out
     assert "ip: 1.0.0 -> 1.1.0 (dry run: nothing changed)" in out and "renamed  comp -> comparator" in out
-    assert "would rewrite 1 reference(s) in l/top (ip/comp.sym -> ip/comparator.sym)" in out
+    assert "would rewrite 1 reference(s) in l/top (ip/comp/comp.sym -> ip/comparator/comparator.sym)" in out
     assert state() == was
 
 
@@ -216,7 +218,7 @@ def test_renames_compose_across_versions_and_a_downgrade_reports_them_backwards(
     [pkg] = out["review"]["packages"]
     assert [(c["cell"], c["do"], c.get("from")) for c in pkg["cells"]] == [("c", "renamed", "a")]
     # back to 1.0.0: the 1.2.0 manifest's renames, inverted
-    _top(store.get("p"), ("ip/c.sym", "x1"))
+    _top(store.get("p"), ("ip/c/c.sym", "x1"))
     code, out = _cli_json(tmp_path, "pkg", "update", "p", "ip", "--version", "=1.0.0")
     [pkg] = out["review"]["packages"]
     assert [(c["cell"], c["do"], c.get("from")) for c in pkg["cells"]] == [("a", "renamed", "c")]
@@ -237,17 +239,17 @@ def test_after_a_downgrade_the_printed_command_rewrites_the_references(tmp_path)
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
     assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
-    sch = _top(store.get("p"), ("ip/comparator.sym", "x1"))
+    sch = _top(store.get("p"), ("ip/comparator/comparator.sym", "x1"))
     code, out = _run_cli(tmp_path, "pkg", "update", "p", "ip", "--version", "=1.0.0")
     assert code == 0, out
     cmd = "python -m undine pkg renames p ip --from 1.1.0 --rewrite"
     assert f"run `{cmd}` to rewrite them" in out and "pkg renames p --rewrite" not in out
     assert _run_cli(tmp_path, "pkg", "renames", "p")[1].strip().endswith("no reference to a renamed cell")
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "ip", "--from", "1.1.0")
-    assert code == 1 and "l/top x1: ip/comparator.sym -> ip/comp.sym (version 1.0.0)" in out
+    assert code == 1 and "l/top x1: ip/comparator/comparator.sym -> ip/comp/comp.sym (version 1.0.0)" in out
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "ip", "--from", "1.1.0", "--rewrite")
     assert code == 0 and "rewrote 1 reference(s) in l/top" in out
-    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/comp.sym"]
+    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/comp/comp.sym"]
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "ip", "--from", "9.9.9")
     assert code != 0 and "9.9.9: not in the local copy of its index" in out
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--from", "1.1.0")
@@ -267,14 +269,14 @@ def test_after_a_downgrade_of_a_package_another_brought_in_the_printed_command_r
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "top@^1.1")[0] == 0
     assert "ip" not in store.get("p").library_specs()
-    sch = _top(store.get("p"), ("ip/comparator.sym", "x1"))
+    sch = _top(store.get("p"), ("ip/comparator/comparator.sym", "x1"))
     code, out = _run_cli(tmp_path, "pkg", "update", "p", "top", "--version", "=1.0.0")
     assert code == 0, out
     cmd = "python -m undine pkg renames p ip --from 1.1.0 --rewrite"
     assert f"`{cmd}`" in out
     code, out = _run_cli(tmp_path, *cmd.split()[3:])
     assert code == 0 and "rewrote 1 reference(s) in l/top" in out, out
-    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/comp.sym"]
+    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/comp/comp.sym"]
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "nothere")
     assert code != 0 and "nothere is not a dependency of p" in out
 
@@ -289,13 +291,13 @@ def test_pkg_renames_finds_references_to_an_intermediate_name(tmp_path):
              renames='\n[renames]\n"1.1.0" = { a = "b" }\n"1.2.0" = { b = "c" }\n')
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/b.sym", "x1"), ("ip/a.sym", "x2"))
+    sch = _top(store.get("p"), ("ip/b/b.sym", "x1"), ("ip/a/a.sym", "x2"))
     code, out = _run_cli(tmp_path, "pkg", "renames", "p")
     assert code == 1, out
-    assert "l/top x1: ip/b.sym -> ip/c.sym (version 1.2.0)" in out and "l/top x2: ip/a.sym -> ip/c.sym" in out
+    assert "l/top x1: ip/b/b.sym -> ip/c/c.sym (version 1.2.0)" in out and "l/top x2: ip/a/a.sym -> ip/c/c.sym" in out
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--rewrite")
     assert code == 0 and "rewrote 2 reference(s) in l/top" in out, out
-    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/c.sym", "ip/c.sym"]
+    assert [c.sym for c in xschem.parse(sch.read_text()).comps] == ["ip/c/c.sym", "ip/c/c.sym"]
 
 
 def test_every_name_a_cell_had_maps_to_its_newest():
@@ -321,7 +323,7 @@ def test_a_swap_is_said_in_the_package_row(tmp_path):
     _release(w, "1.0.0", {"a.sym": one, "b.sym": two})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@=1.0.0")[0] == 0
-    _top(store.get("p"), ("ip/a.sym", "x1"))
+    _top(store.get("p"), ("ip/a/a.sym", "x1"))
     _release(w, "1.1.0", {"a.sym": two, "b.sym": one}, renames='\n[renames]\n"1.1.0" = { a = "b", b = "a" }\n')
     code, out = _cli_json(tmp_path, "pkg", "update", "p", "ip", "--version", "^1.0", "--dry-run")
     [pkg] = out["review"]["packages"]
@@ -338,7 +340,7 @@ def test_package_text_in_the_terminal_has_no_control_characters(tmp_path):
     _release(w, "1.0.0", {"comp.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    _top(store.get("p"), ("ip/comp.sym", "x1"))
+    _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM + "B 5 0 0 5 5 {name=e\x1b[31mvil dir=in}\n"},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
     code, out = _run_cli(tmp_path, "pkg", "update", "p", "ip")
@@ -569,6 +571,7 @@ def test_fetching_a_report_wants_https_and_its_sha256(monkeypatch):
 
 
 def _side(files: dict[str, bytes]) -> celldiff.Side:
+    files = cellfiles.tree(files)                      # a cell's files are in its folder: buf/buf.sym
     hexes = {p: hashlib.sha256(b).hexdigest() for p, b in files.items()}
     by = {p: b for p, b in files.items()}
     return celldiff.Side(hexes, lambda p, cap: by.get(p) if len(by.get(p, b"")) <= cap else None)
@@ -619,7 +622,7 @@ def test_a_renamed_layout_is_compared_with_its_cell_renamed():
     same = _side({"comparator.sym": SYM.encode(), "comparator.oas": _oas("comparator", (0, 0, 100, 100))})
     moved = _side({"comparator.sym": SYM.encode(), "comparator.oas": _oas("comparator", (0, 0, 200, 100))})
     ren = {"comp": "comparator"}
-    assert a.files["comp.oas"] != same.files["comparator.oas"]           # the bytes differ: the name is in them
+    assert a.files["comp/comp.oas"] != same.files["comparator/comparator.oas"]           # the bytes differ: the name is in them
     [row] = celldiff.cells(a, same, ren)
     assert row["views"] == [] and "layout" not in row                  # a pure rename
     [row] = celldiff.cells(a, moved, ren)
@@ -691,7 +694,7 @@ def test_the_command_line_rewrite_is_refused_while_a_dependency_operation_runs(t
     _release(w, "1.0.0", {"comp.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/comp.sym", "x1"))
+    sch = _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
     assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
@@ -703,7 +706,7 @@ def test_the_command_line_rewrite_is_refused_while_a_dependency_operation_runs(t
             renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")
     assert sch.read_text() == before
     assert len(renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")) == 1
-    assert "ip/comparator.sym" in sch.read_text()
+    assert "ip/comparator/comparator.sym" in sch.read_text()
 
 
 def _two_placing(tmp_path):
@@ -711,8 +714,8 @@ def _two_placing(tmp_path):
     _release(w, "1.0.0", {"comp.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    a = _top(store.get("p"), ("ip/comp.sym", "x1"))
-    b = a.with_name("top2.sch")
+    a = _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
+    b = cellfiles.at(a.parent.parent, "top2.sch")
     b.write_text(a.read_text())
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
@@ -756,7 +759,7 @@ def test_a_schematic_changed_under_the_command_line_rewrite_refuses_it(tmp_path,
     p = renamerefs.plan(store.get("p"))
     with pytest.raises(deps.DepsBusy, match="changed while"):
         renamerefs.apply_direct(store.get("p"), p, "user", "rewrite")
-    assert "ip/comp.sym" in a.read_text() and b.read_text().endswith("* server\n")
+    assert "ip/comp/comp.sym" in a.read_text() and b.read_text().endswith("* server\n")
     ops = [json.loads(x)["op"] for x in log.read_text().splitlines()] if log.is_file() else []
     assert "rewrite_refs" not in ops
 
@@ -784,18 +787,18 @@ def test_a_failed_command_line_rewrite_keeps_what_another_writer_wrote_since(tmp
 
 def test_rewrite_leaves_dependencies_embedded_symbols_and_other_references(tmp_path):
     w = _world(tmp_path)
-    _release(w, "1.0.0", {"comp.sym": SYM, "user.sch": V + "C {ip/comp.sym} 0 0 0 0 {name=x9}\n"})
+    _release(w, "1.0.0", {"comp.sym": SYM, "user.sch": V + "C {ip/comp/comp.sym} 0 0 0 0 {name=x9}\n"})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/comp.sym", "x1"))
-    lib = sch.parent
+    sch = _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
+    lib = sch.parent.parent
     # an embedded instance of the old symbol, and an intent naming the old cell
-    emb = sch.read_text() + "C {ip/comp.sym} 400 0 0 0 {name=x3 embed=true}\n[\n" + SYM[len(V):] + "]\n"
+    emb = sch.read_text() + "C {ip/comp/comp.sym} 400 0 0 0 {name=x3 embed=true}\n[\n" + SYM[len(V):] + "]\n"
     sch.write_text(emb)
-    (lib / "tb.intent.yaml").write_text("version: 1\nitems:\n  - {id: s1, kind: spec, text: t, spec: {measure: m, "
+    cellfiles.at(lib, "tb.intent.yaml").write_text("version: 1\nitems:\n  - {id: s1, kind: spec, text: t, spec: {measure: m, "
                                         "min: 1, substitute: {ip/comp: l/comp_ideal}}}\n")
     _release(w, "1.1.0", {"comp.sym": None, "comparator.sym": SYM,
-                          "user.sch": V + "C {ip/comparator.sym} 0 0 0 0 {name=x9}\n"},
+                          "user.sch": V + "C {ip/comparator/comparator.sym} 0 0 0 0 {name=x9}\n"},
              renames='\n[renames]\n"1.1.0" = { comp = "comparator" }\n')
     assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
     p = renamerefs.plan(store.get("p"))
@@ -805,12 +808,12 @@ def test_rewrite_leaves_dependencies_embedded_symbols_and_other_references(tmp_p
     code, out = _run_cli(tmp_path, "pkg", "renames", "p", "--rewrite")
     assert code == 0 and "~ l/tb (intent): names ip/comp" in out
     f = xschem.parse(sch.read_text())
-    assert [(c.sym, c.embedded is not None) for c in f.comps] == [("ip/comparator.sym", False), ("ip/comp.sym", True)]
-    assert "substitute: {ip/comp: l/comp_ideal}" in (lib / "tb.intent.yaml").read_text()
+    assert [(c.sym, c.embedded is not None) for c in f.comps] == [("ip/comparator/comparator.sym", False), ("ip/comp/comp.sym", True)]
+    assert "substitute: {ip/comp: l/comp_ideal}" in cellfiles.at(lib, "tb.intent.yaml").read_text()
     # nothing left to rewrite: the intents and layouts are not read again (`other` only beside a reference)
     assert renamerefs.plan(store.get("p")).other == []
-    dep = store.get("p").path / ".undine" / "deps" / "ip" / "user.sch"
-    assert "ip/comparator.sym" in dep.read_text()                     # the dependency's own, as installed
+    dep = store.get("p").path / ".undine" / "deps" / "ip" / "user" / "user.sch"
+    assert "ip/comparator/comparator.sym" in dep.read_text()                     # the dependency's own, as installed
 
 
 def test_rename_to_a_cell_the_package_lacks_is_not_rewritten(tmp_path):
@@ -818,7 +821,7 @@ def test_rename_to_a_cell_the_package_lacks_is_not_rewritten(tmp_path):
     _release(w, "1.0.0", {"comp.sym": SYM})
     store, prj = _project(tmp_path)
     assert _run_cli(tmp_path, "pkg", "add", "p", "ip@^1.0")[0] == 0
-    sch = _top(store.get("p"), ("ip/comp.sym", "x1"))
+    sch = _top(store.get("p"), ("ip/comp/comp.sym", "x1"))
     _release(w, "1.1.0", {"comp.sym": None, "other.sym": SYM}, renames='\n[renames]\n"1.1.0" = { comp = "zzz" }\n')
     assert _run_cli(tmp_path, "pkg", "update", "p", "ip")[0] == 0
     p = renamerefs.plan(store.get("p"))

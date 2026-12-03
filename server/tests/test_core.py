@@ -115,6 +115,27 @@ def test_render_extract_dump_match_reference():
     shutil.rmtree(d)
 
 
+def test_cell_folder_references_resolve_alike(tmp_path):
+    """Cell folders (store/cellpath.py): a schematic in libs/l/top/ places libs/l/cell/cell.sym as 'l/cell/cell.sym',
+    found under the libraries' parent by both resolvers, with the cell as its symname; a bare 'cell.sym' (the layout
+    before cell folders) is found by neither, from the cell folder or the search path."""
+    libs = tmp_path / "libs"
+    for c, text in (("cell", SYM), ("top", SCH.replace("C {cell.sym}", "C {l/cell/cell.sym}"))):
+        (libs / "l" / c).mkdir(parents=True)
+        (libs / "l" / c / f"{c}.{'sym' if c == 'cell' else 'sch'}").write_text(text)
+    res = _resolver(libs)
+    top = libs / "l" / "top" / "top.sch"
+    assert _same(xschem.render(top, res), xschem._py_render(top, res)) is None
+    a, b = schematic.extract(top, res), schematic._py_extract(top, res)
+    assert _conn(a) == _conn(b) and a.cell == "top"
+    assert {d.symname for d in a.devices if d.name.startswith("X")} == {"cell"}
+    assert not any("cell.sym" in w for w in a.warnings)
+    bare = libs / "l" / "top" / "top.sch"
+    bare.write_text(SCH)                                      # C {cell.sym}: no longer next to the schematic
+    a, b = schematic.extract(bare, res), schematic._py_extract(bare, res)
+    assert _conn(a) == _conn(b) and any("missing symbol cell.sym" in w for w in a.warnings)
+
+
 def test_wire_id_matches_reference():
     vals = [0, -0.0, 1, 0.5, 1e-5, 123456.7, 1234567.0, 999999.5, 1e21, -3.25, 0.1 + 0.2, float("inf"), 1e-300]
     for a in vals:

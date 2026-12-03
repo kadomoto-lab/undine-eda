@@ -304,6 +304,13 @@ def _subst(s: str, inst: dict, template: dict, symname: str) -> str:
 
 
 class SymbolResolver:
+    """Finds the file of an instance's `C {name}` reference: an absolute name, then next to the placing file (`base`,
+    its directory), then under each search path in order (first hit); a name without .sym / .sch is also tried with
+    .sym appended. Xschem's own lookup, and the same as the Rust core's (render.rs Resolver; tests compare the two).
+    A project's or a dependency's cell is placed as `lib/cell/cell.sym` (store/cellpath.sym_ref) and found under the
+    libraries' parent (Project.symbol_paths); a PDK's or Xschem's flat symbols (`sky130_fd_pr/nfet_01v8.sym`,
+    `devices/ipin.sym`) as before. There is no mapping of other forms: Xschem would not find them either."""
+
     def __init__(self, search_paths: list[Path]):
         self.paths = [Path(p) for p in search_paths if p and Path(p).is_dir()]
         self.cache: dict[str, XFile | None] = {}

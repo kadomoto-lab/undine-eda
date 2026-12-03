@@ -87,7 +87,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from undine import tools
-from undine.store import cas, gitsrc, locked, resolve
+from undine.store import cas, cellpath, gitsrc, locked, resolve
 from undine.store import index as ix
 from undine.store import manifest as mf
 from undine.store.semver import Req, SemverError, Version
@@ -1079,16 +1079,29 @@ def _shadowed(prj, lock: dict | None) -> dict[str, str]:
 
 
 def _project_cells(prj) -> dict[str, set[str]]:
-    """The logic cells of the project's own libraries (top-level .sch, .sym, .sv, .v stems). Layout copies of placed
-    cells are not the project's cells: counting them would refuse every project that placed a package's cell."""
+    """The logic cells of the project's own libraries (cell folders with a .sch, .sym, .sv or .v). Layout copies of
+    placed cells are not the project's cells: counting them would refuse every project that placed a package's cell.
+    cellpath.FlatLayoutError for a library whose cells are still files at its top (not migrated)."""
     out = {}
     for n, s in prj.library_specs().items():
         if is_dep(s):
             continue
         d = prj.lib_path(s["path"])
-        names = [f.name for f in d.iterdir() if f.is_file()] if d.is_dir() else []
-        out[n] = set(resolve.cell_names(names)[0].values())
+        out[n] = set(resolve.cell_names(_rel_files(d, strict=True))[0].values())
     return out
+
+
+def _rel_files(d: Path, strict: bool = False, hint: str | None = None) -> list[str]:
+    """The POSIX paths of the view files of a library folder's cells (cellpath.cells_in), for resolve.cell_names and
+    celldiff.view_of; strict: cellpath.FlatLayoutError for cell files at the top of `d` (else they are left out)."""
+    return [cellpath.cell_rel(c, s) for c, views in cellpath.cells_in(d, cellpath.ALL_SUFFIXES, strict=strict,
+                                                                       hint=hint).items() for s in views]
+
+
+def flat_hint(name: str) -> str:
+    """FlatLayoutError's advice for the installed dependency `name` (its files are cells at the top of its folder)."""
+    return (f"Dependency {name} was installed from a version published before cell folders, which this Undine cannot "
+            f"read: update it to a version published with them (`python -m undine lib update PROJECT {name}`).")
 
 
 def _pdk_cells(prj) -> dict[str, set[str]]:
@@ -1608,6 +1621,16 @@ class _Graph:
                 problems.append(resolve.Problem("manifest", str(e)))
                 continue
             node.files, self.hashes[node] = self.trees[key]
+            if (flat := cellpath.flat_of(node.files, cellpath.VIEW_SUFFIXES)):
+                # the layout before cell folders (or a stray cell file beside the folders): every read of the install
+                # would refuse it, and its cells are not seen by the clash check below; said now, not after installing
+                shown = ", ".join(flat[:3]) + (f" and {len(flat) - 3} more" if len(flat) > 3 else "")
+                problems.append(resolve.Problem(
+                    "layout_format", f"{resolve.name_text(node)} @ {node.commit[:12]}: {shown} "
+                    f"{'is' if len(flat) == 1 else 'are'} at the top of the package, the layout before cell folders, "
+                    "which this Undine does not read: choose a version published with cell folders "
+                    "(<cell>/<cell>.sch)"))
+                continue
             if self.kind == "tree":
                 node.tree = self.hashes[node]
             line = self.chosen.get((node.git, node.commit, node.subdir or None)) if node.index else None
@@ -2234,9 +2257,9 @@ def _renamed(old: Path, new: Path, name: str) -> dict[str, str]:
         except (mf.ManifestError, OSError, ValueError):
             return None
 
-    def cells(d: Path) -> set[str]:
-        return {cv[0] for f in (d.iterdir() if d.is_dir() else []) if f.is_file()
-                and (cv := celldiff.view_of(f.name)) is not None}
+    def cells(d: Path) -> set[str]:                 # an install before cell folders: its top-level cell files' cells
+        flat = [p.name for p in cellpath.flat_files(d, cellpath.ALL_SUFFIXES)]
+        return {cv[0] for f in _rel_files(d) + flat if (cv := celldiff.view_of(f)) is not None}
     ma, mb = manifest(old), manifest(new)
     if mb is None and ma is None:
         return {}
@@ -3209,6 +3232,7 @@ class _Installed:
         self.found: list[str] = []
         self.notes: list[str] = []
         self.seen: set[str] = set()
+        self.flat: set[str] = set()                      # entries installed in the layout before cell folders
 
     def transitive(self) -> list[str]:
         return [n for n in self.plan if n not in self.declared]
@@ -3250,13 +3274,15 @@ class _Installed:
         return f"{self.g.keys[id][1]} (git {str(commit)[:12]})"
 
     def files(self, id: str) -> list[str]:
-        """The top-level file names of entry `id`: its install's, else the store's record of it."""
+        """The view files of entry `id`'s cell folders ('<cell>/<cell>.sch', as resolve.cell_names reads them): its
+        install's, else the store's record of it. Flat cell files (a version before cell folders) are left out: the
+        row's fields name that install as one to update."""
         d = self.dir_of(id)
         if d is not None:
-            return [f.name for f in d.iterdir() if f.is_file()]
+            return _rel_files(d)
         try:
             return [p for p in locked.files_of(self.prj.path, self.g.names_of(id)[0], self.g.entries[id])
-                    if "/" not in p] if self.readable else []
+                    if cellpath.cell_of(p, cellpath.ALL_SUFFIXES) is not None] if self.readable else []
         except (locked.NotAvailable, DepError, OSError):
             return []
 
@@ -3324,6 +3350,9 @@ class _Installed:
                               f"`python -m undine lib trust {self.prj.name} {name}`")
         pdk = self.pdk_of(id)
         self.seen.add(id)
+        if here and (flat := cellpath.flat_files(d)) and id not in self.flat:
+            self.flat.add(id)
+            self.found.append(str(cellpath.FlatLayoutError(d, [f.name for f in flat], flat_hint(name))))
         cells = _cells(d) if here else []
         internal = [c for c in cells if m is not None and m.exports is not None and c not in m.exports]
         version = str(m.version) if m is not None else want.get("version")
@@ -3376,7 +3405,10 @@ class _Installed:
         ids = list(dict.fromkeys(i for i, _, _, _ in self.plan.values()))
         if not ids:
             return []
-        project = _project_cells(self.prj)
+        try:
+            project = _project_cells(self.prj)
+        except cellpath.FlatLayoutError as e:            # a project not migrated yet (a changeset was open)
+            return [str(e)]
         labels = {id: self.label(id) for id in ids}
         packages = {}
         for id in ids:
@@ -3456,16 +3488,35 @@ def _undine_and_pixi(locked: dict, now: dict, warnings: list[str], notes: list[s
 
 
 def _cells(d: Path) -> list[str]:
-    return sorted({f.stem for f in d.iterdir() if f.suffix in (".sch", ".sym", ".oas")}) if d.is_dir() else []
+    """The cells of an installed library: its cell folders holding a schematic, symbol or layout (a flat install, from
+    a version before cell folders, has none; status names it)."""
+    return list(cellpath.cells_in(d, (".sch", ".sym", ".oas"), strict=False))
 
 
 def _diff_files(old: Path, new: Path) -> dict[str, list[str]]:
+    """{added, removed, modified} between two installs, by path; a cell file at the top of an install from before cell
+    folders compared as its cell folder's (celldiff.folder_path), so an update across the layout change lists what
+    changed in each cell, not every file as removed and added."""
+    from undine.store import celldiff
+
     def shas(d):
-        return {f.relative_to(d).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest()
+        return {celldiff.folder_path(f.relative_to(d).as_posix()): hashlib.sha256(f.read_bytes()).hexdigest()
                 for f in d.rglob("*") if f.is_file() and f.name != MARKER} if d.is_dir() else {}
     a, b = shas(old), shas(new)
     return {"added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)),
             "modified": sorted(k for k in set(a) & set(b) if a[k] != b[k])}
+
+
+def changed_cells(paths) -> dict[str, set[str]]:
+    """{cell: {suffix}} of changed paths of an install (relative to it), the view files of its cell folders
+    (cellpath.cell_of) and the cell files at the top of a version before cell folders (cellpath.flat_cell_of: an
+    update from one removes them); a README, another file in a folder: none."""
+    out: dict[str, set[str]] = {}
+    for f in paths:
+        cs = cellpath.cell_of(f, cellpath.ALL_SUFFIXES) or cellpath.flat_cell_of(f, cellpath.ALL_SUFFIXES)
+        if cs is not None:
+            out.setdefault(cs[0], set()).add(cs[1])
+    return out
 
 
 def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, str] | None = None,
@@ -3480,20 +3531,20 @@ def _used_by(prj, name: str, changes: dict[str, list[str]], renames: dict[str, s
     from undine.layouts import refresh
     from undine.store import celldiff
     renames = renames or {}
-    changed = {Path(f).stem: Path(f).suffix for f in changes["modified"] + changes["removed"]}
+    changed = changed_cells(changes["modified"] + changes["removed"])
     out = []
     for lname, spec in prj.library_specs().items():
         if is_dep(spec):
             continue
         lib = prj.library(lname)
-        for sch in sorted(lib.path.glob("*.sch")) if lib.path.is_dir() else []:
-            text = sch.read_text(errors="replace")
-            hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(name)}/{re.escape(c)}\.sym\}}", text))
+        for cell, views in lib.cell_files((".sch",)).items():
+            text = views[".sch"].read_text(errors="replace")
+            hits = sorted(c for c in changed if re.search(rf"\bC \{{{re.escape(cellpath.sym_ref(name, c))}\}}", text))
             if hits:
-                out.append(f"{lname}/{sch.stem} (schematic) places "
+                out.append(f"{lname}/{cell} (schematic) places "
                            f"{', '.join(celldiff.placed_name(c, renames) for c in hits)}")
         own = set(lib.layout_cells()[0]) if lib.path.is_dir() else set()
-        layouts = {c for c, ext in changed.items() if ext == ".oas"}
+        layouts = {c for c, exts in changed.items() if ".oas" in exts}
         for c, there in refresh.copies_by_origin(prj.path / "history" / f"{lname}.jsonl", [name], layouts, own):
             out.append(f"{lname}/{c} (layout) is a copy of {name}/{there}" + (
                 "" if refreshes else f": not refreshed by this command; update {name} in a changeset (the "

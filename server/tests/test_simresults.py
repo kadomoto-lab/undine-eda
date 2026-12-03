@@ -220,7 +220,7 @@ def test_measures_for_one_run_are_evaluated_without_touching_the_testbench():
                            ("devices/res.sym", 100, {"name": "R1", "value": "1k"}),
                            ("devices/capa.sym", 200, {"name": "C1", "value": "1n"})],
                {"in": ["V1:p", "R1:P"], "out": ["R1:M", "C1:p"], "0": ["V1:m", "C1:m"]})
-    sch = srv.project(ctx.work).library("l").path / "rcm.sch"
+    sch = srv.project(ctx.work).library("l").path / "rcm" / "rcm.sch"
     before = sch.read_text()
     res, err = T.call(ctx, "run_simulation", {"lib": "l", "cell": "rcm", "signals": ["out"],
                                              "analysis": {"type": "tran", "step": "10n", "stop": "8u"},

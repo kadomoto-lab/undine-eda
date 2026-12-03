@@ -16,7 +16,7 @@ GitHub の Web 上のマージで動くドライバ(GitHub はドライバを実
 
 ## 扱いやすくしているもの
 
-Undine はセルとビューごとに 1 つのファイルを保存します(`libs/<lib>/<cell>.sch`、`.sym`、`.oas`、`.netlist.yaml`、`.intent.yaml`)。
+Undine はセルとビューごとに 1 つのファイルを保存します(`libs/<lib>/<cell>/<cell>.sch`、`.sym`、`.oas`、`.netlist.yaml`、`.intent.yaml`。セルごとに 1 つのフォルダ)。
 git はファイル単位で比べてマージするので、別々のセルを変えた 2 つのブランチはマージドライバまで届きません。git が変えた側のファイルをそのまま取ります。
 ドライバが動くのは、両方が変えたファイルだけです。
 

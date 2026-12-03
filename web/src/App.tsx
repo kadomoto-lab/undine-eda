@@ -20,6 +20,7 @@ import { cellGit, cellIndex, groupGit, libraryCount, libraryGit } from "./panels
 import { SchematicView } from "./editors/SchematicView";
 import { RtlView } from "./editors/RtlView";
 import { README, ReadmeView } from "./editors/ReadmeView";
+import { cellOf, parseRef } from "./cellpath";
 import { SymbolEditor } from "./editors/SymbolEditor";
 import { CellOverview } from "./editors/CellOverview";
 import { SymbolCheckPanel } from "./panels/SymbolCheckPanel";
@@ -141,25 +142,27 @@ export function hashParam(k: string): string | null {
 export const hashPanel = () => hashParam("panel");
 
 // ---- a changeset adopted or reverted: the files its merge wrote (its "paths", from the project directory) and the open
-// tabs that show them, which read them again (server/undine/vcs/history.py places a file the same way)
+// tabs that show them, which read them again (server/undine/vcs/history.py places a file the same way): a cell's view
+// is <lib>/<cell>/<cell><suffix> (cellpath.ts), a library's README <lib>/README.md, its log history/<lib>.jsonl
 type FileKind = ViewKind | "intent" | "netlist" | "readme";
-const FILE_KINDS: [FileKind, string][] = [["intent", ".intent.yaml"], ["netlist", ".netlist.yaml"], ["schematic", ".sch"],
-  ["symbol", ".sym"], ["layout", ".oas"], ["rtl", ".sv"], ["rtl", ".v"]];
-/** A written file: its library (its directory's name when that names one; null: it may be any), its cell (null: a
- * library's log, history/<lib>.jsonl) and what it is; null for a file of no cell. */
+const FILE_KINDS: Record<string, FileKind> = { ".intent.yaml": "intent", ".netlist.yaml": "netlist", ".sch": "schematic",
+  ".sym": "symbol", ".oas": "layout", ".sv": "rtl", ".v": "rtl" };
+/** A written file: its library (its library directory's name when that names one; null: it may be any), its cell
+ * (null: a library's log, history/<lib>.jsonl) and what it is; null for a file of no cell (a file at a library's top
+ * other than its README, any other file in a cell folder). */
 interface Written { lib: string | null; cell: string | null; kind: FileKind | "log" }
-function writtenFile(path: string, libs: readonly string[]): Written | null {
+export function writtenFile(path: string, libs: readonly string[]): Written | null {
   const parts = path.split("/");
-  const name = parts[parts.length - 1], dir = parts[parts.length - 2] ?? "";
+  const n = parts.length;
+  const name = parts[n - 1], dir = parts[n - 2] ?? "";
   if (dir === "history" && name.endsWith(".jsonl")) return { lib: name.slice(0, -".jsonl".length), cell: null, kind: "log" };
-  if (name === README) return libs.includes(dir) ? { lib: dir, cell: "", kind: "readme" } : null;   // not the project's own
-  for (const [kind, suffix] of FILE_KINDS) {
-    if (!name.endsWith(suffix) || name.length === suffix.length) continue;
-    let cell = name.slice(0, -suffix.length);
-    if (kind === "layout") try { cell = decodeURIComponent(cell); } catch { /* not %-encoded */ }
-    return { lib: libs.includes(dir) ? dir : null, cell, kind };
-  }
-  return null;
+  // a library's README, not the project's own nor one in a cell folder of another library
+  if (name === README) return libs.includes(dir) && !libs.includes(parts[n - 3] ?? "") ? { lib: dir, cell: "", kind: "readme" } : null;
+  if (n < 2) return null;
+  const cs = cellOf(`${dir}/${name}`, Object.keys(FILE_KINDS));
+  if (!cs) return null;
+  const lib = parts[n - 3] ?? "";
+  return { lib: libs.includes(lib) ? lib : null, cell: cs[0], kind: FILE_KINDS[cs[1]] };
 }
 /** Whether a tab shows a written file: its cell's file of its view or its intent (every view has its intent panel); a
  * schematic also the symbols it places, a layout any layout file (its hierarchy) or its library's log (its journal);
@@ -397,13 +400,22 @@ export function App() {
     if (activeId === id) setActiveId(n[Math.min(i, n.length - 1)]?.id ?? null);
   };
 
-  // Symbol reference from a schematic ("lib/cell.sym" or "cell.sym") -> open its schematic or symbol.
+  // Symbol reference from a schematic -> open its schematic or symbol: a cell's "lib/cell/cell.sym" (or "cell/cell.sym",
+  // relative to the placing library) names its library and cell (cellpath.ts); a PDK's flat "lib/cell.sym" or a bare
+  // "cell.sym" is looked up by its library when that is one, else in the placing library and then in every other.
   const openSymbol = useCallback(async (fromLib: string, symbol: string) => {
-    const parts = symbol.replace(/\.(sym|sch)$/, "").split("/");
-    const cellName = parts[parts.length - 1];
     const libs = info?.libraries.map((l) => l.name) ?? [];
-    const candidates = parts.length > 1 && libs.includes(parts[parts.length - 2])
-      ? [parts[parts.length - 2]] : [fromLib, ...libs.filter((l) => l !== fromLib)];
+    const others = [fromLib, ...libs.filter((l) => l !== fromLib)];
+    const ref = parseRef(symbol, [".sym", ".sch"]);
+    let cellName: string, candidates: string[];
+    if (ref) {
+      cellName = ref.cell;
+      candidates = ref.lib === null ? others : libs.includes(ref.lib) ? [ref.lib] : [];
+    } else {
+      const parts = symbol.replace(/\.(sym|sch)$/, "").split("/");
+      cellName = parts[parts.length - 1];
+      candidates = parts.length > 1 && libs.includes(parts[parts.length - 2]) ? [parts[parts.length - 2]] : others;
+    }
     for (const lib of candidates) {
       const cs = cells[lib] ?? await loadCells(lib).catch(() => [] as CellInfo[]);
       const c = cs.find((x) => x.name === cellName);

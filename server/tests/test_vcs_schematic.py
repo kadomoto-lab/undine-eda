@@ -599,11 +599,11 @@ def test_diff_of_a_moved_instance_and_a_changed_prop():
     shuffled.comps.reverse()
     shuffled.wires = [(w[2], w[3], w[0], w[1], w[4]) for w in reversed(shuffled.wires)]
     assert [c.props["name"] for c in shuffled.comps] == ["l2", "l1", "p2", "p1", "M2", "M1"]
-    ch = schmerge.diff(INV.encode(), xschem.dump(shuffled).encode(), path="libs/l/inv.sch")["changes"]
+    ch = schmerge.diff(INV.encode(), xschem.dump(shuffled).encode(), path="libs/l/inv/inv.sch")["changes"]
     assert ch == [{"do": "mod", "id": "ports", "what": "port order (the subcircuit's pin order)",
                    "before": ["p1", "p2"], "after": ["p2", "p1"]}]
     shuffled.comps[2:4] = shuffled.comps[3:1:-1]                                # the pins back in their order
-    assert schmerge.diff(INV.encode(), xschem.dump(shuffled).encode(), path="libs/l/inv.sch")["changes"] == []
+    assert schmerge.diff(INV.encode(), xschem.dump(shuffled).encode(), path="libs/l/inv/inv.sch")["changes"] == []
 
 
 def test_diff_names_renames_additions_and_pins():

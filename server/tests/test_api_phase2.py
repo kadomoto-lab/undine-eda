@@ -264,14 +264,15 @@ def test_symbols_leave_out_internal_cells_and_the_cell_list_marks_them(tmp_path)
     srv, cl = _server(tmp_path)
     prj = _format2(srv.store.create("p"))
     prj.create_library("mylib")
-    (prj.path / "libs" / "mylib" / "mine.sym").write_text("v {}\nK {type=subcircuit}\n")
+    (prj.path / "libs" / "mylib" / "mine").mkdir()
+    (prj.path / "libs" / "mylib" / "mine" / "mine.sym").write_text("v {}\nK {type=subcircuit}\n")
     assert cl.post("/api/p/p/deps", json={"name": "analog_ip", "git": str(ip), "rev": "v1.2.0"}).status_code == 200
 
     refs = {s["ref"] for s in cl.get("/api/p/p/symbols").json()}
-    assert {"analog_ip/pub.sym", "mylib/mine.sym"} <= refs and "analog_ip/priv.sym" not in refs
+    assert {"analog_ip/pub/pub.sym", "mylib/mine/mine.sym"} <= refs and "analog_ip/priv/priv.sym" not in refs
     cells = {x["name"]: x for x in cl.get("/api/p/p/l/analog_ip/cells").json()}
     assert cells["priv"].get("internal") is True and not cells["pub"].get("internal")
-    assert (deps.dep_dir(prj.path, "analog_ip") / "priv.sym").is_file()     # installed all the same
+    assert (deps.dep_dir(prj.path, "analog_ip") / "priv" / "priv.sym").is_file()     # installed all the same
 
 
 # ------------------------------------------------------------------ set-pdk
@@ -290,7 +291,7 @@ def test_post_pdk_to_a_pdk_a_locked_package_does_not_accept_is_409_with_the_pack
     pdkops.upgrade(prj)
     man = b'[package]\nname = "analog_ip"\nversion = "1.2.0"\n[pdk]\nfamily = "fake"\nvariants = ["fakeA", "fakeB"]\n'
     man += f'commits = ["{A}"]\n'.encode()
-    files = {"comparator.sym": ("100644", cas.put_bytes(b"v {}\n")), MANIFEST: ("100644", cas.put_bytes(man))}
+    files = {"comparator/comparator.sym": ("100644", cas.put_bytes(b"v {}\n")), MANIFEST: ("100644", cas.put_bytes(man))}
     meta = _meta(prj)
     meta["libraries"]["ip"] = {"git": "https://example.org/ip.git", "rev": "v1.2.0"}
     (prj.path / "project.json").write_text(json.dumps(meta, indent=2) + "\n")

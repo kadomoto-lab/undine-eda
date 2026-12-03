@@ -27,6 +27,14 @@ SKY = next((p for p in discover(default_pdk_roots()).values() if p.name == "sky1
 needs_sky = pytest.mark.skipif(SKY is None, reason="sky130A with its standard cells is not installed")
 
 
+def _f(lib, name):
+    """A cell's file in its cell folder (libs/<lib>/<cell>/<cell>.sv), the folder made."""
+    from undine.store import cellpath
+    cell, suffix = name.split(".", 1)
+    cellpath.ensure_dir(lib, cell)
+    return cellpath.cell_file(lib, cell, "." + suffix)
+
+
 def _sky_with(**rules):
     """sky130A with its profile's stdcell_lvs fields replaced by `rules`."""
     prof = dataclasses.replace(SKY.profile, stdcell_lvs=dataclasses.replace(SKY.profile.stdcell_lvs, **rules))
@@ -147,7 +155,7 @@ def test_a_flow_proposed_in_a_changeset():
     import test_changeset as tc
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l").path
-    (lib / "counter.sv").write_text("module counter (input clk, output q);\nendmodule\n")
+    _f(lib, "counter.sv").write_text("module counter (input clk, output q);\nendmodule\n")
     ctx = T.ToolCtx(srv, "p", actor="agent:t")
     assert not T.call(ctx, "open_changeset", {"title": "flow", "reason": "r"})[1]
     config = {"top": {"lib": "l", "cell": "counter"}, "clock": {"port": "clk", "period_ns": 20},
@@ -320,7 +328,7 @@ def test_a_flow_written_in_a_batch_that_is_not_kept_leaves_no_file():
     import test_changeset as tc
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l").path
-    (lib / "counter.sv").write_text("module counter (input clk, output q);\nendmodule\n")
+    _f(lib, "counter.sv").write_text("module counter (input clk, output q);\nendmodule\n")
     ctx = T.ToolCtx(srv, "p", actor="agent:t")
     assert not T.call(ctx, "open_changeset", {"title": "flow", "reason": "r"})[1]
     work = srv.project(ctx.work).path

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_ciel import make_fake_ciel, read_log  # noqa: E402
 from test_pdk_ops import BANNERS, NOW, SKY, SKY2, _tree  # noqa: E402
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.pdks import ciel  # noqa: E402
 from undine.store import cas, deps  # noqa: E402
@@ -73,12 +74,12 @@ def _git(d: Path, *a: str) -> str:
 def _repo(d: Path, text: str = "v {}\nK {type=subcircuit}\n") -> Path:
     """lib/cell.sym holding `text` (one object of its own), tagged v1; v2 changes it."""
     (d / "lib").mkdir(parents=True)
-    (d / "lib" / "cell.sym").write_text(text)
+    cellfiles.at(d / "lib", "cell.sym").write_text(text)
     _git(d, "init", "-q")
     _git(d, "add", "-A")
     _git(d, "commit", "-qm", "v1")
     _git(d, "tag", "v1")
-    (d / "lib" / "cell.sym").write_text(text + "* v2\n")
+    cellfiles.at(d / "lib", "cell.sym").write_text(text + "* v2\n")
     _git(d, "commit", "-qam", "v2")
     _git(d, "tag", "v2")
     return d
@@ -218,7 +219,7 @@ def test_store_verify_finds_an_edited_object_and_removes_it(tmp_path):
     code, out = _cli(root, base, "store", "verify")
     assert code == 0 and "objects checked" in out and "!" not in out, out
     obj = _object(text)
-    (root / "p" / deps.DEPS / "ip" / "cell.sym").unlink()                 # the install's link: the object alone
+    (root / "p" / deps.DEPS / "ip" / "cell" / "cell.sym").unlink()                 # the install's link: the object alone
     obj.chmod(0o644)
     obj.write_text("edited\n")
     code, out = _cli(root, base, "store", "verify", "--dry-run")
@@ -294,7 +295,7 @@ def test_lib_sync_offline_and_status_notes_issues_and_warnings(tmp_path):
     shutil.rmtree(p / deps.DEPS / "ip")
     shutil.rmtree(cas.store_root() / "git")                                # no repository to read: the store alone
     code, out = _cli(root, base, "lib", "sync", "p", "--offline")
-    assert code == 0 and "ip: installed" in out and (p / deps.DEPS / "ip" / "cell.sym").is_file(), out
+    assert code == 0 and "ip: installed" in out and (p / deps.DEPS / "ip" / "cell" / "cell.sym").is_file(), out
 
     assert _cli(root, base, "pdk", "verify", "p", "--pin")[0] == 0
     code, out = _cli(root, base, "lib", "status", "p")

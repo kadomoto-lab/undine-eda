@@ -1,9 +1,9 @@
 # The library README: design rationale
 
-Each library may have `libs/<lib>/README.md`. Packages ship it, and the library browser shows it first, so it is
+Each library may have `libs/<lib>/README.md`, at the library's top beside the cell folders. Packages ship it, and the library browser shows it first, so it is
 where a person (or the next agent) reads why the cells are as they are. The split:
 
-- **Intent** (`<cell>.intent.yaml`): the checked data: ports, supplies, specs, constraints and rules
+- **Intent** (`<cell>/<cell>.intent.yaml`): the checked data: ports, supplies, specs, constraints and rules
   ([intent.md](intent.md)). Lasting checkable requirements go there with `add_intent(...)`.
 - **README**: the rationale in prose, one section per cell under a heading that names the cell (`## ldo_core`).
 

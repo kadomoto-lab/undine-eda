@@ -47,6 +47,11 @@ def layout_source(api, suffix=".oas", name="bundle", cell="top"):
     return path
 
 
+def in_lib(lib_dir, path):
+    """Where an imported file lands: its cell's folder, <lib>/<cell>/<cell>.sch (cellpath)."""
+    return lib_dir / path.stem / path.name
+
+
 def import_file(api, path, view=None, project="p", lib="l"):
     body = {"path": str(path)}
     if view is not None:
@@ -66,8 +71,8 @@ def test_import_xschem_view_uses_filename_stem_and_records_creation(api, view):
     path = source(api, view, "gain-stage")
     response = import_file(api, path, view)
     assert response.status_code == 200, response.text
-    assert response.json() == {"new_cells": ["gain-stage"], "view": view}
-    destination = api.lib.path / path.name
+    assert response.json() == {"new_cells": ["gain-stage"], "view": view, "refs_rewritten": 0, "unresolved": []}
+    destination = in_lib(api.lib.path, path)
     assert destination.read_bytes() == path.read_bytes()
     row = next(c for c in api.client.get("/api/p/p/l/l/cells").json() if c["name"] == "gain-stage")
     assert row["views"] == [view]
@@ -87,16 +92,17 @@ def test_import_xschem_undo_redo_survives_restart(api, view):
     url = f"/api/p/p/l/l/c/imported/{view}/edit"
     undone = api.client.post(url, json={"op": "undo"})
     assert undone.status_code == 200, undone.text
-    assert not (api.lib.path / path.name).exists()
+    assert not in_lib(api.lib.path, path).exists()
     redone = api.client.post(url, json={"op": "redo"})
     assert redone.status_code == 200, redone.text
-    assert (api.lib.path / path.name).read_bytes() == path.read_bytes()
+    assert in_lib(api.lib.path, path).read_bytes() == path.read_bytes()
 
 
 @pytest.mark.parametrize("view", ["schematic", "symbol"])
 def test_import_existing_view_is_refused_without_replacing_or_logging(api, view):
     path = source(api, view)
-    destination = api.lib.path / path.name
+    destination = in_lib(api.lib.path, path)
+    destination.parent.mkdir()
     destination.write_text(xschem.dump(xschem.XFile(texts=[xschem.XText("KEEP", 0, 0, 0, 0, .3, .3, {})])))
     before = snapshot(api)
     response = import_file(api, path, view)
@@ -112,7 +118,7 @@ def test_import_can_add_another_view_to_existing_cell(api, first, second):
     assert import_file(api, second_path, second).status_code == 200
     rows = api.client.get("/api/p/p/l/l/cells").json()
     assert next(c for c in rows if c["name"] == "same_cell")["views"] == ["schematic", "symbol"]
-    assert (api.lib.path / first_path.name).read_bytes() == first_path.read_bytes()
+    assert in_lib(api.lib.path, first_path).read_bytes() == first_path.read_bytes()
 
 
 @pytest.mark.parametrize("view", ["schematic", "symbol"])
@@ -122,13 +128,13 @@ def test_import_in_proposal_is_isolated_and_replayed_on_apply(api, view):
     meta = changesets.create("p", "Import existing view")
     response = import_file(api, path, view, meta["preview"])
     assert response.status_code == 200, response.text
-    work = api.srv.project(meta["preview"]).library("l").path / path.name
+    work = in_lib(api.srv.project(meta["preview"]).library("l").path, path)
     assert work.read_bytes() == path.read_bytes()
-    assert not (api.lib.path / path.name).exists()
+    assert not in_lib(api.lib.path, path).exists()
     record = api.srv.oplog(meta["preview"], "l").read()[-1]
     assert record["changeset"] == meta["id"] and record["op"] == "import_cell"
     changesets.apply("p", meta["id"], "user")
-    assert xschem.parse((api.lib.path / path.name).read_text()) == xschem.parse(path.read_text())
+    assert xschem.parse(in_lib(api.lib.path, path).read_text()) == xschem.parse(path.read_text())
 
 
 @pytest.mark.parametrize("suffix", [".gds", ".oas", ".oasis"])
@@ -139,7 +145,7 @@ def test_layout_formats_use_internal_cell_names_and_layout_is_default(api, suffi
     assert response.json() == {"new_cells": ["top"], "view": "layout"}
     db = api.srv.db("p", "l")
     assert db.cell("top").bbox() == kdb.Box(0, 0, 1000, 2000)
-    assert (api.lib.path / "top.oas").exists()
+    assert (api.lib.path / "top" / "top.oas").exists()
 
 
 @pytest.mark.parametrize("view", ["schematic", "symbol", "layout"])
@@ -213,3 +219,35 @@ def test_dirty_layout_import_is_refused_without_losing_cached_or_saved_work(api)
     assert provenance.layout_sha(db.layout, "existing") == shape_sha
     assert snapshot(api) == before
     assert db.layout.cell("top") is None
+
+
+def test_import_rewrites_flat_references_to_the_projects_cells(api):
+    """An Xschem file from outside places the project's cells flat (`l/inv.sym`, a bare `inv.sym` beside it): the
+    import writes them as cell-folder references (`l/inv/inv.sym`), as the format 4 migration does, says how many it
+    rewrote and which resolve to nothing; other references stay as written."""
+    inv = api.lib.path / "inv" / "inv.sym"
+    inv.parent.mkdir()
+    inv.write_text(xschem.dump(xschem.make_symbol([("A", "ipin"), ("Y", "opin")])))
+    model = xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")
+    model.comps += [xschem.XComp("l/inv.sym", 0, 0, 0, 0, {"name": "x1"}),
+                    xschem.XComp("inv.sym", 100, 0, 0, 0, {"name": "x2"}),
+                    xschem.XComp("l/inv/inv.sym", 200, 0, 0, 0, {"name": "x3"}),
+                    xschem.XComp("nolib/gone.sym", 300, 0, 0, 0, {"name": "x4"})]
+    path = api.imports / "buf.sch"
+    path.write_text(xschem.dump(model))
+    response = import_file(api, path, "schematic")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["new_cells"] == ["buf"] and body["refs_rewritten"] == 2 and body["unresolved"] == ["nolib/gone.sym"]
+    refs = [c.sym for c in xschem.parse((api.lib.path / "buf" / "buf.sch").read_text()).comps]
+    assert refs == ["l/inv/inv.sym", "l/inv/inv.sym", "l/inv/inv.sym", "nolib/gone.sym"]
+
+
+def test_import_refuses_a_cell_named_like_a_library_file(api):
+    """README.md is the library's own file at its root: a cell of that name would need a folder there."""
+    (api.lib.path / "README.md").write_text("# l\n")
+    path = source(api, "symbol", "README.md")
+    before = snapshot(api)
+    response = import_file(api, path, "symbol")
+    assert response.status_code == 400, response.text
+    assert "README.md" in response.json()["detail"] and snapshot(api) == before

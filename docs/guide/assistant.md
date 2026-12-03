@@ -64,8 +64,8 @@ Each cell can have a design intent next to its views: what it is meant to achiev
 
 At the top, each flow step shows whether it has what it needs ("layout: 7 missing"); hover for the list. Problems, such
 as a constraint naming an instance the schematic no longer has, are listed below. Intent edits are recorded with undo /
-redo, and in a proposal they appear in the review like any other change. The file is `<cell>.intent.yaml` in the
-library.
+redo, and in a proposal they appear in the review like any other change. The file is `<cell>/<cell>.intent.yaml` in the
+library (the cell's folder).
 
 The agent always receives the intent of the cell it works on (in its design context; `get_intent` for all of it). It
 works from it, never relaxes a *must* constraint or a spec on its own (it proposes the change instead), and records what

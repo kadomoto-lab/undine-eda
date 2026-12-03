@@ -15,7 +15,7 @@ from undine.store.manifest import MANIFEST, ManifestError
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="git is not installed")
 
 HEAD = '[package]\nname = "ip"\nversion = "1.0.0"\n'
-INCLUDE = HEAD + '[files]\ninclude = ["*.sch", "*.sym", "rtl/**"]\n'
+INCLUDE = HEAD + '[files]\ninclude = ["*/*.sch", "*/*.sym", "rtl/**"]\n'
 
 
 @pytest.fixture(autouse=True)
@@ -70,12 +70,12 @@ def _no_blob_read(monkeypatch):
 
 def test_the_include_tree_is_the_selected_files_plus_the_manifest_and_nothing_else_is_read(tmp_path, fresh_store):
     url, c = _repo(tmp_path / "src", {
-        "lib/" + MANIFEST: INCLUDE, "lib/amp.sch": "sch\n", "lib/amp.sym": "sym\n", "lib/rtl/top.sv": "module t;\n",
-        "lib/sim/tb.spice": "outside include\n", "lib/README.md": "outside too\n", "lib/sub/amp.sch": "not top\n"})
+        "lib/" + MANIFEST: INCLUDE, "lib/amp/amp.sch": "sch\n", "lib/amp/amp.sym": "sym\n", "lib/rtl/top.sv": "module t;\n",
+        "lib/sim/tb.spice": "outside include\n", "lib/README.md": "outside too\n", "lib/sub/amp/amp.sch": "not a cell\n"})
     got = gitsrc.blob_tree(url, c, "lib", files="include")
-    assert sorted(got) == sorted([MANIFEST, "amp.sch", "amp.sym", "rtl/top.sv"])
-    expect = {MANIFEST: ("100644", _hex(INCLUDE)), "amp.sch": ("100644", _hex("sch\n")),
-              "amp.sym": ("100644", _hex("sym\n")), "rtl/top.sv": ("100644", _hex("module t;\n"))}
+    assert sorted(got) == sorted([MANIFEST, "amp/amp.sch", "amp/amp.sym", "rtl/top.sv"])
+    expect = {MANIFEST: ("100644", _hex(INCLUDE)), "amp/amp.sch": ("100644", _hex("sch\n")),
+              "amp/amp.sym": ("100644", _hex("sym\n")), "rtl/top.sv": ("100644", _hex("module t;\n"))}
     assert cas.tree_hash(got) == cas.tree_hash(expect)
     # the store holds the selected files only: nothing outside include was ever read into it
     assert _objects(fresh_store) == {h for _, h in expect.values()}
@@ -84,7 +84,7 @@ def test_the_include_tree_is_the_selected_files_plus_the_manifest_and_nothing_el
 
 
 def test_without_files_or_without_a_manifest_include_gives_the_all_tree(tmp_path):
-    url, c = _repo(tmp_path / "src", {"a/" + MANIFEST: HEAD, "a/amp.sch": "s\n", "a/doc/x.md": "x\n",
+    url, c = _repo(tmp_path / "src", {"a/" + MANIFEST: HEAD, "a/amp/amp.sch": "s\n", "a/doc/x.md": "x\n",
                                       "b/amp.sch": "s\n", "b/notes.txt": "n\n"})
     for sub in ("a", "b"):
         assert gitsrc.blob_tree(url, c, sub, files="include") == gitsrc.blob_tree(url, c, sub, files="all")
@@ -97,35 +97,35 @@ def test_files_must_be_all_or_include(tmp_path):
 
 
 def test_a_link_or_submodule_is_refused_only_inside_the_include_set(tmp_path):
-    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp.sch": "s\n", "docs/a.txt": "a\n"},
+    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp/amp.sch": "s\n", "docs/a.txt": "a\n"},
                    links={"docs/link.txt": "a.txt"}, submodules=("vendor/sub",))
-    assert sorted(gitsrc.blob_tree(url, c, "", files="include")) == sorted([MANIFEST, "amp.sch"])
+    assert sorted(gitsrc.blob_tree(url, c, "", files="include")) == sorted([MANIFEST, "amp/amp.sch"])
     with pytest.raises(GitSourceError, match=r"link\.txt is a symbolic link"):
         gitsrc.blob_tree(url, c, "", files="all")
-    url, c = _repo(tmp_path / "in", {MANIFEST: INCLUDE, "amp.sch": "s\n", "rtl/a.sv": "a\n"},
-                   links={"amp.sym": "amp.sch"}, submodules=("rtl/sub",))
+    url, c = _repo(tmp_path / "in", {MANIFEST: INCLUDE, "amp/amp.sch": "s\n", "rtl/a.sv": "a\n"},
+                   links={"amp/amp.sym": "amp.sch"}, submodules=("rtl/sub",))
     with pytest.raises(GitSourceError, match=r"amp\.sym is a symbolic link"):
         gitsrc.blob_tree(url, c, "", files="include")
-    url, c = _repo(tmp_path / "sm", {MANIFEST: INCLUDE, "amp.sch": "s\n"}, submodules=("rtl/sub",))
+    url, c = _repo(tmp_path / "sm", {MANIFEST: INCLUDE, "amp/amp.sch": "s\n"}, submodules=("rtl/sub",))
     with pytest.raises(GitSourceError, match=r"rtl/sub is a submodule"):
         gitsrc.blob_tree(url, c, "", files="include")
 
 
 def test_an_lfs_pointer_or_bad_path_outside_include_is_not_read(tmp_path):
     lfs = "version https://git-lfs.github.com/spec/v1\noid sha256:" + "a" * 64 + "\nsize 12345\n"
-    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp.sch": "s\n", "gds/big.gds": lfs,
+    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp/amp.sch": "s\n", "gds/big.gds": lfs,
                                       "x/" + cas.MARKER: "{}\n"})
-    assert sorted(gitsrc.blob_tree(url, c, "", files="include")) == sorted([MANIFEST, "amp.sch"])
+    assert sorted(gitsrc.blob_tree(url, c, "", files="include")) == sorted([MANIFEST, "amp/amp.sch"])
     with pytest.raises(GitSourceError, match="is named"):
         gitsrc.blob_tree(url, c, "", files="all")
 
 
 def test_limits_apply_to_the_selected_entries_only(tmp_path, monkeypatch):
-    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp.sch": "s\n",
+    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp/amp.sch": "s\n",
                                       **{f"big/{i}.bin": "x" * 100 for i in range(5)}})
     monkeypatch.setattr(gitsrc, "MAX_FILES", 2)
     monkeypatch.setattr(gitsrc, "MAX_BYTES", len(INCLUDE) + 2)
-    assert sorted(gitsrc.blob_tree(url, c, "", files="include")) == sorted([MANIFEST, "amp.sch"])
+    assert sorted(gitsrc.blob_tree(url, c, "", files="include")) == sorted([MANIFEST, "amp/amp.sch"])
     _no_blob_read(monkeypatch)
     with pytest.raises(GitSourceError, match="7 files under the top, more than the 2"):
         gitsrc.blob_tree(url, c, "", files="all")
@@ -138,7 +138,7 @@ def test_limits_apply_to_the_selected_entries_only(tmp_path, monkeypatch):
 
 
 def test_the_listing_is_bounded_at_ten_times_max_files(tmp_path, monkeypatch):
-    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp.sch": "s\n",
+    url, c = _repo(tmp_path / "src", {MANIFEST: INCLUDE, "amp/amp.sch": "s\n",
                                       **{f"big/{i}.bin": str(i) for i in range(30)}})
     monkeypatch.setattr(gitsrc, "MAX_FILES", 2)
     _no_blob_read(monkeypatch)
@@ -174,11 +174,11 @@ def test_a_manifest_below_the_top_is_not_the_package_manifest(tmp_path):
 
 def test_the_manifest_checks_the_selected_files(tmp_path):
     text = HEAD + '[files]\ninclude = ["rtl/**"]\n'
-    url, c = _repo(tmp_path / "src", {MANIFEST: text, "amp.sch": "s\n", "rtl/a.sv": "a\n"})
-    with pytest.raises(ManifestError, match="files.include: selects no top-level cell"):
+    url, c = _repo(tmp_path / "src", {MANIFEST: text, "amp/amp.sch": "s\n", "rtl/a.sv": "a\n"})
+    with pytest.raises(ManifestError, match="files.include: selects no cell"):
         gitsrc.blob_tree(url, c, "", files="include")
     text = INCLUDE + '[exports]\ncells = ["amp", "ldo"]\n'
-    url, c = _repo(tmp_path / "ex", {MANIFEST: text, "amp.sch": "s\n", "ldo.oas": "l\n"})
+    url, c = _repo(tmp_path / "ex", {MANIFEST: text, "amp/amp.sch": "s\n", "ldo/ldo.oas": "l\n"})
     with pytest.raises(ManifestError, match="exports.cells: .* for ldo"):
         gitsrc.blob_tree(url, c, "", files="include")
 

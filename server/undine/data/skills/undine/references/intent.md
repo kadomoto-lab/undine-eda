@@ -1,6 +1,6 @@
 # Design intent
 
-Each cell has `<cell>.intent.yaml`, on two levels.
+Each cell has `<cell>.intent.yaml` in its folder (`libs/<lib>/<cell>/`), on two levels.
 
 - **Cell intent** says *what* the cell has to achieve. It holds the notes, the ports (kind, side), the supplies, and
   items. Each item has a kind, a why and a source:

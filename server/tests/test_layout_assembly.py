@@ -186,7 +186,7 @@ def test_import_layout_adds_cells_and_never_overwrites_one_silently():
     assert out["top"] == ["cdac"] and out["added"] == ["cdac", "leaf"] and out["replaced"] == []
     db = srv.db(ctx.work, "l")
     assert db.cell("cdac").bbox() == kdb.Box(0, 0, 1500, 500)
-    assert (srv.project(ctx.work).library("l").path / "cdac.oas").is_file()                  # saved right away
+    assert (srv.project(ctx.work).library("l").path / "cdac" / "cdac.oas").is_file()                  # saved right away
     assert ("l", "import_layout", "cdac", [("c", "add", "cdac"), ("c", "add", "leaf")]) in _ops(cs, ctx)
     assert srv.db("p", "l").layout.cell("cdac") is None                                       # the real design is untouched
     out = _call(ctx, "import_layout", lib="l", path=str(f))                                   # again: the same cells

@@ -127,7 +127,7 @@ def _stored_tree(cell: str) -> str:
     """A tree recorded in the test's store with its objects: the adopt, which installs from the store only (and refuses
     an entry the store lacks), installs it."""
     from undine.store import cas
-    return cas.write_tree({f"{cell}.sym": ("100644", cas.put_bytes(f"v {{}}\n* {cell}\n".encode()))})
+    return cas.write_tree({f"{cell}/{cell}.sym": ("100644", cas.put_bytes(f"v {{}}\n* {cell}\n".encode()))})
 
 
 def _base_lock(srv) -> None:
@@ -156,7 +156,7 @@ def test_two_changesets_adding_different_dependencies_adopt_in_either_order(_sto
     got = json.loads((p / deps.LOCK).read_text())["libraries"]
     assert got["amp"]["commit"] == C1 and got["bias"]["commit"] == C2
     for n in ("amp", "bias"):                                # installed after each adopt, from the store
-        assert (deps.dep_dir(p, n) / f"{n}.sym").read_text() == f"v {{}}\n* {n}\n"
+        assert (deps.dep_dir(p, n) / n / f"{n}.sym").read_text() == f"v {{}}\n* {n}\n"
 
 
 @pytest_git

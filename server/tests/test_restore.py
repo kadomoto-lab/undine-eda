@@ -41,7 +41,7 @@ def test_restore_rebuilds_the_state_at_a_checkpoint_and_apply_follows_it():
     sch(srv, P).set_props("i", "R1", {"value": "2k"})                     # gseq 1: the checkpoint
     g = last(srv, P)
     sch(srv, P).set_props("i", "R1", {"value": "3k"})
-    sch(srv, P).add_instance("r.sym", 100, 0, 0, 0, {"name": "R9", "value": "9k"})
+    sch(srv, P).add_instance("l/r/r.sym", 100, 0, 0, 0, {"name": "R9", "value": "9k"})
     out = cs.restore("p", cid, g, "user")
     assert val(srv, P) == "2k" and "R9" not in [c.props.get("name") for c in sch(srv, P)._load().comps]
     ops = [o["op"] for o in out["changes"][0]["ops"]]
@@ -71,7 +71,7 @@ def test_restore_drops_a_cell_brought_in_from_a_file():
 
 def test_an_addition_undone_after_the_checkpoint_comes_back():
     root, srv, cs, cid, P = setup()
-    sch(srv, P).add_instance("r.sym", 100, 0, 0, 0, {"name": "R9", "value": "9k"})
+    sch(srv, P).add_instance("l/r/r.sym", 100, 0, 0, 0, {"name": "R9", "value": "9k"})
     g = last(srv, P)                                                        # checkpoint: R9 is there
     sch(srv, P).undo()                                                      # ... then taken back
     sch(srv, P).set_props("i", "R1", {"value": "5k"})                      # a new edit drops the redo stack
@@ -122,11 +122,11 @@ def test_cells_created_after_the_checkpoint_are_removed():
     sch(srv, P).set_props("i", "R1", {"value": "2k"})
     g = last(srv, P)
     assert not T.call(ctx, "create_cell", {"lib": "l", "cell": "ota", "views": ["schematic", "layout"], "reason": "new"})[1]
-    assert not T.call(ctx, "add_instance", {"lib": "l", "cell": "ota", "symbol": "r.sym", "params": {"name": "RL"}, "reason": "load"})[1]
+    assert not T.call(ctx, "add_instance", {"lib": "l", "cell": "ota", "symbol": "l/r/r.sym", "params": {"name": "RL"}, "reason": "load"})[1]
     work = srv.project(P).library("l")
-    assert (work.path / "ota.sch").is_file() and srv.db(P, "l").layout.cell("ota") is not None
+    assert (work.path / "ota" / "ota.sch").is_file() and srv.db(P, "l").layout.cell("ota") is not None
     cs.restore("p", cid, g, "user")
-    assert not (work.path / "ota.sch").exists() and srv.db(P, "l").layout.cell("ota") is None
+    assert not (work.path / "ota" / "ota.sch").exists() and srv.db(P, "l").layout.cell("ota") is None
     assert not T.call(ctx, "create_cell", {"lib": "l", "cell": "ota", "views": ["schematic"], "reason": "again"})[1]   # the name is free
     shutil.rmtree(root)
 
@@ -138,7 +138,7 @@ def test_a_failed_restore_changes_nothing():
     g = last(srv, P)
     sch(srv, P).set_props("i", "R1", {"value": "3k"})
     T.call(ctx, "create_cell", {"lib": "l", "cell": "ota", "reason": "new"})
-    sota = srv.project(P).library("l").path / "ota.sch"
+    sota = srv.project(P).library("l").path / "ota" / "ota.sch"
     sota.write_text(sota.read_text() + "T {edited outside} 0 0 0 0 0.2 0.2 {}\n")   # not in the log
     before = {r["seq"] for r in srv.oplog(P, "l")._read_all()}
     with pytest.raises(ChangesetError, match="nothing was changed"):

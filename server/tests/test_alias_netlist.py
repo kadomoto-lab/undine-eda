@@ -1,6 +1,6 @@
-"""A local alias resolves end to end (docs/design/packages.md, Resolution 5): analog_ip's buf places `bias/inv.sym`,
-bias being its local name for the package bias_gen, whose own inv places `bias_gen/r.sym`. lib add installs bias_gen
-under both names, so a project testbench placing analog_ip/buf.sym (and bias_gen/inv.sym) netlists with Undine's
+"""A local alias resolves end to end (docs/design/packages.md, Resolution 5): analog_ip's buf places `bias/inv/inv.sym`,
+bias being its local name for the package bias_gen, whose own inv places `bias_gen/r/r.sym`. lib add installs bias_gen
+under both names, so a project testbench placing analog_ip/buf/buf.sym (and bias_gen/inv/inv.sym) netlists with Undine's
 netlister and with Xschem's, on the project's one symbol path, with one `.subckt inv` and no missing symbol."""
 import copy
 import re
@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.schematics import schematic, xschem  # noqa: E402
 from undine.store import deps  # noqa: E402
@@ -30,7 +31,7 @@ INV_SYM = ('v {xschem version=3.4.5 file_version=1.2}\nK {type=subcircuit\nforma
            'template="name=x1"}\nB 5 -22.5 -2.5 -17.5 2.5 {name=a dir=in}\nB 5 17.5 -2.5 22.5 2.5 {name=y dir=out}\n')
 INV_SCH = V + "\n".join([
     "C {devices/iopin.sym} -200 0 0 0 {name=p1 lab=a}", "C {devices/iopin.sym} -200 40 0 0 {name=p2 lab=y}",
-    "C {bias_gen/r.sym} 0 0 0 0 {name=R1 value=1k}",                  # its own cell, by its [package] name
+    "C {bias_gen/r/r.sym} 0 0 0 0 {name=R1 value=1k}",                  # its own cell, by its [package] name
     "C {devices/lab_pin.sym} 0 -30 0 0 {name=l1 lab=a}", "C {devices/lab_pin.sym} 0 30 0 0 {name=l2 lab=y}"]) + "\n"
 
 
@@ -59,7 +60,7 @@ def _git(d: Path, *a: str) -> str:
 def _repo(d: Path, files: dict[str, str], tag: str) -> Path:
     d.mkdir(parents=True)
     for rel, text in files.items():
-        (d / rel).write_text(text)
+        cellfiles.at(d, rel).write_text(text)                       # a cell's file in its folder
     _git(d, "init", "-q")
     _git(d, "add", "-A")
     _git(d, "commit", "-qm", tag)
@@ -86,7 +87,7 @@ def _project(tmp_path: Path):
     manifest = ('[package]\nname = "analog_ip"\nversion = "1.2.0"\n\n[dependencies]\n'
                 f'bias = {{ git = "{bias}", rev = "v0.3.0", package = "bias_gen" }}\n')
     buf_sym = INV_SYM.replace("{name=a ", "{name=in ").replace("{name=y ", "{name=o0 ")
-    ip = _repo(src / "analog_ip", {"undine-package.toml": manifest, "buf.sch": _places("buf", ["bias/inv.sym"], True),
+    ip = _repo(src / "analog_ip", {"undine-package.toml": manifest, "buf.sch": _places("buf", ["bias/inv/inv.sym"], True),
                                    "buf.sym": buf_sym}, "v1.2.0")
     store = ProjectStore(tmp_path / "projects", {})
     prj = store.create("p")
@@ -94,10 +95,10 @@ def _project(tmp_path: Path):
     deps.add(prj, "analog_ip", str(ip), "v1.2.0")
     prj = store.get("p")
     lib = prj.create_library("mylib")
-    tb = lib.path / "tb.sch"
-    tb.write_text(_places("tb", ["analog_ip/buf.sym"]))
-    both = lib.path / "tb2.sch"
-    both.write_text(_places("tb2", ["analog_ip/buf.sym", "bias_gen/inv.sym"]))
+    tb = cellfiles.at(lib.path, "tb.sch")
+    tb.write_text(_places("tb", ["analog_ip/buf/buf.sym"]))
+    both = cellfiles.at(lib.path, "tb2.sch")
+    both.write_text(_places("tb2", ["analog_ip/buf/buf.sym", "bias_gen/inv/inv.sym"]))
     return store.get("p"), tb, both
 
 

@@ -575,7 +575,7 @@ def test_one_click_update_with_an_unsaved_edit_of_the_copy(tmp_path):
     assert r.status_code == 409 and out["code"] == "merge_conflict", r.text
     cid = out["params"]["changeset"]
     assert cs.get("p", cid)["status"] == "open"                      # kept open for the person
-    assert any(f["path"] == "libs/l/comp.oas" for f in out["files"])
+    assert any(f["path"] == "libs/l/comp/comp.oas" for f in out["files"])
     boxes = [str(s.box) for s in srv.db("p", "l").cell("comp").shapes(db.layout.layer(68, 20)).each()]
     assert "(0,0;7,7)" in boxes and "(0,0;300,50)" in boxes            # the project's edit and copy as they were
 

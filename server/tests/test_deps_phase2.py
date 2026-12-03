@@ -19,6 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.pdks.pdk import Pdk  # noqa: E402
 from undine.store import cas, deps, gitsrc, trust  # noqa: E402
@@ -57,9 +58,7 @@ def _put(repo: Path, files: dict[str, str], tag: str) -> str:
         repo.mkdir(parents=True, exist_ok=True)
         _git(repo, "init", "-q")
     for rel, text in files.items():
-        p = repo / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        cellfiles.at(repo, rel).write_text(text)          # a cell's file in its folder: x.sym -> x/x.sym
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", tag)
     _git(repo, "tag", tag)
@@ -184,8 +183,8 @@ def test_diamond_installs_c_once_hard_linked_and_fetches_it_once(tmp_path, monke
     assert pc["commit"] == _git(c, "rev-parse", "v1.0.0") and "subdir" not in pc
     assert _fetched(log, c) == 1                                    # the second add holds c as locked
     # hard links into the store, and a marker that says who placed it
-    hex = cas.read_tree(pc["tree"])["c_cell.sym"][1]
-    assert (deps.dep_dir(prj.path, "c") / "c_cell.sym").stat().st_ino == cas.object_path(hex).stat().st_ino
+    hex = cas.read_tree(pc["tree"])["c_cell/c_cell.sym"][1]
+    assert (deps.dep_dir(prj.path, "c") / "c_cell" / "c_cell.sym").stat().st_ino == cas.object_path(hex).stat().st_ino
     m = _marker(prj, "c")
     assert (m["name"], m["direct"], m["package"], m["version"], m["via"]) == ("c", False, "c", "1.0.0", ["a", "b"])
     assert _marker(prj, "a")["direct"] is True and "via" not in _marker(prj, "a")
@@ -228,16 +227,16 @@ def test_cell_names_clash_between_packages_but_not_with_one_package_under_two_na
     deps.add(store.get("p"), "z", str(z), "v1.0.0")
     lock = _lock(prj)
     assert lock["libraries"]["x"]["names"] == ["x", "x2"] and lock["libraries"]["z"]["deps"] == {"x2": "x"}
-    assert (deps.dep_dir(prj.path, "x2") / "comparator.sym").stat().st_ino == \
-        (deps.dep_dir(prj.path, "x") / "comparator.sym").stat().st_ino
+    assert (deps.dep_dir(prj.path, "x2") / "comparator" / "comparator.sym").stat().st_ino == \
+        (deps.dep_dir(prj.path, "x") / "comparator" / "comparator.sym").stat().st_ino
 
     # a layout copy of the placed comparator in a project library is no clash; a schematic of that name is
     lib = prj.create_library("mylib")
     ly = kdb.Layout()
     ly.create_cell("comparator")
-    ly.write(str(lib.path / "comparator.oas"))
+    ly.write(str(cellfiles.at(lib.path, "comparator.oas")))
     deps.update(store.get("p"), "x")
-    (lib.path / "comparator.sch").write_text("v {}\n")
+    cellfiles.at(lib.path, "comparator.sch").write_text("v {}\n")
     e = _refused(lambda: deps.update(store.get("p"), "x"), deps.ResolveError)
     assert str(e) == "comparator: x 1.0.0 and project library mylib; nothing was changed"
 
@@ -251,7 +250,7 @@ def test_an_alias_installs_the_package_under_both_names_sharing_inodes(tmp_path)
     lock = _lock(prj)
     assert lock["libraries"]["analog_ip"]["deps"] == {"bias": "bias_gen"}
     assert lock["packages"]["bias_gen"]["names"] == ["bias", "bias_gen"]
-    one, two = (deps.dep_dir(prj.path, n) / "ref.sym" for n in ("bias", "bias_gen"))
+    one, two = (deps.dep_dir(prj.path, n) / "ref" / "ref.sym" for n in ("bias", "bias_gen"))
     assert one.stat().st_ino == two.stat().st_ino
     for n in ("bias", "bias_gen"):
         m = _marker(prj, n)
@@ -297,7 +296,7 @@ def test_a_phase_1_entry_satisfies_a_package_requiring_its_commit_and_is_not_mov
     """Mixed modes: the locked phase 1 entry (every file) and b's requirement (its include set) are one version when
     git, commit and subdir agree; the entry keeps its tree and its install."""
     src = tmp_path / "src"
-    ip = _package(src, "analog_ip", "1.2.0", body='\n[files]\ninclude = ["*.sym"]\n', extra={"README": "docs\n"})
+    ip = _package(src, "analog_ip", "1.2.0", body='\n[files]\ninclude = ["*/*.sym"]\n', extra={"README": "docs\n"})
     commit = _git(ip, "rev-parse", "v1.2.0")
     b = _package(src, "b", deps_={"analog_ip": _dep(ip, commit)})           # the same commit by another rev
     store, prj = _project(tmp_path)
@@ -386,14 +385,14 @@ def test_relock_upgrade_writes_format_2_once_and_a_refusal_leaves_format_1(tmp_p
     assert writes == [2] and lock["format"] == 2 and r["created"] is False
     assert lock["libraries"]["a"]["deps"] == {"c": "c"} and set(lock["packages"]) == {"c"}
     assert [x["name"] for x in r["resolved"]] == ["a", "c"]
-    assert (deps.dep_dir(prj.path, "c") / "comparator.sym").is_file()
+    assert (deps.dep_dir(prj.path, "c") / "comparator" / "comparator.sym").is_file()
     assert deps.relock(store.get("p"))["resolved"] == []                  # complete now: nothing to resolve
 
 
 def test_plain_dependencies_keep_phase_1_entries_and_a_phase_1_entry_is_not_converted(tmp_path):
     src = tmp_path / "src"
     plain = src / "plain"
-    _put(plain, {"lib/inv.sym": SYM, "README": "x\n"}, "v1")
+    _put(plain, {"lib/inv/inv.sym": SYM, "README": "x\n"}, "v1")
     for fmt in (1, 2):
         store, prj = _project(tmp_path / f"f{fmt}", fmt=fmt)
         deps.add(prj, "ip", str(plain), "v1", "lib")
@@ -401,7 +400,7 @@ def test_plain_dependencies_keep_phase_1_entries_and_a_phase_1_entry_is_not_conv
         assert set(entry) == {"git", "rev", "subdir", "commit", "sha" if fmt == 1 else "tree"}
         assert deps.installed(prj.path, "ip") == entry and "packages" not in _lock(prj)
     # a phase 1 entry of a package (format 2, no files key) stays as it is when another dependency is added
-    ip = _package(src, "analog_ip", "1.2.0", body='\n[files]\ninclude = ["*.sym"]\n', extra={"README": "docs\n"})
+    ip = _package(src, "analog_ip", "1.2.0", body='\n[files]\ninclude = ["*/*.sym"]\n', extra={"README": "docs\n"})
     store, prj = _project(tmp_path / "mixed")
     entry = _phase1_entry(prj, store, "analog_ip", ip, "v1.2.0")
     deps.add(store.get("p"), "ip", str(plain), "v1", "lib")
@@ -505,22 +504,22 @@ def test_update_moves_a_package_and_its_dependencies_and_drops_what_it_no_longer
     r = deps.update(store.get("p"), "a", "v2.0.0")
     lock = _lock(prj)
     assert set(lock["packages"]) == {"c"} and lock["packages"]["c"]["version"] == "1.1.0"
-    assert not deps.dep_dir(prj.path, "d").exists() and (deps.dep_dir(prj.path, "c") / "c_new.sym").is_file()
+    assert not deps.dep_dir(prj.path, "d").exists() and (deps.dep_dir(prj.path, "c") / "c_new" / "c_new.sym").is_file()
     moved = {p["package"]: p for p in r["packages_changed"]}
     assert set(moved) == {"a", "c", "d"} and moved["d"]["to"] is None
-    assert moved["c"]["changed"]["added"] == ["c_new.sym"] and moved["c"]["names"] == ["c"]
+    assert moved["c"]["changed"]["added"] == ["c_new/c_new.sym"] and moved["c"]["names"] == ["c"]
     assert prj.library_specs()["a"]["rev"] == "v1.0.0" and store.get("p").library_specs()["a"]["rev"] == "v2.0.0"
 
 
 def test_trust_goes_with_an_update_to_another_commit_and_start_sim_refuses_again(tmp_path):
     from undine.server.api import Server
-    from test_netlist_sources import _cell, _code, _devices, _sub
+    from test_netlist_sources import _code, _devices, _fcell, _sub
     _devices()
     repo = tmp_path / "src" / "ip"
-    _cell(repo, "inv", [_code("s1", ".control\necho one\n.endc")])
+    _fcell(repo, "inv", [_code("s1", ".control\necho one\n.endc")])
     (repo / MANIFEST).write_text(_manifest("analog_ip", "1.2.0"))
     _put(repo, {}, "v1")
-    _cell(repo, "inv", [_code("s1", ".control\necho two\n.endc")])
+    _fcell(repo, "inv", [_code("s1", ".control\necho two\n.endc")])
     _put(repo, {}, "v2")                                                     # other content, the same version
     srv = Server(tmp_path / "projects", {}, [tmp_path])
     srv.store.create("p").create_library("l")
@@ -528,7 +527,7 @@ def test_trust_goes_with_an_update_to_another_commit_and_start_sim_refuses_again
     deps.write_lock(prj.path, {**deps.read_lock(prj.path), "format": 2, "pdk": None, "tools": copy.deepcopy(NOW)})
     r = deps.add(srv.project("p"), "analog_ip", str(repo), "v1")
     assert r["flagged"]["spice"] == 1 and r["trusted"] is False
-    _cell(srv.project("p").library("l").path, "tb", _sub("analog_ip/inv.sym", "x1"), ports=False)
+    _fcell(srv.project("p").library("l").path, "tb", _sub("analog_ip/inv/inv.sym", "x1"), ports=False)
     with pytest.raises(trust.UntrustedContent):
         srv.start_sim("p", "l", "tb", {"type": "op"})
 
@@ -592,7 +591,7 @@ def test_lib_lock_completes_a_phase_1_entry_whose_manifest_names_dependencies_at
     lock = _lock(prj)
     got = lock["libraries"]["a"]
     assert got["commit"] == entry["commit"] and got["files"] == "include" and got["deps"] == {"c": "c"}
-    assert set(lock["packages"]) == {"c"} and (deps.dep_dir(prj.path, "c") / "c_cell.sym").is_file()
+    assert set(lock["packages"]) == {"c"} and (deps.dep_dir(prj.path, "c") / "c_cell" / "c_cell.sym").is_file()
     assert deps._incomplete(store.get("p"), lock) == {}
 
 

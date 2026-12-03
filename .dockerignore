@@ -1,0 +1,30 @@
+# The image build (Dockerfile) sees only what it uses: an allowlist, so local files in a working tree (.env, editor
+# and agent settings, project directories, keys) never reach the build context or the image's /opt/undine.
+*
+!pixi.toml
+!pixi.lock
+!LICENSE
+!README.md
+!server
+!web
+!examples
+!scripts
+!docker
+
+# within those, what the build makes itself or does not need
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.egg-info
+**/.env*
+**/*.key
+**/*.pem
+**/undine-projects
+server/dist
+server/target
+server/tests
+server/undine/_core*.so
+web/node_modules
+web/dist
+web/.vite
+**/*_temp.gds

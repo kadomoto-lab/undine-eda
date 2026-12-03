@@ -1,5 +1,58 @@
 # インストール
 
+<a id="docker"></a>
+## Docker
+
+Undine を試す一番早い方法です。すべてが入ったイメージを、1 行で起動します(Docker または Podman、x86-64。Apple シリコンではエミュレーションで動きます。後述):
+
+```sh
+docker run -p 127.0.0.1:8700:8700 ghcr.io/kadomoto-lab/undine-eda
+```
+
+起動したら <http://localhost:8700> を開きます。`127.0.0.1:` はポートを自分のマシンの中だけに留めます。Undine にはまだサインインがないので、
+信頼できないネットワークには公開しないでください。
+
+| イメージの中身 | |
+|---|---|
+| Undine | Rust コアを含むサーバーとビルド済みの UI。`main`(`:latest`)またはリリース(`:0.1.0` など)のもの |
+| ツール | OSDI 対応の ngspice 47、KLayout アプリケーション 0.30.12、Magic、Netgen、Xschem、Verilator、sky130 用 PCell 環境(gdsfactory 8) |
+| PDK | SkyWater sky130A([Apache-2.0](https://github.com/google/skywater-pdk/blob/main/LICENSE))。ciel で、Undine がテストしているコミットを `/opt/pdk` に入れています。sky130B と I/O・SRAM ライブラリ(`sky130_fd_io`、`sky130_sram_macros`)は含みません |
+| サンプル | プロジェクト `demo`。ライブラリ `mylib` に[チュートリアル](../tutorials/inverter.md)のインバータ(回路図、シンボル、テストベンチ `tb_inv`、LVS を通るレイアウト)があります |
+
+プロジェクトはコンテナ内の `/home/undine/undine-projects` にあり、イメージには残りません。もう一度 `docker run` すると、サンプルだけの状態から
+始まります。作業を残すには、コンテナに名前を付け、プロジェクトを名前付きボリュームに置きます(初回の起動でサンプルがボリュームにコピーされます):
+
+```sh
+docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/undine-projects ghcr.io/kadomoto-lab/undine-eda
+```
+
+あとで再開するときは `docker start -a undine` です(ボリュームなしで使った場合、作業は `docker ps -a` に出る停止したコンテナの中に、
+削除するまで残っています)。
+
+コマンドラインは動いているコンテナの中で使えます(例: `docker exec -it undine undine doctor`、`docker exec -it undine bash`)。
+Undine の環境が有効になっているので、ドキュメントの `pixi run ...` はコマンドそのものです(`pixi run` を付けてもそのコマンドを実行します)。
+リポジトリの examples は `~/examples` にあり、サーバーは MCP を有効にして動いているので `undine call ...` も使えます。
+ほかの PDK(GF180MCU、IHP SG13G2)はイメージに入っていません。使うときは[ソースからインストール](#1-before-you-start)してください。
+
+イメージは linux/amd64 です。Apple シリコンでは Docker がエミュレーションで動かし、プラットフォームが合わないという警告を出します。
+警告を消すには、コマンドに `--platform linux/amd64` を付けてください。
+
+<a id="github-codespaces"></a>
+### GitHub Codespaces
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kadomoto-lab/undine-eda?quickstart=1)
+
+リポジトリの dev container(`.devcontainer/devcontainer.json`)が、同じイメージを codespace で動かします。GitHub アカウントの無料枠の範囲で使え、
+Undine は codespace と一緒に起動してブラウザのタブで開きます。転送されたポートは既定でプライベートなので、GitHub にサインインした本人しか
+アクセスできません。この設定のまま使ってください。codespace のターミナルでは、上の `docker exec` と同じコマンドラインが使えます。
+codespace は動いている間は計算時間の枠を、停止していてもストレージの枠を使います(イメージは約 3.6 GB)。使い終わったら
+<https://github.com/codespaces> で削除してください。
+
+<a id="install-from-source"></a>
+## ソースからインストール
+
+ここから先は、pixi で Undine を自分のマシンにインストールする手順です。自分の設計、ほかの PDK、開発にはこちらを使います。
+
 <a id="1-before-you-start"></a>
 ## 1. 始める前に
 

@@ -103,19 +103,24 @@ def _region(layout: kdb.Layout, cell: kdb.Cell, key: tuple[int, int]) -> kdb.Reg
     return kdb.Region(cell.begin_shapes_rec(li)) if li is not None else kdb.Region()
 
 
+def _top_region(layout: kdb.Layout, cell: kdb.Cell, key: tuple[int, int]) -> kdb.Region:
+    """The shapes `cell` itself has on `key`, none of its sub-cells' (what a precheck that reads the top cell's own
+    polygons sees)."""
+    li = _layer(layout, key)
+    return kdb.Region(cell.shapes(li)) if li is not None else kdb.Region()
+
+
 def _texts(layout: kdb.Layout, cell: kdb.Cell, keys: list[tuple[int, int]]) -> list[tuple[str, kdb.Point]]:
+    """The texts of `cell` itself on `keys`: a sub-cell's labels (a hardened macro's VPWR / VGND / pin names) are its
+    own, not the tile's."""
     out = []
     for key in keys:
         li = _layer(layout, key)
         if li is None:
             continue
-        it = cell.begin_shapes_rec(li)
-        while not it.at_end():
-            s = it.shape()
+        for s in cell.shapes(li).each():
             if s.is_text():
-                t = s.text.transformed(it.trans())
-                out.append((t.string, kdb.Point(t.x, t.y)))
-            it.next()
+                out.append((s.text.string, kdb.Point(s.text.x, s.text.y)))
     return out
 
 
@@ -188,17 +193,16 @@ def tt_analog_pin_rects(uses_vapwr: bool = False) -> list[tuple[float, float, fl
 
 
 def tt_pins(layout: kdb.Layout, cell: kdb.Cell, prof) -> dict[str, list[list[int]]]:
-    """Label name -> boxes (dbu) of the drawn met4 shapes under the label (a stripe, not the wires that join it)."""
+    """Label name -> boxes (dbu) of the drawn met4 shapes under the label (a stripe, not the wires that join it), both
+    of the top cell itself: TT's precheck reads the pins from the top cell's own polygons (pin_check.py, `top.polygons`),
+    so a hardened macro's VPWR / VGND straps and pin labels inside it are no pins of the tile (tt_power, the LEF)."""
     texts = _texts(layout, cell, [MET4_LABEL, (71, 16), MET4])
     li = _layer(layout, MET4)
     shapes = []
     if li is not None:
-        it = cell.begin_shapes_rec(li)
-        while not it.at_end():
-            s = it.shape()
+        for s in cell.shapes(li).each():
             if s.is_box() or s.is_polygon() or s.is_path():
-                shapes.append(s.polygon.transformed(it.trans()))
-            it.next()
+                shapes.append(s.polygon)
     pins: dict[str, list[list[int]]] = {}
     for name, p in texts:
         for poly in shapes:
@@ -281,7 +285,7 @@ def tt_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> lis
     # --- template pins exist on met4 exactly, and on the pin purpose (71/16) the precheck reads them from
     met4 = _region(layout, cell, MET4)
     met4.merge()
-    pinreg = _region(layout, cell, MET4_PIN)
+    pinreg = _top_region(layout, cell, MET4_PIN)        # the precheck reads the top cell's own polygons
     pinreg.merge()
     inner = lambda r: _rect_region([r[0] + 1, r[1] + 1, r[2] - 1, r[3] - 1])        # the precheck tests the corners 1 nm inside
     missing = [n for n, p in tpl["pins"].items() if (_rect_region([v / 1000 / dbu for v in p["rect"]]) - met4).count() > 0]

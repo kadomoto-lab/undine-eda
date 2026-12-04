@@ -27,6 +27,11 @@ extracted (KLayout's deep mode builds the transistors of an or4b_2 whose p-diffu
 the parent, which then does not match), and the cells a place-and-route run adds for the layout alone (fill, tap,
 decap, antenna diode: `physical`) lose their devices (`strip` layers: diffusion and poly) and keep their wells, taps
 and rails, so the n-wells of a row still reach their taps and nothing the schematic does not have is compared.
+
+Magic + Netgen LVS (netgen_reference, layout_for_netgen): Magic extracts flat, and Netgen compares the cells' own
+SPICE (transistor and resistor calls as the PDK writes them) with it, flattening what has no extracted subcircuit. The
+physical cells are handled as above: out of the reference, and without their devices in the copy Magic reads; the
+copy's other changes are for KLayout's deck alone.
 """
 from __future__ import annotations
 
@@ -176,6 +181,40 @@ def _definition(pdk, name: str, lib: str) -> tuple[tuple[list[str], list[str]] |
     return None, looked
 
 
+def _calls(lines: list[str], pdk) -> dict[str, tuple[str, str]]:
+    """{lower name: (name, its library)} of the PDK's standard cells netlist `lines` calls and does not define."""
+    defined = {ln.split()[1].lower() for ln in lines if ln.strip().lower().startswith(".subckt") and len(ln.split()) > 1}
+    calls: dict[str, tuple[str, str]] = {}
+    for ln in lines:
+        t = ln.split()
+        if not t or t[0][:1] not in "xX":
+            continue
+        args = [x for x in t[1:] if "=" not in x]
+        name = args[-1] if args else ""
+        if name.lower() in defined or name.lower() in calls or not (hit := pdk.profile.stdcell(name)):
+            continue
+        calls[name.lower()] = (name, hit[0])
+    return calls
+
+
+def _check_nodes(lines: list[str], pins_of: dict[str, list[str]]) -> None:
+    """ValueError for a call of a standard cell with a node too many or too few (never padded)."""
+    for ln in lines:
+        t = ln.split()
+        if not t or t[0][:1] not in "xX":
+            continue
+        args = [x for x in t[1:] if "=" not in x]
+        if args and (pins := pins_of.get(args[-1].lower())) is not None and len(args) - 1 != len(pins):
+            raise ValueError(f"{t[0]} calls {args[-1]} with {len(args) - 1} nets; the cell has {len(pins)} pins "
+                             f"({' '.join(pins)}): the instance's symbol does not write a node for each pin")
+
+
+def _is_physical_call(ln: str, physical: set[str]) -> bool:
+    t = ln.split()
+    args = [x for x in t[1:] if "=" not in x] if t and t[0][:1] in "xX" else []
+    return bool(args) and args[-1].lower() in physical
+
+
 def reference(text: str, pdk) -> tuple[str, dict]:
     """The reference netlist `text` with the standard cells it calls and does not define (module docstring), and what
     was done: {"cells": [cell], "ties": [instance], "joined": {net: the net it joined}, "physical": [instance],
@@ -186,17 +225,7 @@ def reference(text: str, pdk) -> tuple[str, dict]:
     if rules is None:
         return text, {}
     lines = _lines(text)
-    defined = {ln.split()[1].lower() for ln in lines if ln.strip().lower().startswith(".subckt") and len(ln.split()) > 1}
-    calls: dict[str, tuple[str, str]] = {}              # lower name -> (name, its library)
-    for ln in lines:
-        t = ln.split()
-        if not t or t[0][:1] not in "xX":
-            continue
-        args = [x for x in t[1:] if "=" not in x]
-        name = args[-1] if args else ""
-        if name.lower() in defined or name.lower() in calls or not (hit := pdk.profile.stdcell(name)):
-            continue
-        calls[name.lower()] = (name, hit[0])
+    calls = _calls(lines, pdk)
     if not calls:
         return text, {}
     phys = re.compile(rules.physical, re.I)
@@ -221,14 +250,7 @@ def reference(text: str, pdk) -> tuple[str, dict]:
             files.append(str(where[0]))
     if missing:
         raise ValueError("the PDK has no SPICE of the standard cells " + "; ".join(missing))
-    for ln in lines:                                    # a call with a node too many or too few is never padded
-        t = ln.split()
-        if not t or t[0][:1] not in "xX":
-            continue
-        args = [x for x in t[1:] if "=" not in x]
-        if args and (pins := pins_of.get(args[-1].lower())) is not None and len(args) - 1 != len(pins):
-            raise ValueError(f"{t[0]} calls {args[-1]} with {len(args) - 1} nets; the cell has {len(pins)} pins "
-                             f"({' '.join(pins)}): the instance's symbol does not write a node for each pin")
+    _check_nodes(lines, pins_of)
     # tie cells: out of the reference, their joined nets one net in the circuit that places them; physical cells out
     out: list[str] = []
     joined: dict[str, str] = {}
@@ -347,4 +369,82 @@ def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
         else:
             for src, dst in mark:
                 c.shapes(dst).insert(c.shapes(src))
+    return ly
+
+
+# --------------------------------------------------------------------------------------- Magic + Netgen
+
+def _netgen_strip(pdk) -> tuple[re.Pattern | None, list[str]]:
+    """(the physical cells' name pattern, the profile layers they lose) of Magic + Netgen LVS: those of KLayout's
+    (Profile.stdcell_lvs physical / strip), None without them (the physical cells then stay on both sides)."""
+    rules = pdk.profile.stdcell_lvs if pdk is not None else None
+    layers = [n for n in (rules.strip if rules else ()) if n in pdk.profile.layers]
+    if rules is None or not layers:
+        return None, []
+    return re.compile(rules.physical, re.I), layers
+
+
+def netgen_reference(text: str, pdk) -> tuple[str, dict]:
+    """The Netgen reference netlist `text` with the definitions of the PDK's standard cells it calls and does not
+    define, from the library's SPICE as they are (Netgen compares their transistor and resistor calls with Magic's,
+    and flattens a cell the flat extraction has no subcircuit of), and the cells a place-and-route run adds for the
+    layout alone (fill, tap, decap, antenna diode: Profile.stdcell_lvs `physical`) left out, as their devices are in
+    the layout copy (layout_for_netgen): what KLayout LVS does with them (module docstring), so a hardened macro's
+    decaps, which its gate-level schematic does not draw, are compared on neither side. Returns it and {"cells":
+    [cell], "physical": [instance], "libraries": [file]}; unchanged (and {}) without a call of a standard cell.
+    ValueError for a cell the PDK has no SPICE of, or a call without one net per pin of the cell."""
+    if pdk is None or not pdk.profile.stdcells:
+        return text, {}
+    lines = _lines(text)
+    calls = _calls(lines, pdk)
+    if not calls:
+        return text, {}
+    phys, _ = _netgen_strip(pdk)
+    physical = {low for low, (name, _) in calls.items() if phys is not None and phys.search(name)}
+    defs, files, missing, pins_of = [], [], [], {}
+    for low, (name, lib) in sorted(calls.items()):
+        d, where = _definition(pdk, name, lib)
+        if d is not None:
+            pins_of[low] = d[0]
+        if low in physical:
+            continue
+        if d is None:
+            missing.append(f"{name} (looked in {', '.join(f.name for f in where)})")
+            continue
+        defs.append("\n".join([f".subckt {name} {' '.join(d[0])}", *d[1], ".ends"]))
+        if str(where[0]) not in files:
+            files.append(str(where[0]))
+    if missing:
+        raise ValueError("the PDK has no SPICE of the standard cells " + "; ".join(missing))
+    _check_nodes(lines, pins_of)
+    out, phys_insts = [], []
+    for ln in lines:
+        if _is_physical_call(ln, physical):
+            phys_insts.append(ln.split()[0])
+        else:
+            out.append(ln)
+    text = "\n".join(out).rstrip("\n") + "\n" + "".join(c + "\n" for c in defs)
+    return text, {"cells": sorted(calls[low][0] for low in calls if low not in physical), "physical": phys_insts,
+                  "libraries": files}
+
+
+def layout_for_netgen(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
+    """A copy of the layout for Magic's extraction in which the PDK's physical cells (netgen_reference) under `cell`
+    lose their devices (Profile.stdcell_lvs `strip`: sky130's diff and poly) and keep their wells, taps and rails, as
+    KLayout's copy does (layout_for_lvs); None when there is nothing to strip. The other changes of KLayout's copy
+    (labels, resistor marker, implants) are for its deck: Magic reads the cells as the PDK draws them."""
+    phys, names = _netgen_strip(pdk)
+    if phys is None or not has_stdcells(layout, cell, pdk):
+        return None
+    top = layout.cell(cell)
+    under = {top.cell_index(), *top.called_cells()}
+    hits = [ci for ci in under if pdk.profile.stdcell(layout.cell(ci).name) and phys.search(layout.cell(ci).name)]
+    if not hits:
+        return None
+    ly = layout.dup()
+    strip = [li for li in (ly.find_layer(*pdk.profile.layers[n]) for n in names) if li is not None]
+    for ci in hits:
+        c = ly.cell(layout.cell(ci).name)
+        for li in strip:
+            c.shapes(li).clear()
     return ly

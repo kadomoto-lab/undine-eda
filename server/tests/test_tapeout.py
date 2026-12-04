@@ -83,6 +83,46 @@ def test_tt_checks_pass_and_fail():
         pass
 
 
+def _macro(ly, top):
+    """A hardened macro placed in the tile: its own met4 straps (0.5 um, 20 um tall: no TT power stripe) labelled VGND
+    and VPWR on met4.label and met4.pin, as LibreLane leaves them."""
+    mac = ly.create_cell("dig_macro")
+    for i, name in enumerate(("VGND", "VPWR", "VDPWR")):
+        x = 20 * UM + i * 5 * UM
+        for key in (M4, M4P):
+            mac.shapes(ly.layer(*key)).insert(kdb.Box(x, 50 * UM, x + 500, 70 * UM))
+        mac.shapes(ly.layer(*M4L)).insert(kdb.Text(name, kdb.Trans(x + 250, 60 * UM)))
+    top.insert(kdb.CellInstArray(mac.cell_index(), kdb.Trans(0, 0)))
+
+
+def test_tt_pins_are_the_top_cells_own_and_a_macros_labels_are_not():
+    """TT's precheck reads the pins from the top cell's own polygons: a macro's VGND / VPWR straps are no power stripes
+    of the tile (tt_power passes; the LEF has the tile's stripes only), and pin shapes drawn only inside a sub-cell are
+    no pins."""
+    ly = tile(extra=_macro)
+    s = run(ly)
+    assert s["tt_power"] == "pass" and s["tt_pins"] == "pass" and s["tt_overlap"] == "pass", s
+    pins = tapeout.tt_pins(ly, ly.cell("mycell"), None)
+    assert set(pins) == {"VGND", "VDPWR"} and len(pins["VGND"]) == 1 and pins["VGND"][0][0] == 100 * UM
+    root = Path(tempfile.mkdtemp())
+    try:
+        r = tapeout.export_bundle(root, ly, "lib", "mycell", PDK, "tt-sky130-analog", P, "rev1")
+        lef = (root / r["dir"] / "lef" / "tt_um_demo.lef").read_text()
+        assert "PIN VPWR" not in lef and "RECT 20.000" not in lef and "RECT 30.000" not in lef
+        assert "RECT 100.000 5.000 102.000 220.760" in lef
+    finally:
+        shutil.rmtree(root)
+    # the tile's pin purpose moved into a sub-cell: the precheck does not see it there
+    moved = tile()
+    top = moved.cell("mycell")
+    sub = moved.create_cell("pins")
+    sub.shapes(moved.layer(*M4P)).insert(top.shapes(moved.layer(*M4P)))
+    top.shapes(moved.layer(*M4P)).clear()
+    top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(0, 0)))
+    r = run(moved)
+    assert r["tt_pins"] == "fail" and r["tt_power"] == "fail"
+
+
 def test_export_bundle_renames_top_and_writes_template_files():
     root = Path(tempfile.mkdtemp())
     ly = tile()

@@ -13,7 +13,7 @@ const ICON = {
   warn: <AlertTriangle size={14} color={T.warn} />, manual: <CircleHelp size={14} color={T.dim} />,
 } as const;
 
-const PARAM_LABELS = ["top_module", "analog_pins", "ua", "title", "author", "description", "tiles", "slot", "cob", "wrapper", "golden_gds"] as const;
+const PARAM_LABELS = ["top_module", "analog_pins", "ua", "ui", "uo", "uio", "clock_hz", "language", "title", "author", "description", "tiles", "slot", "cob", "wrapper", "golden_gds"] as const;
 const CHECK_TITLES = ["dbu", "cellnames", "origin", "zero_area", "tt_top", "tt_no_met5", "tt_cellnames", "tt_layers", "tt_power", "tt_overlap", "tt_analog", "tt_urpm", "tt_verilog",
   "ws_origin", "ws_5lm", "ws_seal_ring", "ws_density", "ws_id_cells", "ws_pad_mask",
   "cf_pdk", "cf_cellnames", "cf_prboundary", "cf_extent", "cf_gpio", "cf_oeb"] as const;

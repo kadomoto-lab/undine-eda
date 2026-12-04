@@ -23,6 +23,25 @@ exact 1x2 / 2x2 project area with a `prBoundary` (235/4), every template pin and
 at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of the bottom and top edge), no pin overlaps, no Metal 5,
 `ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing.
 
+The project information comes from the panel's fields, which are the `params` of the check and export requests:
+`top_module`, `tiles`, `analog_pins`, `title`, `author` and `description`, and these for `info.yaml`'s pinout and
+`docs/info.md`:
+
+| Param | In `info.yaml` | Value |
+|---|---|---|
+| `ua` | `ua[0]` to `ua[5]` | the descriptions from `ua[0]` on, separated by commas. Every used pin needs one; pins past `analog_pins` are written empty |
+| `ui`, `uo`, `uio` | `ui[0]` to `ui[7]`, `uo[0]` to `uo[7]`, `uio[0]` to `uio[7]` | the descriptions from pin 0 on, separated by commas, with an empty entry for an unused pin (`, , lock` describes `uo[2]` only). Blank: no digital pins |
+| `clock_hz` | `clock_hz` | the frequency of `clk` in Hz, a whole number from 0 to 1000000000 (`50000000` for 50 MHz). Blank: 0, no clock |
+| `language` | `language` | `Analog` by default, and when blank. Tiny Tapeout accepts any text that is not empty, for example `Verilog`, except `Wokwi` (a Wokwi project), which Undine refuses |
+
+Through the HTTP API, the pin descriptions can also be a list (`["start", "", "mode"]`), a mapping by pin index
+(`{"0": "dout[0]", "7": "dout[7]"}`) or one key per pin (`"uo[3]": "lock"`); a description in a list or mapping may
+contain a comma. Each description is one line of at most 200 characters, without control characters, and `language` at most 64. A value that does
+not fit (a ninth `uo` description, a pin index past 7, `clock_hz` with a unit) is refused with an error that says what
+is wrong, by the layout checks and by the export alike. `uses_vapwr` is always `false`: Undine exports for the 1.8 V
+template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and a table of every described pin under
+*How to test*.
+
 - **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, Magic's antenna
   check (see [Antenna check](#antenna-check)), and LVS with KLayout (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
   is for the design as it is now (`outdated` with what changed, or `not run`); running the suite starts only the checks

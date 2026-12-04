@@ -168,15 +168,18 @@ def test_a_module_in_two_dependencies_or_in_none_is_refused(tmp_path):
     res, err = T.call(ctx, "run_rtl_sim", {"lib": "l", "cell": "sync_top"})
     assert err and "more than one dependency library" in res
 
-    # a module defined nowhere names what was looked in; one inside `ifdef, or a standard cell, is no finding
+    # a module defined nowhere is no error (Verilator reports it); it is listed with what was looked in; one inside
+    # `ifdef, or a standard cell, is not listed
     cellfiles.write(lib, {"lost.sv": "module lost (input logic a);\n  nowhere_mod u (.a(a));\n"
                                      "  function automatic my_t f(input a); endfunction\nendmodule\n"})
-    with pytest.raises(rtl.SourceError, match=r"module nowhere_mod \(l/lost/lost.sv instantiates it\) is defined in "
-                                              r"no library: looked in l, dig, other"):
-        gatelevel.rtl_inputs(prj, "l", "lost")
+    dep = gatelevel.rtl_inputs(prj, "l", "lost")["dependencies"]
+    assert [m["message"] for m in dep.missing] == ["module nowhere_mod (l/lost/lost.sv instantiates it) is defined in "
+                                                   "no library: looked in l, dig, other; add the library that defines "
+                                                   "it as a dependency (undine lib add), or write it"]
     cellfiles.write(lib, {"lost.sv": "module lost (input logic a);\n`ifdef FPGA\n  nowhere_mod u (.a(a));\n`endif\n"
                                      '  initial $display("x y(");\nendmodule\n'})
-    assert not gatelevel.rtl_inputs(prj, "l", "lost")["dependencies"]
+    dep = gatelevel.rtl_inputs(prj, "l", "lost")["dependencies"]
+    assert not dep and not dep.missing
     # a file taken that defines a module the project's library defines too
     cellfiles.write(lib, {"apb.sv": "module apb (input logic clk, rx, output logic rx_s);\n"
                                                            "  dig_uart u (.clk(clk), .rx(rx), .rx_s(rx_s));\nendmodule\n"})
@@ -281,25 +284,146 @@ def test_librelane_takes_the_dependency_rtl_into_its_sources(tmp_path, monkeypat
     assert [m["entry"] for m in missing] == ["rtl"] and "more than one dependency library" in missing[0]["message"]
 
 
-def test_a_caravel_wrapper_takes_dependency_glue_but_not_its_macros(tmp_path):
+def test_a_caravel_wrapper_takes_no_dependency_rtl_and_lists_dependency_glue_as_missing(tmp_path):
     srv, dig, lib = _project(tmp_path)
     prj = srv.project("p")
     path = prj.path
     tpl = _template(tmp_path)
-    # the macro is the dependency's dig_apb_uart hardened in this project; dig_sync2 is soft glue in the wrapper
-    cellfiles.write(lib, {"user_project_wrapper.v": "module user_project_wrapper (input wb_clk_i, input a, output y, z);\n"
-                                                    "  dig_apb_uart mprj (.clk(wb_clk_i), .rx(a), .rx_s(y));\n"
-                                                    "  dig_sync2 u_glue (.clk(wb_clk_i), .d(a), .q(z));\n"
-                                                    "  soc_top u_own (.clk(wb_clk_i), .rx(a), .rx_s());\nendmodule\n"})
-    _macro_run(path, "uart", "dig_apb_uart")
+    # the macro is the dependency's dig_apb_uart hardened in this project; dig_sync2 would be soft glue in the wrapper,
+    # which has no standard-cell rows
+    body = ("module user_project_wrapper (input wb_clk_i, input a, output y, z);\n"
+            "  dig_apb_uart mprj (.clk(wb_clk_i), .rx(a), .rx_s(y));\n"
+            "  dig_sync2 u_glue (.clk(wb_clk_i), .d(a), .q(z));\n"
+            "  soc_top u_own (.clk(wb_clk_i), .rx(a), .rx_s());\nendmodule\n")
+    cellfiles.write(lib, {"user_project_wrapper.v": body})
     wrapper = librelane.save_flow(path, "wrapper", {"top": {"lib": "l", "cell": "user_project_wrapper"}, "caravel": {
         "role": "wrapper", "template": str(tpl), "macros": [{"flow": "uart", "instance": "mprj", "location": [60, 15]}]}})
+    librelane.save_flow(path, "uart", {"top": {"lib": "dig", "cell": "dig_apb_uart"}, "caravel": {"role": "macro"}})
     deps_ = librelane.flow_deps(prj, wrapper)
+    # before the macro's run: its module is known from its flow's top, only the glue is listed
+    need = librelane.requirements(wrapper, lib, None, path, None, deps_)
+    assert [m["entry"] for m in need] == ["flow.caravel.macros.mprj", "rtl"], need
+    assert need[1]["message"].startswith("user_project_wrapper instantiates dig_sync2 (RTL of dig), which is no macro")
+    _macro_run(path, "uart", "dig_apb_uart")
+    need = librelane.requirements(wrapper, lib, None, path, None, deps_)
+    assert [m["entry"] for m in need] == ["rtl"] and "harden dig_sync2" in need[0]["message"]
+    # a module two dependencies define is listed the same way, never raised (the check and write_flow list it)
+    _install(srv, "other", {"dig_sync2.sv": SYNC2})
+    deps_ = librelane.flow_deps(srv.project("p"), wrapper)
+    need = librelane.requirements(wrapper, lib, None, path, None, deps_)
+    assert [m["entry"] for m in need] == ["rtl"] and "(RTL of dig, other)" in need[0]["message"]
+    c = TestClient(create_app(srv, None))
+    chk = c.get("/api/p/p/flows/wrapper/check")
+    assert chk.status_code == 200 and [m["entry"] for m in chk.json()["missing"]] == ["rtl"], chk.text
+    ctx = T.ToolCtx(srv, "p", actor="agent:t")
+    assert "harden dig_sync2" in json.loads(T.call(ctx, "check_flow", {"flow": "wrapper"})[0])["missing"][0]
+    # without the glue it derives as before: the wrapper's file only, no dependency file
+    cellfiles.write(lib, {"user_project_wrapper.v": body.replace("  dig_sync2 u_glue (.clk(wb_clk_i), .d(a), .q(z));\n", "")})
     assert librelane.requirements(wrapper, lib, None, path, None, deps_) == []
     d = librelane.derive(wrapper, lib, None, "sky130A", path, None, deps_)
-    assert d["config"]["VERILOG_FILES"] == [str(tpl / "verilog/rtl/defines.v"), "dir::src/user_project_wrapper.v",
-                                            "dir::src/deps/dig/dig_sync2.sv"]       # not the macro's RTL, nor soc_top's
-    assert ("src/deps/dig/dig_sync2.sv" in {r for _, r in d["copies"]}) and "dig_apb_uart" in d["config"]["MACROS"]
-    # without dependencies the wrapper is read as before
-    assert librelane.derive(wrapper, lib, None, "sky130A", path)["config"]["VERILOG_FILES"] == \
-        [str(tpl / "verilog/rtl/defines.v"), "dir::src/user_project_wrapper.v"]
+    assert d["config"]["VERILOG_FILES"] == [str(tpl / "verilog/rtl/defines.v"), "dir::src/user_project_wrapper.v"]
+    assert not d["dep_rtl"] and not any("src/deps/" in r for _, r in d["copies"])
+    assert "dig_apb_uart" in d["config"]["MACROS"]
+    # without dependencies nothing of this is checked, as before
+    assert librelane.requirements(wrapper, lib, None, path, None) == []
+
+
+IFACE = """interface bus_if;
+  logic v;
+  modport m (output v);
+endinterface
+"""
+UDP = """primitive myudp (output o, input a);
+  table 0 : 1; 1 : 0; endtable
+endprimitive
+"""
+USES = """module top (input logic clk, input logic a, output logic o);
+  bus_if b ();
+  myudp u (o, a);
+  covergroup cg (input int lim) @(posedge clk);
+    coverpoint a;
+  endgroup
+  assign b.v = a;
+endmodule
+"""
+
+
+def _plain(srv: Server):
+    lib = srv.project("p").library("l").path
+    cellfiles.write(lib, {"bus_if.sv": IFACE, "myudp.v": UDP, "top.sv": USES})
+    return lib
+
+
+def test_interfaces_primitives_and_covergroups_are_no_missing_modules(tmp_path):
+    srv = _server(tmp_path)
+    lib = _plain(srv)
+    prj = srv.project("p")
+    assert rtl.definitions(IFACE + UDP) == ["bus_if", "myudp"]
+    extra = gatelevel.rtl_inputs(prj, "l", "top")                   # no dependency: nothing judged, nothing raised
+    assert not extra["dependencies"] and not extra["dependencies"].missing
+    _install(srv, "dig", {"dig_sync2.sv": SYNC2})
+    prj = srv.project("p")
+    extra = gatelevel.rtl_inputs(prj, "l", "top")                   # with one: still nothing missing
+    assert not extra["dependencies"] and extra["dependencies"].missing == []
+    # an interface and a UDP in a dependency are taken like modules
+    shutil.rmtree(lib / "bus_if")
+    shutil.rmtree(lib / "myudp")
+    cellfiles.write(prj.path / deps.DEPS / "dig", {"bus_if.sv": IFACE, "myudp.v": UDP})
+    dep = gatelevel.rtl_inputs(prj, "l", "top")["dependencies"]
+    assert sorted(f.name for f in dep.paths()) == ["bus_if.sv", "myudp.v"] and not dep.missing
+
+
+def test_lint_without_dependencies_is_as_before(tmp_path):
+    _need_verilator()
+    srv = _server(tmp_path)
+    lib = _plain(srv)
+    prj = srv.project("p")
+    c = TestClient(create_app(srv, None))
+    r = c.post("/api/p/p/l/l/c/top/rtl/lint")
+    assert r.status_code == 200 and r.json()["ok"], r.text
+    assert r.json()["messages"] == rtl.lint(lib, "top")["messages"]
+    # a module defined nowhere: Verilator's own result, as before (no HTTP error)
+    cellfiles.write(lib, {"lost.sv": "module lost (input logic a);\n  nowhere_mod u (.a(a));\nendmodule\n"})
+    r = c.post("/api/p/p/l/l/c/lost/rtl/lint")
+    assert r.status_code == 200, r.text
+    lint = r.json()
+    assert not lint["ok"] and any("nowhere_mod" in m["message"] for m in lint["messages"] if m["level"] == "error")
+    assert lint == rtl.lint(lib, "lost") and "unresolved" not in lint
+    ctx = T.ToolCtx(srv, "p", actor="agent:t")
+    assert json.loads(T.call(ctx, "lint_rtl", {"lib": "l", "cell": "lost"})[0])["ok"] is False
+    # with a dependency, lint adds where Undine looked, as a warning, and lists it
+    _install(srv, "dig", {"dig_sync2.sv": SYNC2})
+    lint = c.post("/api/p/p/l/l/c/lost/rtl/lint").json()
+    extra = [m for m in lint["messages"] if m["code"] == "DEPMISSING"]
+    assert [m["level"] for m in extra] == ["warning"] and "looked in l, dig" in extra[0]["message"]
+    assert lint["unresolved"] == [extra[0]["message"]]
+    job = rtl.submit_sim(srv.jobs, prj.path, lib, "lost", "t", extra=gatelevel.rtl_inputs(srv.project("p"), "l", "lost"))
+    assert _wait(job)["unresolved"] == lint["unresolved"]
+    # a dependency's schematic cell with no RTL is named as one
+    cellfiles.write(prj.path / deps.DEPS / "dig", {"ana_amp.sch": "v {xschem version=3.4.5}\n"})
+    cellfiles.write(lib, {"lost.sv": "module lost (input logic a);\n  ana_amp u (.a(a));\nendmodule\n"})
+    dep = gatelevel.rtl_inputs(srv.project("p"), "l", "lost")["dependencies"]
+    assert [m["message"] for m in dep.missing] == ["module ana_amp (l/lost/lost.sv instantiates it) is a schematic "
+                                                   "cell of dig with no RTL: it is not available as RTL here; give it "
+                                                   "an RTL model (a behavioural stub) in your library"]
+
+
+def test_a_relative_include_in_a_dependency_file_is_not_read_from_the_dependency(tmp_path):
+    _need_verilator()
+    srv, dig, lib = _project(tmp_path)
+    prj = srv.project("p")
+    cellfiles.write(dig, {"dig_sync2.sv": '`include "inc.vh"\n' + SYNC2})
+    (dig / "dig_sync2" / "inc.vh").write_text("`define X 1\n")
+    lint = rtl.lint(lib, "soc_top", gatelevel.rtl_inputs(prj, "l", "soc_top"))      # no trust refusal ...
+    assert not lint["ok"] and any("inc.vh" in m["message"] for m in lint["messages"]), lint   # ... and not found
+
+
+def test_a_dependency_file_binds_to_the_projects_module_of_the_name(tmp_path):
+    srv, dig, lib = _project(tmp_path)
+    # dig_uart instantiates dig_sync2, which dig lacks now; the project's library and another dependency define it:
+    # the project's stands for it, nothing is taken from the other dependency
+    shutil.rmtree(dig / "dig_sync2")
+    _install(srv, "other", {"dig_sync2.sv": SYNC2})
+    cellfiles.write(lib, {"dig_sync2.sv": SYNC2})
+    dep = gatelevel.rtl_inputs(srv.project("p"), "l", "soc_top")["dependencies"]
+    assert [(n, f.name) for n, f in dep.files] == [("dig", "dig_apb_uart.sv"), ("dig", "dig_uart.sv")]

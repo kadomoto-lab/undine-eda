@@ -50,24 +50,30 @@ Your RTL can instantiate modules from a [dependency](libraries.md#dependencies)'
 - Undine starts at the top cell (the testbench, for Simulate) and follows the modules each file instantiates. A module
   your library defines is your library's. One it does not define is looked up in the project's dependency libraries
   (`.undine/deps/<lib>/`, as `undine.lock` installs them). A module that a dependency's file instantiates is looked up
-  in that dependency's library first.
+  in that dependency's library first, then in yours: a module of your library with that name stands for one the
+  dependency expects you to give, and is not taken from another dependency.
+- Modules, interfaces, programs, user-defined primitives and checkers all count as definitions.
 - Only the files of the modules the top needs are read, and the files that those need in turn. The dependency's other
   cells are not read, and its files are never changed.
 - Your library's own RTL files are all read, as before.
 - A simulation or LibreLane run keeps a copy of each dependency file it read under `src/deps/<lib>/`. The lint result
   and the job list them under `dependencies`.
 
-Two cases are refused before anything runs, with a message that names the module and the files:
+One case is refused before anything runs, with a message that names the module and the files:
 
 - **A module in two dependencies.** Your RTL instantiates `dig_sync2`, and two dependency libraries define it:
   `module dig_sync2 (core/top/top.sv instantiates it) is defined in more than one dependency library: sky130_dig_ip
   (...), other_ip (...)`. Remove one of the dependencies, or copy the module you mean into your library under another
   name. The same holds when a file taken from a dependency defines a module that your library defines too.
-- **A module defined nowhere** (Lint and Simulate): `module nowhere (core/top/top.sv instantiates it) is defined in no
-  library: looked in core, sky130_dig_ip`. Add the library that defines it as a dependency, or write the module. The
-  PDK's standard cells and your schematic cells are not counted as missing, and neither is an instance inside an
-  `` `ifdef `` region, or a file with an `` `include `` (it can define modules). A LibreLane run leaves a missing
-  module to LibreLane, since it can be a macro that the flow's variables give.
+
+A **module defined nowhere** is no refusal: Verilator reports it (`Cannot find module`) as it does in a project
+without dependencies. When the project has dependencies, Lint adds a warning that says where Undine looked
+(`module nowhere (core/top/top.sv instantiates it) is defined in no library: looked in core, sky130_dig_ip`), and the
+lint result and the simulation job list it under `unresolved`. Add the library that defines it as a dependency, or
+write the module. A dependency's cell that has a schematic and no RTL is named as such: give it an RTL model in your
+library. The PDK's standard cells and your schematic cells are not counted as missing, and neither is an instance
+inside an `` `ifdef `` region, or one in a file with an `` `include `` (it can define modules). A LibreLane run
+leaves a missing module to LibreLane, since it can be a macro that the flow's variables give.
 
 ### RTL from a dependency
 
@@ -78,9 +84,10 @@ shell, a DPI import calls C, and `` `include ``, `$fopen`, `$dumpfile`, `$readme
 (and with `` `define `` bodies that build them, or a path that is absolute or has a `..` or `~`); **Lint**, which
 compiles nothing, refuses only such `` `include `` paths. For a top cell in the dependency, every RTL file of the
 dependency is read, also in folders. For a top cell of your own library that uses
-[modules of a dependency](#modules-of-a-dependency), only the dependency files it takes are read: an `` `include ``
-in them is refused anyway, so nothing else of the dependency is compiled before it is trusted. The refusal names each
-file and line:
+[modules of a dependency](#modules-of-a-dependency), only the dependency files it takes are read. An `` `include ``
+in them whose path leaves the sources (absolute, `..`, `~`) is refused like any other; a relative one is not looked
+for in the dependency's folders (Verilator reports that it cannot find the file), so nothing else of the dependency
+is compiled. The refusal names each file and line:
 
 ```
 analog_ip/ctrl/ctrl.sv (dependency analog_ip 1.2.0, not trusted): line 12: initial $c("init_model();"); a person can trust analog_ip@1.2.0 in this project (undine lib trust demo analog_ip, or Trust... in Undine); an agent cannot
@@ -220,9 +227,11 @@ caravel:
   `openlane/user_project_wrapper` and `verilog/rtl` are all it reads.
 - Its RTL is the `user_project_wrapper` cell's rtl view. Start from the template's `verilog/rtl/user_project_wrapper.v`
   and instantiate your macro under the instance name the flow gives it.
-- The run reads only the wrapper's file, not your library's other RTL. A module from a dependency that the wrapper
-  instantiates and that is no macro (glue logic) is taken with what it needs, as for a macro. A macro's module is never
-  read as RTL, even when a dependency defines it (a dependency's cell hardened in your project).
+- The run reads only the wrapper's file, not your library's other RTL, and no dependency RTL. The wrapper is only
+  elaborated and has no standard-cell rows, so it holds the macros and the wires between them. A module from a
+  dependency that the wrapper instantiates and that is no macro (glue logic) is what the check lists as missing:
+  harden it, or logic around it, in a macro flow and place that macro. A macro's module is never read as RTL, even
+  when a dependency defines it (a dependency's cell hardened in your project).
 - Each macro comes from the latest successful run of its flow. The run copies the macro's views into
   `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets).
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.

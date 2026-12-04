@@ -101,7 +101,8 @@ def modules(text: str) -> list[str]:
 
 
 class SourceError(ValueError):
-    """A module the RTL instantiates that no library defines, or that two dependency libraries define."""
+    """A module the RTL needs that two dependency libraries define, or a file taken that defines a module the project's
+    library defines too."""
 
 
 # `A [#(...)] b [dims] (`: an instance of module A (a call or declaration whose first word is a keyword is none)
@@ -110,6 +111,12 @@ _INSTANCE = re.compile(r"(?<![`\w$.:'])([A-Za-z_]\w*)\b\s*(?:#\s*\((?:[^()]|\((?
 _STRINGS = re.compile(r'"(?:[^"\\\n]|\\.)*"')
 _NOT_AFTER = {"function", "task", "import", "export", "extern", "virtual", "pure", "static", "automatic", "new",
               "return", "typedef"}
+# SystemVerilog words that gatelevel.KEYWORDS (a Verilog netlist's) lacks and that start `name x (` with no instance
+_NOT_INSTANCE = {"covergroup", "coverpoint", "cross", "bins", "checker", "endchecker", "let", "constraint", "with",
+                 "randsequence", "class", "illegal_bins", "ignore_bins", "wildcard"}
+# what can be instantiated `A b (...)`: a module, an interface, a program, a UDP, a checker
+_DEFINES = re.compile(r"\b(?:module|macromodule|interface|program|primitive|checker)\s+(?:(?:automatic|static)\s+)?"
+                      r"([A-Za-z_]\w*)")
 _INCLUDE = re.compile(r"`include\b")
 
 
@@ -138,13 +145,19 @@ def instantiated(text: str) -> list[str]:
     out: list[str] = []
     for m in _INSTANCE.finditer(text):
         name = m.group(1)
-        if name in KEYWORDS or m.group(2) in KEYWORDS or name in out:     # `label: wait (`, `foo if (`
+        if name in KEYWORDS or name in _NOT_INSTANCE or m.group(2) in KEYWORDS or name in out:  # `l: wait (`, `foo if (`
             continue
         before = re.search(r"([A-Za-z_]\w*)\s*$", text[max(0, m.start() - 40):m.start()])
         if before and before.group(1) in _NOT_AFTER:
             continue
         out.append(name)
     return out
+
+
+def definitions(text: str) -> list[str]:
+    """What `text` (comments removed) defines that can be instantiated: modules, interfaces, programs, UDPs (primitive)
+    and checkers (`interface class` is none)."""
+    return [n for n in _DEFINES.findall(text) if n != "class"]
 
 
 def dependency_libs(prj, lib: str | None = None) -> dict[str, Path]:
@@ -156,9 +169,13 @@ def dependency_libs(prj, lib: str | None = None) -> dict[str, Path]:
 class DepRtl:
     """The dependency RTL files a top needs: (library, file) in the order they were reached, and the libraries' folders."""
 
-    def __init__(self, files: list[tuple[str, Path]] | None = None, dirs: dict[str, Path] | None = None):
+    def __init__(self, files: list[tuple[str, Path]] | None = None, dirs: dict[str, Path] | None = None,
+                 missing: list[dict] | None = None):
         self.files = files or []
         self.dirs = dirs or {}
+        # [{module, file, message}]: what the top instantiates that neither the library nor a dependency defines
+        # (only judged when the project has dependency libraries; Verilator reports it as before either way)
+        self.missing = missing or []
 
     def __bool__(self) -> bool:
         return bool(self.files)
@@ -188,12 +205,17 @@ class DepRtl:
     def public(self) -> dict[str, list[str]]:
         return {lib: [f.relative_to(self.dirs[lib]).as_posix() for f in files] for lib, files in self.by_lib().items()}
 
+    def messages(self) -> list[dict]:
+        """The missing modules as lint messages (warnings: Verilator's own error says the module is not found)."""
+        return [{"level": "warning", "code": "DEPMISSING", "file": m["file"].rsplit("/", 1)[-1], "line": None,
+                 "col": None, "message": m["message"]} for m in self.missing]
+
 
 def _defs(files: list[Path]) -> tuple[dict[str, Path], dict[Path, str]]:
     texts = {f: _bare(f.read_text(errors="replace")) for f in files}
     defs: dict[str, Path] = {}
     for f, t in texts.items():
-        for m in modules(t):
+        for m in definitions(t):
             defs.setdefault(m, f)
     return defs, texts
 
@@ -203,12 +225,14 @@ def resolve(lib_dir: Path, top: str, deps: dict[str, Path], *, own: list[Path] |
     """The dependency RTL files that `top` (an RTL module of the library at `lib_dir`) needs: the transitive closure of
     the modules it and the files it reaches instantiate that the library does not define, looked up in the dependency
     libraries `deps` ({name: folder}; a module a dependency file instantiates is first looked up in its own
-    library). The library's own files (`own`, by default all its RTL) are not returned: they are read as before.
-    SourceError when a needed module is defined in two dependency libraries, when a file taken defines a module the
-    library defines too, or (missing) when a module instantiated is defined nowhere and `known(name)` (a standard
-    cell, a schematic cell's netlist) does not account for it; instances inside `ifdef regions are not counted as
-    missing. `skip`: modules that are not RTL here (a Caravel wrapper's macros); `name`: the library's name in
-    messages (by default its folder's)."""
+    library, then in the project's library: a module the project defines stands for one the dependency expects from
+    its user, and is not taken again from another dependency). The library's own files (`own`, by default all its
+    RTL) are not returned: they are read as before. A module, interface, program, UDP or checker counts as defined.
+    SourceError when a needed module is defined in two dependency libraries, or when a file taken defines a module
+    the library defines too. With `missing` and dependency libraries, a module instantiated that is defined nowhere
+    and that `known(name)` (a standard cell, a schematic cell's netlist) does not account for is listed in
+    DepRtl.missing (no error: Verilator reports it); instances inside `ifdef regions are not counted. `skip`:
+    modules that are not RTL here; `name`: the library's name in messages (by default its folder's)."""
     lib_dir = Path(lib_dir)
     name = name or lib_dir.name
     own = sources(lib_dir) if own is None else own
@@ -262,24 +286,30 @@ def resolve(lib_dir: Path, top: str, deps: dict[str, Path], *, own: list[Path] |
                 if hit[0] is not None:
                     taken.append((hit[0], hit[1]))
     for lib, f in taken:                             # what a taken file defines besides the module it was taken for
-        for m in modules(texts[f]):
+        for m in definitions(texts[f]):
             if m in own_defs and own_defs[m] != f:
                 raise SourceError(f"{_rel(f, lib_dir, deps, name)} (needed for {top}) defines module {m}, which "
                                   f"{_rel(own_defs[m], lib_dir, deps, name)} defines too: rename one of them")
-            other = next((g for n, g in taken if g != f and m in modules(texts[g])), None)
+            other = next((g for n, g in taken if g != f and m in definitions(texts[g])), None)
             if other is not None:
                 raise SourceError(f"module {m} is defined both in {_rel(f, lib_dir, deps, name)} and in "
                                   f"{_rel(other, lib_dir, deps, name)}, and {top} needs both files: rename one of them")
-    if missing and absent:
-        if not any(_INCLUDE.search(texts[f]) for f in seen):          # an `include can define modules: not judged
-            gone = {m: f for m, f in absent.items() if not (known and known(m))
-                    and m in instantiated(_unconditional(texts[f]))}
-            if gone:
-                looked = ", ".join([name, *lib_defs])
-                raise SourceError("; ".join(f"module {m} ({_rel(f, lib_dir, deps, name)} instantiates it) is defined "
-                                            f"in no library: looked in {looked}" for m, f in gone.items())
-                                  + ". Add the library that defines it as a dependency (undine lib add), or write it")
-    return DepRtl(taken, {n: deps[n] for n in dict.fromkeys(n for n, _ in taken)})
+    gone: list[dict] = []
+    if missing and deps and absent and not any(_INCLUDE.search(texts[f]) for f in seen):   # an `include can define
+        looked = ", ".join([name, *lib_defs])                                              # modules: not judged
+        for m, f in absent.items():
+            if (known and known(m)) or m not in instantiated(_unconditional(texts[f])):
+                continue
+            where_ = _rel(f, lib_dir, deps, name)
+            sch = [n for n, d in deps.items() if ".sch" in (cellpath.cells_in(d, strict=False).get(m) or {})]
+            if sch:
+                msg = (f"module {m} ({where_} instantiates it) is a schematic cell of {', '.join(sch)} with no RTL: "
+                       "it is not available as RTL here; give it an RTL model (a behavioural stub) in your library")
+            else:
+                msg = (f"module {m} ({where_} instantiates it) is defined in no library: looked in {looked}; add the "
+                       "library that defines it as a dependency (undine lib add), or write it")
+            gone.append({"module": m, "file": where_, "message": msg})
+    return DepRtl(taken, {n: deps[n] for n in dict.fromkeys(n for n, _ in taken)}, gone)
 
 
 def _rel(f: Path, lib_dir: Path, deps: dict[str, Path], name: str | None = None) -> str:
@@ -483,7 +513,8 @@ def lint(lib_dir: Path, top: str, extra: dict | None = None) -> dict:
     files = sources(lib_dir)
     if not find_file(lib_dir, top) and f"{top}.v" not in ((extra or {}).get("generated") or {}):
         raise KeyError(f"no RTL for {top}")
-    dep: DepRtl = (extra or {}).get("dependencies") or DepRtl()
+    dep: DepRtl = (extra or {}).get("dependencies")
+    dep = DepRtl() if dep is None else dep        # one with no files can still list missing modules
     trust.check_rtl(lib_dir, full=False)        # a dependency's `include of a file outside it, unless trusted
     dep.check_trust(full=False)                 # the same for the dependency files the top takes
     with tempfile.TemporaryDirectory(prefix="undine-lint-") as tmp:
@@ -495,10 +526,11 @@ def lint(lib_dir: Path, top: str, extra: dict | None = None) -> dict:
     msgs = parse_messages(p.stdout + p.stderr)
     models = {Path(m).name for m in (extra or {}).get("models") or []}
     # the PDK's models warn of themselves (a module the RTL defines too: MODDUP), which is no finding of the design
-    msgs = [m for m in msgs if not (m["file"] in models and m["level"] == "warning")]
+    msgs = [m for m in msgs if not (m["file"] in models and m["level"] == "warning")] + dep.messages()
     return {"ok": p.returncode == 0 and not any(m["level"] == "error" for m in msgs), "top": top,
             "messages": msgs, "files": [f.name for f in files] + names + [d for _, d in dep.dests()],
             **({"dependencies": dep.public()} if dep else {}),
+            **({"unresolved": [m["message"] for m in dep.missing]} if dep.missing else {}),
             **({"gate_level": {"from_schematic": sorted(extra.get("cells") or {}),
                                "models": [str(m) for m in extra.get("models") or []],
                                "defines": extra.get("defines") or []}} if extra and (extra.get("generated") or extra.get("models")) else {})}
@@ -517,7 +549,8 @@ def submit_sim(jobs: Jobs, project_path: Path, lib_dir: Path, top: str, title: s
     exe = verilator()
     if not find_file(lib_dir, top):
         raise KeyError(f"no RTL for {top}")
-    dep: DepRtl = (extra or {}).get("dependencies") or DepRtl()
+    dep: DepRtl = (extra or {}).get("dependencies")
+    dep = DepRtl() if dep is None else dep        # one with no files can still list missing modules
     trust.check_rtl(lib_dir, full=True)         # a dependency's C++, shell or file access, unless trusted: before
     dep.check_trust(full=True)                  # anything is copied; also in the dependency files the top takes
     jid, d = new_run(jobs.runs_dir(project_path))
@@ -539,6 +572,7 @@ def submit_sim(jobs: Jobs, project_path: Path, lib_dir: Path, top: str, title: s
     job = Job(d)
     job.set(id=jid, title=title, kind="rtl-sim", state="queued", created=time.time(), top=top, files=files, **jobs.here(),
             **({"dependencies": dep.public()} if dep else {}),
+            **({"unresolved": [m["message"] for m in dep.missing]} if dep.missing else {}),
             **({"models": [str(m) for m in extra.get("models") or []], "defines": extra.get("defines") or [],
                 "from_schematic": sorted(extra.get("cells") or {})} if extra and (extra.get("models") or extra.get("generated")) else {}),
             **(meta or {}))

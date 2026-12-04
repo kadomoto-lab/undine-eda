@@ -261,7 +261,8 @@ def rtl_inputs(prj, lib: str, top: str) -> dict:
     the modules it instantiates, transitively). {"generated": {file: text}, "models": [Path], "defines": [...],
     "cells": {cell: from}, "dependencies": rtl.DepRtl}; ValueError when a netlist that is needed cannot be written,
     or the PDK has no models of a standard cell that is instantiated; rtl.SourceError (a ValueError) when a module
-    the top needs is defined in no library, or in two dependency libraries."""
+    the top needs is defined in two dependency libraries (one defined in none is listed in DepRtl.missing, and
+    Verilator reports it)."""
     from undine.design import intent, rtl
     lib_dir = prj.library(lib).path
     files = rtl.sources(lib_dir)

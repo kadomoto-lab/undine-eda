@@ -60,7 +60,7 @@ from pathlib import Path
 import yaml
 
 from undine.design import intent, rtl
-from undine.store import oplog
+from undine.store import cellpath, oplog
 from undine import tools
 from undine.simulation.sim import Job, Jobs, new_run, stop
 
@@ -429,7 +429,7 @@ def requirements(flow: dict, lib_dir: Path | None, model: dict | None, project_p
                  "a cell drawn from standard cells is built from its schematic with source: schematic)"}]
     text = src.read_text(errors="replace")
     if car.get("role") == "wrapper":
-        return _wrapper_requirements(flow, text, project_path)
+        return _wrapper_requirements(flow, text, project_path, lib_dir, deps)
     try:
         dependency_rtl(lib_dir, top["cell"], deps)
     except rtl.SourceError as e:
@@ -490,8 +490,10 @@ def _port_requirements(flow: dict, ports: list[str], model: dict | None, power: 
     return need
 
 
-def _wrapper_requirements(flow: dict, text: str, project_path: Path | None) -> list[dict]:
+def _wrapper_requirements(flow: dict, text: str, project_path: Path | None, lib_dir: Path | None = None,
+                          deps: dict[str, Path] | None = None) -> list[dict]:
     need = []
+    names = set()
     car = flow["caravel"]
     if flow["top"]["cell"] != WRAPPER:
         need.append({"entry": "flow.top", "message": f"the wrapper cell is named {WRAPPER}"})
@@ -506,12 +508,44 @@ def _wrapper_requirements(flow: dict, text: str, project_path: Path | None) -> l
     for m in car.get("macros") or []:
         run = latest_run(project_path, m["flow"]) if project_path else None
         views = macro_views(run) if run else None
+        if views is not None:
+            names.add(views["name"])
         if views is None:
             need.append({"entry": f"flow.caravel.macros.{m['instance']}",
                          "message": f"a successful run of flow {m['flow']} (the macro {m['instance']}): run it first"})
         elif not re.search(rf"\b{re.escape(views['name'])}\s+(#\s*\(.*?\)\s*)?{re.escape(m['instance'])}\b", text, re.S):
             need.append({"entry": f"flow.caravel.macros.{m['instance']}",
                          "message": f"an instance {m['instance']} of {views['name']} in the wrapper's RTL"})
+    for m in car.get("macros") or []:                  # a macro not run yet: the top cell of its flow
+        try:
+            names.add((load_flow(project_path, m["flow"]).get("top") or {}).get("cell") or "")
+        except (KeyError, ValueError, TypeError, OSError, yaml.YAMLError):
+            pass
+    return need + _wrapper_soft(text, lib_dir, deps, names)
+
+
+def _wrapper_soft(text: str, lib_dir: Path | None, deps: dict[str, Path] | None, macros: set[str]) -> list[dict]:
+    """The modules of the dependency libraries the wrapper instantiates that are no macro of it: the wrapper is only
+    elaborated and has no standard-cell rows, so soft logic in it cannot be mapped or placed; it belongs in a macro."""
+    if not deps:
+        return []
+    own = {m for f in rtl.sources(lib_dir) for m in rtl.definitions(rtl._bare(f.read_text(errors="replace")))} \
+        if lib_dir is not None else set()
+    where: dict[str, list[str]] = {}
+    for n, d in deps.items():
+        try:
+            for f in rtl.sources(d):
+                for m in rtl.definitions(rtl._bare(f.read_text(errors="replace"))):
+                    where.setdefault(m, []).append(n)
+        except cellpath.FlatLayoutError:
+            continue
+    need = []
+    for m in rtl.instantiated(rtl._bare(text)):
+        if m in macros or m in own or m == WRAPPER or m not in where:
+            continue
+        need.append({"entry": "rtl", "message": f"{WRAPPER} instantiates {m} (RTL of {', '.join(where[m])}), which is no "
+                     "macro: the wrapper is only elaborated and has no standard-cell rows, so it holds macros and wires "
+                     f"only; harden {m} (or logic around it) in a macro flow (caravel role macro) and place that"})
     return need
 
 
@@ -629,8 +663,8 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
                     deps: dict[str, Path] | None = None) -> dict:
     """user_project_wrapper: the template's configuration (outline, pins, PDN, constraints) with the wrapper's RTL and
     the macros from their flows' runs. The macros' views are copied into the run (macros/<flow>/), so it keeps what it
-    was built from. A module the wrapper instantiates that is no macro and that its library does not define comes
-    from the dependency libraries `deps` (src/deps/<library>/), with what it needs."""
+    was built from. The wrapper takes no dependency RTL (`deps`: kept for the call's shape; requirements refuses
+    a dependency module in it that is no macro, _wrapper_soft)."""
     car = flow["caravel"]
     files = template_files(car["template"])
     derived: list[dict] = []
@@ -671,13 +705,6 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
         # "<instance> <supply net> <ground net> <supply pin> <ground pin>": the macro's pins carry the nets' names
         nets = m["power"].split()
         conns.append(" ".join([m["instance"], *(nets * 2 if len(nets) == 2 else nets)]))
-    # the macros are hard blocks and the library's other modules are not read here (only the wrapper's file is)
-    own = {m for f in rtl.sources(lib_dir) for m in rtl.modules(f.read_text(errors="replace"))} - {WRAPPER}
-    dep = dependency_rtl(lib_dir, WRAPPER, deps, skip=set(macros) | own)
-    if dep:
-        cfg["VERILOG_FILES"] += [f"dir::src/{r}" for _, r in dep.dests()]       # the same list as the derived entry's
-        next(x for x in derived if x["variable"] == "VERILOG_FILES")["derived_from"] += [f"dependency.{n}" for n in dep.dirs]
-        copies += [(f, f"src/{r}") for f, r in dep.dests()]
     # the wrapper has no rows and no taps: detailed routing's antenna repair must not put diode cells in it (LibreLane 3
     # does by default; they show up as untapped nwells in Magic DRC and as extra devices in LVS), jumpers it may
     cfg["DRT_ANTENNA_REPAIR_JUMPER_ONLY"] = put("DRT_ANTENNA_REPAIR_JUMPER_ONLY", True, "flow.caravel.role")
@@ -686,7 +713,7 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
     for k, v in (flow.get("variables") or {}).items():
         cfg[k] = put(k, v, f"flow.variables.{k}")
     return {"config": cfg, "pin_order": "", "sources": [src], "derived": derived, "copies": copies, "ignored": [],
-            "dep_rtl": dep}
+            "dep_rtl": rtl.DepRtl()}
 
 
 # ------------------------------------------------------------------ running LibreLane

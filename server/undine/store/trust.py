@@ -770,8 +770,9 @@ def check_rtl(lib_dir: Path, *, full: bool, texts: dict[str, str] | None = None,
     """Refuses (UntrustedContent) Verilator (or LibreLane's Verilator lint and Yosys) on a dependency library's RTL
     that rtl_findings reports (full=False, for lint: `include paths only), unless the project trusts that dependency.
     Every RTL file at any depth is read, as an `include can name one in a folder; `files`: only these files of it
-    (the ones another library's RTL takes from it, rtl.resolve: an `include in them is a finding, so nothing else of
-    the dependency is read untrusted). `texts` ({file name: text}) is RTL made from the library's files (a
+    (the ones another library's RTL takes from it, rtl.resolve; an `include in them of a path that leaves the
+    sources is a finding, and a relative one is not looked for in the dependency's folders, so nothing else of the
+    dependency is read). `texts` ({file name: text}) is RTL made from the library's files (a
     schematic's gate-level export), read as the library's own. A project library is not checked."""
     dep = _dep_of(lib_dir)
     if dep is None:

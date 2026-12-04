@@ -23,8 +23,8 @@ exact 1x2 / 2x2 project area with a `prBoundary` (235/4), every template pin and
 at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of the bottom and top edge), no pin overlaps, no Metal 5,
 `ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing.
 
-- **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, and LVS with KLayout
-  (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
+- **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, Magic's antenna
+  check (see [Antenna check](#antenna-check)), and LVS with KLayout (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
   is for the design as it is now (`outdated` with what changed, or `not run`); running the suite starts only the checks
   that are outdated or missing, and keeps the ones that already ran on exactly these inputs (design, PDK, deck, tool
   versions, options). **Rerun all** runs everything again.
@@ -34,6 +34,27 @@ at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of
   `report.json` also holds the content hash of the exported cell (`layout`) and the sign-off status (`signoff`): for each
   check the job, its result, and whether it ran on the exported design (`fresh`) or what has changed since.
 - Yosys syntax checking and the shuttle's own precheck are not part of Undine: they are reported as `manual`, never `pass`.
+
+### Antenna check
+
+Neither Magic DRC nor Tiny Tapeout's precheck checks the antenna rule. A long wire from a template pin or between two
+macros into a gate can still break the gate's oxide while the chip is made, so the sign-off suite runs **Magic antenna**:
+Magic extracts the layout and runs `antennacheck` with the antenna rules of the PDK's Magic tech file. On sky130 these
+are per layer (the partial model): for each conductor that reaches a gate, the ratio of its area to the gate area may
+be at most a limit. For poly, li1 and the metals the area is the sidewall (perimeter times thickness), with limits of 50
+on poly, 75 on li1 and 400 on met1 to met5; for contacts and vias it is the surface, with limits of 3 (licon, mcon, via)
+and 6 (via2 to via4). A net that also connects to diffusion, such as an antenna diode (`sky130_fd_sc_hd__diode_2`,
+`sky130_fd_pr__diode_pw2nd_05v5`), is still checked: the tech file's diode terms raise its limit with the diode's
+area (to about 2770 on met1 with one `diode_2`), so a long enough wire still fails with a diode on it.
+
+The check passes with 0 violations. Each violation names the net (when its wire is drawn in the top cell; a net drawn
+only inside a sub-cell is unnamed), the plane Magic reports (`metal1` ... `metal5`, `locali`, ...), the ratio and the
+limit, and the instance of the top cell that holds the gate (none when the gate is drawn in the top cell itself). The
+DRC results show one marker per violation, on the gate, and `report.json` has the list under `summary.violations` of
+the `Magic antenna` entry in `signoff`. To fix one, put a diode on the net next to the gate (or a larger one, or
+several), or change layer near the gate, so that the long run is on a layer above the one that reaches the gate.
+
+The tile is checked on its own: the wires outside it, on the chip, are not counted.
 
 `examples/make_tt_inverter.py` builds a tile around the demo inverter (`tt_um_undine_inv`: inverter from `ua[0]` to `ua[1]`,
 power stripes, via stacks) that passes all of the above. `tt_um_undine_inv` was also run through the official precheck
@@ -97,7 +118,7 @@ The layout is the user project wrapper of Caravel on sky130A or sky130B. Choose 
   from the repository and the extracted netlist.
 
 The sign-off suite runs the sky130 decks that cf-precheck runs (FEOL, BEOL, offgrid, clear-area density, pin labels,
-zero area), Magic DRC, and LVS.
+zero area), Magic DRC, Magic's [antenna check](#antenna-check), and LVS.
 
 The bundle holds `gds/<wrapper>.gds`, `report.json` and `SUBMIT.md`. `SUBMIT.md` lists the files to add to the
 `caravel_user_project` repository next to the GDS, then the two ChipFoundry CLI steps: `cf precheck`, then `cf push`.
@@ -111,3 +132,5 @@ This target checks what every shuttle needs, for designs that target none of the
 - no zero-area shapes;
 - the origin;
 - the highest metal.
+
+On a sky130 PDK its sign-off suite also runs Magic's [antenna check](#antenna-check).

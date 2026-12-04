@@ -130,8 +130,9 @@ the run. A run is a job (`runs/<id>/`): the panel shows LibreLane's log while it
 area, setup / hold slack and violations, DRC, LVS and antenna counts, max slew / capacitance / fanout violations,
 power) and errors. **Import layout** brings the
 final GDS into the cell's library, with the standard cells it uses. A cell the library already has with other content
-(an earlier run's) is refused (409 `cell_clash`, nothing imported) unless the request names it in `replace`; the
-agent's `import_layout` with `job` and `replace` does the same.
+(an earlier run's) is refused (409 `cell_clash`, nothing imported) unless the request names it in `replace`: the
+panel then lists those cells and asks, and **Replace them** imports again with `replace`. Only the named cells change;
+the cells they placed before stay in the library. The agent's `import_layout` with `job` and `replace` does the same.
 
 ### From a schematic of standard cells
 

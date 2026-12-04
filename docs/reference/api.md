@@ -33,7 +33,8 @@ Conventions:
   agent tools (`place_cell`, `place_pcell`, ...) take degrees, 0, 90, 180 or 270.
 - `POST .../l/{lib}/import` of a layout, and `POST .../jobs/{job}/import-gds` of a LibreLane run's GDS, refuse a cell
   the library has with other content than the file's (409 `cell_clash`, with `cells`; nothing imported) unless
-  `replace` names it (`true`: every one); a cell with the same content stays as it is.
+  `replace` names it (`true`: every one); a cell with the same content stays as it is. A replaced cell becomes the
+  file's; the cells its old version placed stay in the library, also those the file's version no longer places.
 - Agents can also use the [MCP endpoint](../guide/assistant.md#mcp-external-llm-clients).
 
 ## Projects, PDKs and library dependencies

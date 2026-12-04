@@ -27,7 +27,8 @@ UI が行うことはすべて Design API への HTTP 呼び出しです。ス�
   (`place_cell`、`place_pcell` など)は度数で 0、90、180、270 を取ります。
 - レイアウトの `POST .../l/{lib}/import` と、LibreLane の実行の GDS の `POST .../jobs/{job}/import-gds` は、ライブラリにファイルと別の内容で
   既にあるセルを、`replace` で名指ししなければ拒否します(409 `cell_clash`、`cells` 付き。何も取り込みません)。`true` はすべてを
-  名指しします。同じ内容のセルはそのまま残ります。
+  名指しします。同じ内容のセルはそのまま残ります。置き換えたセルはファイルのものになり、その以前の版が配置していたセルは、ファイルの版が
+  もう配置していないものも含めてライブラリに残ります。
 - エージェントは [MCP エンドポイント](../guide/assistant.md#mcp-external-llm-clients)も使えます。
 
 <a id="projects-pdks-and-library-dependencies"></a>

@@ -1,5 +1,6 @@
 # Undine in one image: the server with its Rust core, the built UI, ngspice 47 (with OSDI), the KLayout application,
-# Magic, Netgen, Xschem, Verilator, the sky130 PCell environment, the sky130A PDK and a sample project (`demo`).
+# Magic, Netgen, Xschem, Verilator, the sky130 PCell environment, the sky130A PDK and two projects: the sample `demo` and
+# the SKY130 IP of kadomoto-lab/sky130_ip (`sky130_ip`).
 #
 #   docker build -t undine-eda .
 #   docker run -p 127.0.0.1:8700:8700 undine-eda          # then open http://localhost:8700
@@ -10,6 +11,10 @@
 ARG UBUNTU=ubuntu:24.04
 # the sky130 commit Undine is tested with (server/undine/pdks/profiledata.py; the build stage checks it is still that)
 ARG SKY130_COMMIT=8afc8346a57fe1ab7934ba5a6056ea8b43078e71
+# the commit of kadomoto-lab/sky130_ip the image's project `sky130_ip` is cloned at (its release sky130_ana_ip 0.2.0 and
+# sky130_dig_ip 0.2.0); the clone checks out exactly this commit, so a moved branch or tag cannot change the image
+ARG SKY130_IP_REPO=https://github.com/kadomoto-lab/sky130_ip.git
+ARG SKY130_IP_COMMIT=de47dcead74c89b314d3d8ddcbdc7a09d377c438
 
 # ---------------------------------------------------------------------------------------------------------------- pdk
 FROM python:3.12-slim AS pdk
@@ -74,6 +79,8 @@ RUN e=.pixi/envs/default && rm -rf $e/lib/rustlib $e/lib/librustc_driver-*.so $e
 # ------------------------------------------------------------------------------------------------------------ runtime
 FROM ${UBUNTU}
 ARG SKY130_COMMIT
+ARG SKY130_IP_REPO
+ARG SKY130_IP_COMMIT
 ARG KLAYOUT_VERSION=0.30.12
 ARG KLAYOUT_SHA256=23480767fec91bc9a15e075a9bd6906ba85cd7fdda8b4040dde4ffc95c26a742
 # the KLayout application (DRC / LVS decks) from klayout.de, the version of the klayout module in pixi.lock; pmap
@@ -109,6 +116,16 @@ RUN git config --global user.name "Undine" && git config --global user.email "un
  && bash /opt/undine/docker/make-sample.sh \
  && test ! -e "$UNDINE_ROOT/mcp-token" \
  && ln -s /opt/undine/examples /home/undine/examples
+# the project `sky130_ip`: the libraries sky130_ana_ip (28 analog cells: OTAs, comparators, a bandgap, an LDO, DACs,
+# oscillators, ...; schematics, DRC / LVS-clean layouts, testbenches and specs) and sky130_dig_ip (34 digital cells:
+# an RV32I CPU and a small SoC, APB peripherals, FIFOs, a RAM, ...; RTL with testbenches, 33 of them hardened into
+# DRC-clean layouts); both libraries Apache-2.0 (libs/*/LICENSE). A git clone on its branch master, so `git pull` there brings later
+# releases. Run results (runs/) are not in its repository: check_specs and the checks run them again.
+RUN git clone -q "${SKY130_IP_REPO}" "$UNDINE_ROOT/sky130_ip" \
+ && git -C "$UNDINE_ROOT/sky130_ip" checkout -q -B master "${SKY130_IP_COMMIT}" \
+ && test "$(git -C "$UNDINE_ROOT/sky130_ip" rev-parse HEAD)" = "${SKY130_IP_COMMIT}" \
+ && test -z "$(git -C "$UNDINE_ROOT/sky130_ip" status --porcelain)" \
+ && git -C "$UNDINE_ROOT/sky130_ip" gc -q --prune=now
 # the tutorials' `pixi run ...`: this image has no pixi, and its environment is always active (docker/pixi-shim.sh)
 COPY --chmod=755 docker/pixi-shim.sh /usr/local/bin/pixi
 

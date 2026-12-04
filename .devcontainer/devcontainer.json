@@ -1,6 +1,8 @@
 // Undine in a GitHub Codespace (or any dev container host): the published image, whose server starts with the
-// container and serves the UI and the sample project `demo` on port 8700. The port stays private (the default):
-// only you, signed in to GitHub, can open it, which matters while Undine has no sign-in of its own.
+// container and serves the UI and its projects (`demo`, `sky130_ip`) on port 8700. The port stays private (the
+// default): only you, signed in to GitHub, can open it, which matters while Undine has no sign-in of its own.
+// The editor opens WELCOME.md (rendered): how to reach Undine from here, since the browser tab that openBrowser opens
+// can be blocked or missed, and the files the codespace shows are Undine's source, not something to work in.
 {
   "name": "Undine EDA",
   "image": "ghcr.io/kadomoto-lab/undine-eda:latest",
@@ -14,7 +16,12 @@
   },
   "hostRequirements": { "cpus": 2, "memory": "8gb", "storage": "32gb" },
   "customizations": {
-    "codespaces": { "openFiles": [] },
-    "vscode": { "settings": { "terminal.integrated.defaultProfile.linux": "bash" } }
+    "codespaces": { "openFiles": [".devcontainer/WELCOME.md"] },
+    "vscode": {
+      "settings": {
+        "terminal.integrated.defaultProfile.linux": "bash",
+        "workbench.editorAssociations": { "**/.devcontainer/WELCOME.md": "vscode.markdown.preview.editor" }
+      }
+    }
   }
 }

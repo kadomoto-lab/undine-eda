@@ -85,14 +85,18 @@ docker run -p 127.0.0.1:8700:8700 ghcr.io/kadomoto-lab/undine-eda
 ```
 
 Then open <http://localhost:8700>. The image has the server and the UI, ngspice, KLayout, Magic, Netgen, Xschem,
-Verilator, the SkyWater sky130A PDK (Apache-2.0) and a sample project, `demo`: the inverter of the
+Verilator, the SkyWater sky130A PDK (Apache-2.0) and two projects: `demo`, the inverter of the
 [tutorial](https://kadomoto-lab.github.io/undine-eda/tutorials/inverter/) with its schematic, testbench and LVS-clean
-layout. Projects live in the container; add `-v undine-projects:/home/undine/undine-projects` to keep them
+layout, and `sky130_ip`, the [SKY130 IP](https://github.com/kadomoto-lab/sky130_ip) (28 analog cells with layouts,
+testbenches and specs; 34 digital cells, from a UART to an RV32I CPU). Projects live in the container; add `-v undine-projects:/home/undine/undine-projects` to keep them
 ([more](https://kadomoto-lab.github.io/undine-eda/getting-started/install/#docker)).
 
 Or open it in your browser with GitHub Codespaces (on your account's free quota; the port is private to you):
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kadomoto-lab/undine-eda?quickstart=1)
+
+The codespace opens as VS Code in the browser, with a welcome page; Undine itself runs in it on port 8700. Open the
+**Ports** tab at the bottom and click the globe icon of **Undine (8700)** to open it in a new tab.
 
 ### Install from source
 

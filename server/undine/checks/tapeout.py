@@ -39,9 +39,11 @@ TARGETS = {
         "label": "Tiny Tapeout - SKY130 analog tile", "family": "sky130", "max_metal": "met4",
         "note": "Mirrors the layout checks of Tiny Tapeout's precheck (tt-support-tools, Apache-2.0) with the official DEF pin table: "
                 "project area and prBoundary, template pins, power stripes, ua[] pins vs info.yaml, no Metal 5, nwell/urpm. "
-                "DRC and LVS come from the sign-off suite. Verilog syntax (Yosys) is left to the shuttle's own check.",
+                "DRC, LVS and the antenna check (Magic antennacheck, which the precheck does not run) come from the "
+                "sign-off suite. Verilog syntax (Yosys) is left to the shuttle's own check.",
         "params": {"top_module": "tt_um_", "tiles": "1x2", "analog_pins": "", "ua": "", "title": "", "author": "", "description": ""},
         "lvs_options": {"lvs_sub": "VGND", "run_mode": "flat"},     # the tile's substrate is VGND; ports are matched flat
+        "magic_antenna": True,
     },
     "wafer-space-gf180": {
         "label": "wafer.space - GF180MCU die", "family": "gf180mcu", "max_metal": None,
@@ -59,16 +61,29 @@ TARGETS = {
                 "cell names, the prBoundary the clear-area density deck reads, and the XOR of the wrapper's edge (pins and "
                 "power rings outside the 2920 x 3520 um user area) against Caravel's empty wrapper GDS, when its path on "
                 "the server is given (golden_gds; github.com/chipfoundry/caravel gds/). KLayout FEOL / BEOL / offgrid, "
-                "density, pin-label and zero-area decks and Magic DRC / LVS come from the sign-off suite; GPIO defines and "
-                "the CVC checks stay with cf-precheck.",
+                "density, pin-label and zero-area decks, Magic DRC / LVS and Magic's antenna check come from the sign-off "
+                "suite; GPIO defines and the CVC checks stay with cf-precheck.",
         "params": {"wrapper": "digital", "golden_gds": ""},
+        "magic_antenna": True,
     },
     "generic-layout": {
         "label": "Layout hygiene only (any shuttle)", "family": None, "max_metal": None,
-        "note": "Top cell, database unit, zero-area shapes, origin, highest metal. A shuttle's own precheck is still the judge.",
+        "note": "Top cell, database unit, zero-area shapes, origin, highest metal. On sky130 the sign-off suite also runs "
+                "Magic's antenna check. A shuttle's own precheck is still the judge.",
         "params": {"max_metal": ""},
+        "magic_antenna": True,
     },
 }
+
+# the processes whose Magic tech file has antenna rules that antennacheck was checked against (sky130A / B: partial
+# model, sidewall ratio 400 on met1-met5, 75 on li; a net with diffusion on it is tied down)
+ANTENNA_FAMILIES = ("sky130",)
+
+
+def magic_antenna(target: str | None, pdk: Pdk | None) -> bool:
+    """Whether a target's sign-off suite runs Magic's antennacheck: its targets that say so, on a sky130 PDK."""
+    return bool(target and TARGETS.get(target, {}).get("magic_antenna") and pdk is not None
+                and pdk.family in ANTENNA_FAMILIES)
 
 
 def targets() -> list[dict]:

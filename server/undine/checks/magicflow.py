@@ -1,7 +1,9 @@
-"""Magic DRC and Magic-extraction + Netgen LVS: the second opinion next to KLayout.
+"""Magic DRC, Magic-extraction + Netgen LVS and Magic's antenna check: the second opinion next to KLayout.
 
 Shuttle prechecks use them (ChipFoundry's cf-precheck extracts with Magic and compares with Netgen; wafer.space runs
 Magic DRC before KLayout DRC), so Undine runs the same tools on the same exported GDS with the PDK's own setup files.
+Neither Magic DRC nor Tiny Tapeout's precheck checks the antenna rule, so the sky130 targets also run Magic's
+antennacheck on the extracted layout.
 """
 from __future__ import annotations
 
@@ -244,3 +246,130 @@ def lvs_summary(path: Path, cell: str) -> dict:
             "devices": list(map(int, counts[-1])) if counts else None, "nets": list(map(int, nets[-1])) if nets else None,
             "circuits": [{"layout": cell, "schematic": cell, "status": "Match" if ok else ("MatchWithWarning" if warn else "Mismatch"),
                           "nets_ok": 0, "nets_bad": 0}]}
+
+
+# --------------------------------------------------------------------------------------- antenna
+
+ANTENNA_DECK = "magic antennacheck"      # the deck a Magic antenna job records: another check than Magic DRC's
+
+# extract (connectivity only: antennacheck reads the gate and metal areas of each net from the .ext files), then the
+# check with debug on, which prints each violation's gate rectangle and one rectangle of its antenna (stderr, in Magic's
+# internal units)
+_ANT_TCL = """{maskhints}gds read input.gds
+load {cell}
+select top cell
+extract do local
+extract no capacitance
+extract no coupling
+extract no resistance
+extract no adjust
+extract all
+antennacheck debug
+antennacheck
+puts "ANTENNA_DONE"
+quit -noprompt
+"""
+
+# a second Magic session names the violating nets: Magic prints no net, so the node of the paint at the centre of each
+# antenna rectangle (getnode; paint of the top cell only: a net drawn only inside a sub-cell stays unnamed)
+_NETS_TCL = """{maskhints}gds read input.gds
+load {cell}
+select top cell
+snap internal
+set fh [open nets.tsv w]
+puts $fh "unit\\t[magic::i2u 1]"
+set f [open log.txt r]
+set text [read $f]
+close $f
+set plane ""
+foreach line [split $text "\\n"] {{
+  regexp {{Antenna violation detected at plane (\\S+)}} $line -> plane
+  if {{[regexp {{Antenna rect \\((-?\\d+) (-?\\d+)\\) to \\((-?\\d+) (-?\\d+)\\)}} $line -> x1 y1 x2 y2]}} {{
+    set cx [expr {{($x1 + $x2) / 2}}]
+    set cy [expr {{($y1 + $y2) / 2}}]
+    box values $cx $cy [expr {{$cx + 1}}] [expr {{$cy + 1}}]
+    select clear
+    catch {{select area $plane}}
+    if {{[catch {{getnode}} node]}} {{ set node "" }}
+    puts $fh "$x1 $y1 $x2 $y2\\t$plane\\t[lindex $node 0]"
+  }}
+}}
+close $fh
+quit -noprompt
+"""
+
+
+def start_antenna(jobs: Jobs, project_path: Path, pdk: Pdk, layout: kdb.Layout, cell: str, lib: str,
+                  meta: dict | None = None) -> Job:
+    """Magic's antennacheck on the extracted layout, with the antenna rules of the PDK's Magic tech file. A DRC job
+    (tool magic, deck ANTENNA_DECK) whose result.tsv the DRC result browser reads: one marker per violation, on the
+    gate the net charges."""
+    exe, rc = _magic(pdk)
+    if layout.cell(cell) is None:
+        raise KeyError(f"no layout cell {cell}")
+    job = verify._new_job(jobs, project_path, "drc", f"Magic antenna {lib}/{cell}",
+                          {"cell": cell, "lib": lib, "tool": "magic", "deck": ANTENNA_DECK, **(meta or {})})
+    with verify._launch_setup(jobs, job):
+        verify._export(layout, cell, job.path / "input.gds")
+        hints = pdk.profile.magic_maskhints
+        mh = f"gds maskhints {','.join(hints)}\n" if hints else ""
+        (job.path / "antenna.tcl").write_text(_ANT_TCL.format(cell=cell, maskhints=mh))
+        (job.path / "nets.tcl").write_text(_NETS_TCL.format(cell=cell, maskhints=mh))
+        argv = [exe, "-dnull", "-noconsole", "-rcfile", str(rc)]
+        steps = [([*argv, "antenna.tcl"], _env(pdk)), ([*argv, "nets.tcl"], _env(pdk))]
+        threading.Thread(target=_run_seq, args=(jobs, job, steps, lambda j: {"summary": antenna_summary(j.path)},
+                                                "nets.tsv"), daemon=True).start()
+    return job
+
+
+_VIOLATION = re.compile(r"Antenna violation detected at plane (\S+)")
+_RATIO = re.compile(r"Effective antenna ratio ([-+0-9.eE]+) > limit ([-+0-9.eE]+)")
+_RECT = re.compile(r"(Gate|Antenna) rect \((-?\d+) (-?\d+)\) to \((-?\d+) (-?\d+)\)")
+
+
+def antenna_violations(log: str, nets: str) -> list[dict]:
+    """The violations Magic's antennacheck printed (`log`), each with the net nets.tsv names for its antenna rectangle:
+    {net, plane, ratio, limit, instance (the cell instance of the gate), gate, antenna: [x1, y1, x2, y2] um}."""
+    rows = [ln.split("\t") for ln in nets.splitlines()]
+    unit = next((float(r[1]) for r in rows if len(r) == 2 and r[0] == "unit"), None)
+    names = {(r[1], r[0]): r[2] for r in rows if len(r) == 3}
+    out: list[dict] = []
+    cell = None
+    for line in log.splitlines():
+        if line.startswith("Cell: "):
+            cell = line[6:].strip()
+        elif (m := _VIOLATION.search(line)):
+            out.append({"net": None, "plane": m.group(1), "ratio": None, "limit": None, "instance": cell,
+                        "gate": None, "antenna": None, "_rect": None})
+        elif out and (m := _RATIO.search(line)):
+            out[-1].update(ratio=round(float(m.group(1)), 2), limit=float(m.group(2)))
+        elif out and (m := _RECT.search(line)) and unit:
+            box = [round(int(v) * unit, 4) for v in m.groups()[1:]]
+            out[-1]["gate" if m.group(1) == "Gate" else "antenna"] = box
+            if m.group(1) == "Antenna":
+                out[-1]["_rect"] = " ".join(m.groups()[1:])
+    for v in out:
+        v["net"] = names.get((v["plane"], v.pop("_rect"))) or None
+    return out
+
+
+def _num(v: float | None) -> str:
+    return "?" if v is None else f"{v:g}"
+
+
+def antenna_summary(path: Path) -> dict:
+    """The summary of a Magic antenna job (its folder): the violations, worst ratio first, and the DRC
+    summary of the result.tsv it writes (one rule per violation, its marker on the gate). Raises when antennacheck
+    did not finish: no result is not a pass."""
+    log = (path / "log.txt").read_text(errors="replace")
+    if "ANTENNA_DONE" not in log or "antennacheck finished" not in log:
+        raise RuntimeError("Magic's antennacheck did not finish (see the job's log)")
+    found = antenna_violations(log, (path / "nets.tsv").read_text(errors="replace"))
+    found.sort(key=lambda v: -(v["ratio"] or 0))
+    with open(path / "result.tsv", "w") as f:
+        for v in found:
+            box = v["gate"] or v["antenna"] or [0, 0, 0, 0]
+            why = (f"{v['net'] or 'unnamed net'} into {v['instance'] or '?'}: antenna ratio {_num(v['ratio'])} > "
+                   f"{_num(v['limit'])} on {v['plane']} (antenna.{v['plane']})")
+            f.write("\t".join([why, *map(str, box)]) + "\n")
+    return {**drc_summary(path / "result.tsv"), "total": len(found), "violations": found}

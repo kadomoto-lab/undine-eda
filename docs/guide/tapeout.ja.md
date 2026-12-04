@@ -23,8 +23,8 @@
 決まった位置にあること。`VGND` / `VDPWR` の met4 ストライプ(1.2 um 以上、上下の端から 10 um 以内)。ピンの重なりがないこと。Metal 5 を使わないこと。
 `ua[n]` が `analog_pins` の指定どおりにメタルにつながり、`info.yaml` に記述されていること。nwell と urpm の間隔。
 
-- **サインオフ一式:** PDK のすべての KLayout デッキ(cf-precheck が実行するものを含む)、Magic の DRC、KLayout による LVS
-  (フラット、基板は `VGND`)と Magic + Netgen による LVS。パネルには各チェックの最新の結果と、それが今の設計に対する結果かどうか
+- **サインオフ一式:** PDK のすべての KLayout デッキ(cf-precheck が実行するものを含む)、Magic の DRC、Magic のアンテナチェック
+  ([アンテナチェック](#antenna-check)を参照)、KLayout による LVS(フラット、基板は `VGND`)と Magic + Netgen による LVS。パネルには各チェックの最新の結果と、それが今の設計に対する結果かどうか
   (変わった内容付きの `outdated`、または `not run`)を表示します。一式を実行すると、古いものと未実行のものだけを実行し、
   まったく同じ入力(設計、PDK、デッキ、ツールのバージョン、オプション)で実行済みのものはそのまま使います。**Rerun all** ですべてを実行し直します。
 - **提出用バンドル**(`<project>/tapeout/<target>/<top>-<time>/`、zip も作成): 最上位セルの名前を変えた `gds/<top>.gds`、
@@ -33,6 +33,22 @@
   `report.json` には、エクスポートしたセルの内容ハッシュ(`layout`)とサインオフの状態(`signoff`)も入ります。各チェックについて、ジョブ、結果、
   エクスポートした設計に対して実行したものか(`fresh`)、それ以降に何が変わったかを記録します。
 - Yosys による構文チェックと、シャトル自身の事前チェックは Undine には含まれません。これらは `manual` として報告し、`pass` にはしません。
+
+### アンテナチェック { #antenna-check }
+
+Magic の DRC も Tiny Tapeout の事前チェックも、アンテナ規則はチェックしません。それでも、テンプレートのピンやマクロの間から
+ゲートへ入る長い配線は、製造中にゲート酸化膜を壊すことがあります。そこでサインオフ一式は **Magic antenna** を実行します。
+Magic がレイアウトを抽出し、PDK の Magic のテクノロジファイルにあるアンテナ規則で `antennacheck` を実行します。sky130 では
+規則は層ごとです(partial モデル)。メタルの側壁面積(周囲長 × 厚さ)と、それがつながるゲートの面積の比は、met1 から met5 では
+400 まで、li1 では 75 までです。アンテナダイオード(`sky130_fd_sc_hd__diode_2`、`sky130_fd_pr__diode_pw2nd_05v5`)のように
+拡散にもつながるネットは、電荷の逃げ道があるのでチェックしません。
+
+違反が 0 件なら合格です。違反ごとに、ネット(配線が最上位セルに描かれている場合。サブセルの中だけにあるネットは名前なし)、
+プレーン(`metal1` ... `metal5`、`locali`)、比と上限、ゲートのセルのインスタンスを示します。DRC の結果には違反ごとに 1 つの
+マーカーがゲートの上に出ます。`report.json` では、`signoff` の `Magic antenna` の項目の `summary.violations` に一覧が入ります。
+直すには、ゲートの近くでネットにダイオードを置くか、ゲートの近くで層を変えて、長い配線をゲートに届く層より上の層に載せます。
+
+タイルは単体でチェックします。チップ上でタイルの外にある配線は数えません。
 
 `examples/make_tt_inverter.py` は、デモのインバータを入れたタイル(`tt_um_undine_inv`: `ua[0]` から `ua[1]` へのインバータ、電源ストライプ、
 ビアのスタック)を作ります。これは上のチェックにすべて合格します。`tt_um_undine_inv` は公式の事前チェック(`tt-support-tools`、Magic の DRC、
@@ -95,7 +111,7 @@ GDS のリンクを渡し、プラットフォームの事前チェックに合�
   リポジトリと抽出したネットリストから読みます。
 
 サインオフ一式では、cf-precheck が実行する sky130 のデッキ(FEOL、BEOL、offgrid、クリアエリア密度、ピンラベル、面積ゼロ)、
-Magic の DRC、LVS を実行します。
+Magic の DRC、Magic の[アンテナチェック](#antenna-check)、LVS を実行します。
 
 バンドルには `gds/<wrapper>.gds`、`report.json`、`SUBMIT.md` が入ります。`SUBMIT.md` には、`caravel_user_project` のリポジトリで GDS の横に
 追加するファイルと、ChipFoundry CLI での 2 つの手順(`cf precheck` のあと `cf push`)を書いてあります。
@@ -109,3 +125,5 @@ Magic の DRC、LVS を実行します。
 - 面積ゼロの図形がない
 - 原点
 - 最上位メタル
+
+sky130 の PDK では、サインオフ一式で Magic の[アンテナチェック](#antenna-check)も実行します。

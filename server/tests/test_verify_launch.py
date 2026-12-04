@@ -14,7 +14,7 @@ from undine.pdks import pdkprofile
 from undine.simulation import sim
 
 
-@pytest.fixture(params=["klayout_drc", "klayout_lvs", "magic_drc", "netgen_lvs"])
+@pytest.fixture(params=["klayout_drc", "klayout_lvs", "magic_drc", "netgen_lvs", "magic_antenna"])
 def runner(request, tmp_path, monkeypatch):
     pdk = SimpleNamespace(root=tmp_path / "pdk", name="test", klayout_tech=tmp_path / "tech", decks_dir=tmp_path / "tech",
                           profile=dataclasses.replace(pdkprofile.GENERIC, netgen_setup="setup.tcl"))
@@ -37,6 +37,7 @@ def runner(request, tmp_path, monkeypatch):
         "klayout_lvs": lambda: verify.start_lvs(*args, ".subckt top\n.ends top\n"),
         "magic_drc": lambda: magicflow.start_drc(*args),
         "netgen_lvs": lambda: magicflow.start_lvs(*args, ".subckt top\n.ends top\n"),
+        "magic_antenna": lambda: magicflow.start_antenna(*args),
     }
     case = SimpleNamespace(backend=request.param, project=project, jobs=jobs, launch=launches[request.param])
     try:

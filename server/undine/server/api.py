@@ -504,6 +504,16 @@ class Server:
         return self._run(project, "drc", "magic", lib, cell, None, inp, lambda db, meta: magicflow.start_drc(
             self.jobs, prj.path, prj.pdk, db.layout, cell, lib, meta))
 
+    def prepare_magic_antenna(self, project: str, lib: str, cell: str) -> "Run":
+        """Magic's antennacheck on the extracted layout (magicflow.start_antenna): Magic DRC's inputs with the option
+        that makes it another check, so neither takes the other's job."""
+        prj = self._pdk_of(project)
+        db = self.db(project, lib)
+        inp = provenance.inputs([provenance.layout_entry(db, lib, cell)], prj.pdk, ["magic"], None, {"check": "antenna"},
+                                profile=provenance.magic_drc_profile(prj.pdk))
+        return self._run(project, "drc", "magic", lib, cell, magicflow.ANTENNA_DECK, inp,
+                         lambda db, meta: magicflow.start_antenna(self.jobs, prj.path, prj.pdk, db.layout, cell, lib, meta))
+
     def prepare_lvs(self, project: str, lib: str, cell: str, deck: str | None = None, options: dict | None = None,
                     schematic_cell: str | None = None, schematic_file: str | None = None) -> "Run":
         prj = self._pdk_of(project)
@@ -654,6 +664,9 @@ class Server:
 
     def start_magic_drc(self, project: str, lib: str, cell: str):
         return self.prepare_magic_drc(project, lib, cell).launch()
+
+    def start_magic_antenna(self, project: str, lib: str, cell: str):
+        return self.prepare_magic_antenna(project, lib, cell).launch()
 
     def start_lvs(self, project: str, lib: str, cell: str, deck: str | None = None, options: dict | None = None,
                   schematic_cell: str | None = None, schematic_file: str | None = None):
@@ -955,7 +968,8 @@ class Server:
 
     def suite(self, project: str, lib: str, cell: str, target: str | None = None) -> list[tuple[str, "Run | Exception"]]:
         """The sign-off checks of a cell: every KLayout DRC deck, Magic DRC, and LVS with each tool that is available.
-        With a target, LVS uses that target's substrate net (Tiny Tapeout: VGND)."""
+        With a target, LVS uses that target's substrate net (Tiny Tapeout: VGND), and a sky130 target runs Magic's
+        antenna check (tapeout.magic_antenna)."""
         prj = self._pdk_of(project)
         lvs_opts = dict(tapeout.TARGETS.get(target, {}).get("lvs_options", {})) if target else {}
         d = verify.decks(prj.pdk)
@@ -973,6 +987,8 @@ class Server:
                 add(f"KLayout {name}", lambda opts=opts: self.prepare_drc(project, lib, cell, d["drc"][0], opts))
         if d["magic"]:
             add("Magic DRC", lambda: self.prepare_magic_drc(project, lib, cell))
+            if tapeout.magic_antenna(target, prj.pdk):
+                add("Magic antenna", lambda: self.prepare_magic_antenna(project, lib, cell))
         if prj.library(lib).cell_path(cell, ".sch").is_file():
             if d["lvs"]:
                 add("KLayout LVS", lambda: self.prepare_lvs(project, lib, cell, options=lvs_opts))
@@ -995,7 +1011,8 @@ class Server:
             same = next((j for j in jobs if j.get("key") == item["key"]), None)     # newest first; a failed run counts too
             prev = same or next((j for j in jobs if j.get("kind") == run.kind and j.get("tool", "klayout") == run.tool
                                  and j.get("lib") == lib and j.get("cell") == cell
-                                 and (run.deck is None or j.get("deck") == run.deck)
+                                 # Magic DRC's earlier job is not Magic's antenna check (a deck of its own)
+                                 and (j.get("deck") == run.deck if run.deck else j.get("deck") != magicflow.ANTENNA_DECK)
                                  # a target's density / antenna runs of the same deck are other checks
                                  and ((j.get("inputs") or {}).get("options") or {}).get("decks") == run.inputs["options"].get("decks")),
                                 None)

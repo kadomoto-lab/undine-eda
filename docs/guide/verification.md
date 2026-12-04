@@ -94,6 +94,10 @@ a deliberately bad layout KLayout reports 172 and Magic 171 violations, in diffe
 Magic lists a violation as the error tiles of its area; Undine merges touching tiles into one marker, so a count is a
 count of violations (a 24 um butted tap is one `diff/tap.16`, not 138 boxes).
 
+Magic DRC does not check the antenna rule. On sky130, the sign-off suite of the Tapeout panel also runs Magic's
+`antennacheck` on the extracted layout ([Antenna check](tapeout.md#antenna-check)); its violations show in the same
+browser, one marker on each gate.
+
 Magic reads the GDS into its own devices and makes some layers again from them when it checks. On sky130 it makes a
 poly resistor's RPM / URPM 0.2 um around the resistor: 0.75 um on a 0.35 um resistor, where `rpm.1` wants 1.27 um
 (the PDK's own Magic generator draws it so, and its `res_xhigh_po_0p35` fails `rpm.1` standing alone). The PDK's

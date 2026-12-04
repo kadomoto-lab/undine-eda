@@ -34,3 +34,18 @@ klayout.de、ngspice のソースは SourceForge、OpenVAF の配布サイト)�
 なります。Apache-2.0 は GPLv3 と互換性があり(GPLv2 のみのものとは互換性がありません)、そのため Undine 自身のコードは Apache-2.0 のままでいられます。
 両者を一緒に *配布する* 人(たとえばコンテナイメージ、VM、インストーラ、ホスティング用のアプライアンスイメージ)は、その結合を GPL-3.0 のもとで配布することになり、
 その条件を満たす必要があります。
+
+**コンテナイメージ。** `ghcr.io/kadomoto-lab/undine-eda`([Docker](getting-started/install.md#docker))はそのような配布にあたります。
+`klayout` モジュールを含む Undine、KLayout アプリケーション、pixi.lock どおりにビルドした上記のツール(ngspice はソースから)、SkyWater sky130A PDK
+(Apache-2.0)が入っています。それぞれが自身のライセンスに従い、Undine と `klayout` モジュールの結合は GPL-3.0-or-later のもとにあります
+(イメージの `org.opencontainers.image.licenses` ラベルは `Apache-2.0 AND GPL-3.0-or-later` です)。対応するソースは、pixi.lock と `Dockerfile`
+が固定したバージョンのものです:
+
+- Undine: このリポジトリの、イメージの `org.opencontainers.image.revision` ラベルが示すコミット。
+- KLayout アプリケーションと `klayout` モジュール: [klayout.de](https://www.klayout.de/build.html)(各バージョンのソースアーカイブ)と
+  [github.com/KLayout/klayout](https://github.com/KLayout/klayout)(タグ `v0.30.12`)。
+- Xschem と Netgen(litex-hub チャンネル): [litex-hub/litex-conda-eda](https://github.com/litex-hub/litex-conda-eda) のレシピ(上流のソースが
+  書かれています)。Magic、Verilator などの conda-forge のパッケージ: 各パッケージの feedstock(`github.com/conda-forge/<name>-feedstock`。
+  上流のソースとそのハッシュが書かれています)。PyPI のパッケージは PyPI の sdist。
+- ngspice: `scripts/ngspice.sh` が SourceForge からダウンロードするソースアーカイブ(イメージ内でビルドしています)。
+- ベースの Ubuntu 24.04 とそのパッケージ: Ubuntu のソースパッケージ(`apt-get source <package>`、[launchpad.net/ubuntu](https://launchpad.net/ubuntu))。

@@ -1,5 +1,58 @@
 # Install
 
+## Docker
+
+The quickest way to try Undine: one image with everything, started with one line (Docker or Podman, x86-64; Apple
+silicon runs it under emulation, see below):
+
+```sh
+docker run -p 127.0.0.1:8700:8700 ghcr.io/kadomoto-lab/undine-eda
+```
+
+Then open <http://localhost:8700>. `127.0.0.1:` keeps the port on your own machine: Undine has no sign-in yet, so do
+not publish it to a network you do not trust.
+
+| In the image | |
+|---|---|
+| Undine | the server with its Rust core and the built UI, from `main` (`:latest`) or a release (`:0.1.0`) |
+| Tools | ngspice 47 with OSDI, the KLayout application 0.30.12, Magic, Netgen, Xschem, Verilator, the sky130 PCell environment (gdsfactory 8) |
+| PDK | SkyWater sky130A ([Apache-2.0](https://github.com/google/skywater-pdk/blob/main/LICENSE)) through ciel, at the commit Undine is tested with, in `/opt/pdk`; without sky130B and the I/O and SRAM libraries (`sky130_fd_io`, `sky130_sram_macros`) |
+| Sample | the project `demo`: library `mylib` with the inverter of the [tutorial](../tutorials/inverter.md), its schematic, symbol, testbench `tb_inv` and an LVS-clean layout |
+
+Projects are in `/home/undine/undine-projects` inside the container, not in the image: a new `docker run` starts
+again from the sample. To keep your work, give the container a name and put the projects in a named volume (the first
+run copies the sample into it):
+
+```sh
+docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/undine-projects ghcr.io/kadomoto-lab/undine-eda
+```
+
+Start it again later with `docker start -a undine`. (Without a volume, your work is in the stopped container that
+`docker ps -a` lists, until you remove it.)
+
+The command line works in the running container, e.g. `docker exec -it undine undine doctor` or
+`docker exec -it undine bash`. Undine's environment is active there, so the docs' `pixi run ...` is just the command
+(`pixi run` itself also works: it runs the command); the repository's examples are in `~/examples`, and the server
+runs with MCP on, so `undine call ...` works. Other PDKs (GF180MCU, IHP SG13G2) are not in the image;
+[install from source](#1-before-you-start) for them.
+
+The image is linux/amd64. On Apple silicon, Docker runs it under emulation and warns that the platform does not match;
+add `--platform linux/amd64` to the command to silence that.
+
+### GitHub Codespaces
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kadomoto-lab/undine-eda?quickstart=1)
+
+The repository's dev container (`.devcontainer/devcontainer.json`) runs the same image in a codespace, on your GitHub
+account's free quota: Undine starts with it and opens in a browser tab. The forwarded port is private (the default),
+so only you, signed in to GitHub, can reach it; leave it that way. The terminal in the codespace has the same
+command line as `docker exec` above. A running codespace uses your compute quota, and a stopped one still uses your
+storage quota (the image is about 3.6 GB): when you are done, delete it at <https://github.com/codespaces>.
+
+## Install from source
+
+The rest of this page installs Undine on your machine with pixi: for your own work, other PDKs and development.
+
 ## 1. Before you start
 
 | You need | Check | Get it |

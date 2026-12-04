@@ -34,3 +34,20 @@ site).
 module form one combined program. Apache-2.0 is compatible with GPLv3 (not with GPLv2-only), which is why Undine's own
 code can stay Apache-2.0. Whoever *distributes* the two together, for example in a container image, a VM, an installer
 or a hosted appliance image, distributes the combination under GPL-3.0 and must meet its terms for it.
+
+**The container image.** `ghcr.io/kadomoto-lab/undine-eda` ([Docker](getting-started/install.md#docker)) is such a
+distribution: it contains Undine with the `klayout` module, the KLayout application, the tools above as built from
+pixi.lock (ngspice from its source) and the SkyWater sky130A PDK (Apache-2.0). Each keeps its own license; the
+combination of Undine and the `klayout` module is under GPL-3.0-or-later (the image's label
+`org.opencontainers.image.licenses` says `Apache-2.0 AND GPL-3.0-or-later`). The corresponding sources, at the versions
+pixi.lock and the `Dockerfile` pin:
+
+- Undine: this repository, at the commit the image's `org.opencontainers.image.revision` label names.
+- The KLayout application and the `klayout` module: [klayout.de](https://www.klayout.de/build.html) (source archives
+  for each version) and [github.com/KLayout/klayout](https://github.com/KLayout/klayout) (tag `v0.30.12`).
+- Xschem and Netgen (litex-hub channel): the [litex-hub/litex-conda-eda](https://github.com/litex-hub/litex-conda-eda)
+  recipes, which name the upstream source; Magic, Verilator and the other conda-forge packages: each package's feedstock
+  (`github.com/conda-forge/<name>-feedstock`, with the upstream source and its hash); PyPI packages: their sdists on PyPI.
+- ngspice: the source archive `scripts/ngspice.sh` downloads from SourceForge (and builds in the image).
+- The Ubuntu 24.04 base and its packages: Ubuntu's source packages (`apt-get source <package>`,
+  [launchpad.net/ubuntu](https://launchpad.net/ubuntu)).

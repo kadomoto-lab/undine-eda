@@ -76,14 +76,34 @@ arrive as a proposal that you review, check and adopt or discard.
 
 ## Getting started
 
-### Prerequisites
+### Try it in one line
+
+With [Docker](https://docs.docker.com/get-docker/) or Podman (an x86-64 image; Apple silicon runs it under emulation):
+
+```sh
+docker run -p 127.0.0.1:8700:8700 ghcr.io/kadomoto-lab/undine-eda
+```
+
+Then open <http://localhost:8700>. The image has the server and the UI, ngspice, KLayout, Magic, Netgen, Xschem,
+Verilator, the SkyWater sky130A PDK (Apache-2.0) and a sample project, `demo`: the inverter of the
+[tutorial](https://kadomoto-lab.github.io/undine-eda/tutorials/inverter/) with its schematic, testbench and LVS-clean
+layout. Projects live in the container; add `-v undine-projects:/home/undine/undine-projects` to keep them
+([more](https://kadomoto-lab.github.io/undine-eda/getting-started/install/#docker)).
+
+Or open it in your browser with GitHub Codespaces (on your account's free quota; the port is private to you):
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kadomoto-lab/undine-eda?quickstart=1)
+
+### Install from source
+
+#### Prerequisites
 
 - Linux x86-64, or Windows with WSL2
 - [pixi](https://pixi.sh/); `./setup.sh` uses it to install Python, Node, ngspice, Xschem, Magic, Netgen and Verilator
 - The [KLayout application](https://www.klayout.de/build.html) 0.30 or later
   ([per distribution](https://kadomoto-lab.github.io/undine-eda/getting-started/install/#per-distribution))
 
-### Install and run
+#### Install and run
 
 ```sh
 git clone https://github.com/kadomoto-lab/undine-eda.git

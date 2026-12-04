@@ -23,7 +23,7 @@ fn esc(s: &str) -> String {
 
 /// format(v, ".10g") of a Python number
 fn n(v: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(f) = v.downcast::<PyFloat>() {
+    if let Ok(f) = v.cast::<PyFloat>() {
         return Ok(py_gp(f.value(), 10));
     }
     Ok(py_gp(v.extract::<f64>()?, 10))
@@ -31,7 +31,7 @@ fn n(v: &Bound<'_, PyAny>) -> PyResult<String> {
 
 /// str() of a value; strings and ints without a Python call
 fn s_of(v: &Bound<'_, PyAny>) -> PyResult<String> {
-    if let Ok(s) = v.downcast::<PyString>() {
+    if let Ok(s) = v.cast::<PyString>() {
         return Ok(s.to_str()?.to_string());
     }
     if v.is_instance_of::<PyInt>() {
@@ -43,7 +43,7 @@ fn s_of(v: &Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 fn props(d: &Bound<'_, PyAny>) -> PyResult<String> {
-    let d = d.downcast::<PyDict>()?;
+    let d = d.cast::<PyDict>()?;
     let mut parts: Vec<String> = Vec::with_capacity(d.len());
     let mut multiline = false;
     for (k, v) in d.iter() {
@@ -73,42 +73,42 @@ fn dump_into(f: &Bound<'_, PyAny>, embedded: bool, o: &mut Vec<String>) -> PyRes
         o.push(format!("K {{{}}}", esc(&k)));
     }
     let code = f.getattr(intern!(f.py(), "code"))?;
-    let code = code.downcast::<PyDict>()?;
+    let code = code.cast::<PyDict>()?;
     for k in ["V", "S", "E", "F"] {
         if let Some(v) = code.get_item(k)? {
             o.push(format!("{k} {{{}}}", esc(&v.str()?.to_string())));
         }
     }
     for (rec, attr) in [("L", "lines"), ("B", "boxes")] {
-        for e in f.getattr(attr)?.downcast::<PyList>()?.iter() {
-            let t = e.downcast::<PyTuple>()?;
+        for e in f.getattr(attr)?.cast::<PyList>()?.iter() {
+            let t = e.cast::<PyTuple>()?;
             o.push(format!("{rec} {} {} {} {} {} {{{}}}", s_of(&t.get_item(0)?)?, n(&t.get_item(1)?)?, n(&t.get_item(2)?)?,
                            n(&t.get_item(3)?)?, n(&t.get_item(4)?)?, esc(&props(&t.get_item(5)?)?)));
         }
     }
-    for e in f.getattr(intern!(f.py(), "polys"))?.downcast::<PyList>()?.iter() {
-        let t = e.downcast::<PyTuple>()?;
+    for e in f.getattr(intern!(f.py(), "polys"))?.cast::<PyList>()?.iter() {
+        let t = e.cast::<PyTuple>()?;
         let pts = t.get_item(1)?;
         let vals: Vec<String> = pts.try_iter()?.map(|p| n(&p?)).collect::<PyResult<_>>()?;
         o.push(format!("P {} {} {} {{{}}}", s_of(&t.get_item(0)?)?, vals.len() / 2, vals.join(" "), esc(&props(&t.get_item(2)?)?)));
     }
-    for e in f.getattr(intern!(f.py(), "arcs"))?.downcast::<PyList>()?.iter() {
-        let t = e.downcast::<PyTuple>()?;
+    for e in f.getattr(intern!(f.py(), "arcs"))?.cast::<PyList>()?.iter() {
+        let t = e.cast::<PyTuple>()?;
         o.push(format!("A {} {} {} {} {} {} {{{}}}", s_of(&t.get_item(0)?)?, n(&t.get_item(1)?)?, n(&t.get_item(2)?)?,
                        n(&t.get_item(3)?)?, n(&t.get_item(4)?)?, n(&t.get_item(5)?)?, esc(&props(&t.get_item(6)?)?)));
     }
-    for t in f.getattr(intern!(f.py(), "texts"))?.downcast::<PyList>()?.iter() {
+    for t in f.getattr(intern!(f.py(), "texts"))?.cast::<PyList>()?.iter() {
         let s: String = t.getattr(intern!(f.py(), "s"))?.extract()?;
         o.push(format!("T {{{}}} {} {} {} {} {} {} {{{}}}", esc(&s), n(&t.getattr(intern!(f.py(), "x"))?)?, n(&t.getattr(intern!(f.py(), "y"))?)?,
                        s_of(&t.getattr(intern!(f.py(), "rot"))?)?, s_of(&t.getattr(intern!(f.py(), "flip"))?)?, n(&t.getattr(intern!(f.py(), "xs"))?)?, n(&t.getattr(intern!(f.py(), "ys"))?)?,
                        esc(&props(&t.getattr(intern!(f.py(), "props"))?)?)));
     }
-    for e in f.getattr(intern!(f.py(), "wires"))?.downcast::<PyList>()?.iter() {
-        let t = e.downcast::<PyTuple>()?;
+    for e in f.getattr(intern!(f.py(), "wires"))?.cast::<PyList>()?.iter() {
+        let t = e.cast::<PyTuple>()?;
         o.push(format!("N {} {} {} {} {{{}}}", n(&t.get_item(0)?)?, n(&t.get_item(1)?)?, n(&t.get_item(2)?)?,
                        n(&t.get_item(3)?)?, esc(&props(&t.get_item(4)?)?)));
     }
-    for c in f.getattr(intern!(f.py(), "comps"))?.downcast::<PyList>()?.iter() {
+    for c in f.getattr(intern!(f.py(), "comps"))?.cast::<PyList>()?.iter() {
         let sym: String = c.getattr(intern!(f.py(), "sym"))?.extract()?;
         let mut line = format!("C {{{}}} {} {} {} {} {{{}}}", esc(&sym), n(&c.getattr(intern!(f.py(), "x"))?)?, n(&c.getattr(intern!(f.py(), "y"))?)?,
                                s_of(&c.getattr(intern!(f.py(), "rot"))?)?, s_of(&c.getattr(intern!(f.py(), "flip"))?)?, esc(&props(&c.getattr(intern!(f.py(), "props"))?)?));

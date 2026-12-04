@@ -18,13 +18,18 @@ docker run -p 127.0.0.1:8700:8700 ghcr.io/kadomoto-lab/undine-eda
 | ツール | OSDI 対応の ngspice 47、KLayout アプリケーション 0.30.12、Magic、Netgen、Xschem、Verilator、sky130 用 PCell 環境(gdsfactory 8) |
 | PDK | SkyWater sky130A([Apache-2.0](https://github.com/google/skywater-pdk/blob/main/LICENSE))。ciel で、Undine がテストしているコミットを `/opt/pdk` に入れています。sky130B と I/O・SRAM ライブラリ(`sky130_fd_io`、`sky130_sram_macros`)は含みません |
 | サンプル | プロジェクト `demo`。ライブラリ `mylib` に[チュートリアル](../tutorials/inverter.md)のインバータ(回路図、シンボル、テストベンチ `tb_inv`、LVS を通るレイアウト)があります |
+| IP | プロジェクト `sky130_ip`。[kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip)のリリース 0.2.0(ライブラリは Apache-2.0) を `master` で git clone したものです。ライブラリ `sky130_ana_ip` はアナログ 28 セル(OTA、コンパレータ、バンドギャップ、LDO、DAC、発振器など)で、回路図、DRC / LVS を通るレイアウト、テストベンチ、スペックがあります。ライブラリ `sky130_dig_ip` はデジタル 34 セル(RV32I CPU と小さな SoC、APB 周辺回路、FIFO、RAM など)の RTL とテストベンチで、うち 33 セルはレイアウトまで作ってあります。各ライブラリの README に、セルごとの役割と設計の理由があります。実行結果は入っていないので、シミュレーションやチェックは改めて実行されます |
 
-プロジェクトはコンテナ内の `/home/undine/undine-projects` にあり、イメージには残りません。もう一度 `docker run` すると、サンプルだけの状態から
-始まります。作業を残すには、コンテナに名前を付け、プロジェクトを名前付きボリュームに置きます(初回の起動でサンプルがボリュームにコピーされます):
+プロジェクトはコンテナ内の `/home/undine/undine-projects` にあり、イメージには残りません。もう一度 `docker run` すると、上の 2 つのプロジェクトだけの
+状態から始まります。作業を残すには、コンテナに名前を付け、プロジェクトを名前付きボリュームに置きます(初回の起動で 2 つのプロジェクトがボリュームにコピーされます):
 
 ```sh
 docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/undine-projects ghcr.io/kadomoto-lab/undine-eda
 ```
+
+以前のイメージで作ったボリュームは中身がそのまま使われます(Docker がイメージのプロジェクトをコピーするのは空のボリュームだけです)。
+そのボリュームに `sky130_ip` を加えるには、新しいイメージのコンテナで clone します:
+`docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`。
 
 あとで再開するときは `docker start -a undine` です(ボリュームなしで使った場合、作業は `docker ps -a` に出る停止したコンテナの中に、
 削除するまで残っています)。
@@ -42,8 +47,10 @@ Undine の環境が有効になっているので、ドキュメントの `pixi 
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kadomoto-lab/undine-eda?quickstart=1)
 
-リポジトリの dev container(`.devcontainer/devcontainer.json`)が、同じイメージを codespace で動かします。GitHub アカウントの無料枠の範囲で使え、
-Undine は codespace と一緒に起動してブラウザのタブで開きます。転送されたポートは既定でプライベートなので、GitHub にサインインした本人しか
+リポジトリの dev container(`.devcontainer/devcontainer.json`)が、同じイメージを codespace で動かします。GitHub アカウントの無料枠の範囲で使えます。
+codespace はブラウザ上の VS Code として開き、Undine のソースと案内のページ(`.devcontainer/WELCOME.md`)が表示されます。Undine は codespace と一緒に
+ポート 8700 で起動し、ブラウザの別タブで開きます。タブが開かないとき(ブラウザがブロックすることがあります)は、VS Code の下のパネルの **ポート**(Ports)タブを開き、
+**Undine (8700)** の地球のアイコン(**ブラウザーで開く**、Open in Browser)をクリックしてください。転送されたポートは既定でプライベートなので、GitHub にサインインした本人しか
 アクセスできません。この設定のまま使ってください。codespace のターミナルでは、上の `docker exec` と同じコマンドラインが使えます。
 codespace は動いている間は計算時間の枠を、停止していてもストレージの枠を使います(イメージは約 3.6 GB)。使い終わったら
 <https://github.com/codespaces> で削除してください。

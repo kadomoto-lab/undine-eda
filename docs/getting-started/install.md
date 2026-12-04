@@ -18,14 +18,19 @@ not publish it to a network you do not trust.
 | Tools | ngspice 47 with OSDI, the KLayout application 0.30.12, Magic, Netgen, Xschem, Verilator, the sky130 PCell environment (gdsfactory 8) |
 | PDK | SkyWater sky130A ([Apache-2.0](https://github.com/google/skywater-pdk/blob/main/LICENSE)) through ciel, at the commit Undine is tested with, in `/opt/pdk`; without sky130B and the I/O and SRAM libraries (`sky130_fd_io`, `sky130_sram_macros`) |
 | Sample | the project `demo`: library `mylib` with the inverter of the [tutorial](../tutorials/inverter.md), its schematic, symbol, testbench `tb_inv` and an LVS-clean layout |
+| IP | the project `sky130_ip`: [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip) at its release 0.2.0 (its libraries Apache-2.0), a git clone on `master`. Library `sky130_ana_ip`: 28 analog cells (OTAs, comparators, a bandgap, an LDO, DACs, oscillators, ...) with schematics, DRC / LVS-clean layouts, testbenches and specs. Library `sky130_dig_ip`: 34 digital cells (an RV32I CPU and a small SoC, APB peripherals, FIFOs, a RAM, ...) in RTL with testbenches, 33 of them hardened into layouts. Each library's README says what every cell does and why. Run results are not included: simulations and checks run again |
 
 Projects are in `/home/undine/undine-projects` inside the container, not in the image: a new `docker run` starts
-again from the sample. To keep your work, give the container a name and put the projects in a named volume (the first
-run copies the sample into it):
+again from the two projects above. To keep your work, give the container a name and put the projects in a named
+volume (the first run copies the two projects into it):
 
 ```sh
 docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/undine-projects ghcr.io/kadomoto-lab/undine-eda
 ```
+
+A volume made with an earlier image keeps what it has: Docker copies the image's projects only into an empty volume.
+To add `sky130_ip` to such a volume, clone it from a container of the new image:
+`docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`.
 
 Start it again later with `docker start -a undine`. (Without a volume, your work is in the stopped container that
 `docker ps -a` lists, until you remove it.)
@@ -44,7 +49,10 @@ add `--platform linux/amd64` to the command to silence that.
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/kadomoto-lab/undine-eda?quickstart=1)
 
 The repository's dev container (`.devcontainer/devcontainer.json`) runs the same image in a codespace, on your GitHub
-account's free quota: Undine starts with it and opens in a browser tab. The forwarded port is private (the default),
+account's free quota. The codespace opens as VS Code in the browser, showing Undine's source and a welcome page
+(`.devcontainer/WELCOME.md`); Undine starts with it, on port 8700, and opens in a browser tab of its own. If that tab
+does not open (a browser can block it), open the **Ports** tab in VS Code's bottom panel and click the globe icon
+(**Open in Browser**) of **Undine (8700)**. The forwarded port is private (the default),
 so only you, signed in to GitHub, can reach it; leave it that way. The terminal in the codespace has the same
 command line as `docker exec` above. A running codespace uses your compute quota, and a stopped one still uses your
 storage quota (the image is about 3.6 GB): when you are done, delete it at <https://github.com/codespaces>.

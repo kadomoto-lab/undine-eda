@@ -37,7 +37,10 @@ or a hosted appliance image, distributes the combination under GPL-3.0 and must 
 
 **The container image.** `ghcr.io/kadomoto-lab/undine-eda` ([Docker](getting-started/install.md#docker)) is such a
 distribution: it contains Undine with the `klayout` module, the KLayout application, the tools above as built from
-pixi.lock (ngspice from its source) and the SkyWater sky130A PDK (Apache-2.0). Each keeps its own license; the
+pixi.lock (ngspice from its source), the SkyWater sky130A PDK (Apache-2.0) and the project `sky130_ip`, a clone of
+[kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip) (its libraries `sky130_ana_ip` and
+`sky130_dig_ip` are Apache-2.0, `libs/*/LICENSE`; the project's scripts, flows and notes have no license file of their
+own). Each keeps its own license; the
 combination of Undine and the `klayout` module is under GPL-3.0-or-later (the image's label
 `org.opencontainers.image.licenses` says `Apache-2.0 AND GPL-3.0-or-later`). The corresponding sources, at the versions
 pixi.lock and the `Dockerfile` pin:
@@ -49,5 +52,6 @@ pixi.lock and the `Dockerfile` pin:
   recipes, which name the upstream source; Magic, Verilator and the other conda-forge packages: each package's feedstock
   (`github.com/conda-forge/<name>-feedstock`, with the upstream source and its hash); PyPI packages: their sdists on PyPI.
 - ngspice: the source archive `scripts/ngspice.sh` downloads from SourceForge (and builds in the image).
+- `sky130_ip`: the project itself is its source (a git clone, at the commit `SKY130_IP_COMMIT` in the `Dockerfile`).
 - The Ubuntu 24.04 base and its packages: Ubuntu's source packages (`apt-get source <package>`,
   [launchpad.net/ubuntu](https://launchpad.net/ubuntu)).

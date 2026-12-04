@@ -788,6 +788,9 @@ def main() -> None:
     i.add_argument("project")
     i.add_argument("lib")
     i.add_argument("file", type=Path)
+    i.add_argument("--replace", action="append", default=[], metavar="CELL",
+                   help="a cell the library has with other content that becomes the file's (repeatable); without it "
+                        "such a cell is refused and nothing is imported")
     lb = sub.add_parser("lib", help="library dependencies and undine.lock").add_subparsers(dest="lib_cmd", required=True)
     for name in ("add", "update", "remove", "sync", "lock", "status", "trust"):
         x = lb.add_parser(name)
@@ -956,7 +959,11 @@ def main() -> None:
         prj = store.get(args.project)
         libs = prj.libraries()
         lib = libs[args.lib] if args.lib in libs else prj.create_library(args.lib)
-        cells = import_layout(lib, args.file)
+        from undine.layouts.layout import CellClash
+        try:
+            cells = import_layout(lib, args.file, args.replace)
+        except CellClash as e:
+            raise SystemExit(f"{e}: nothing was imported; --replace CELL replaces one with the file's")
         print(f"imported {len(cells)} cells into {args.project}/{args.lib}")
     elif args.cmd == "lib":
         raise SystemExit(lib_command(store.get(args.project), args))

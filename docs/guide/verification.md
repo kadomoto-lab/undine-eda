@@ -94,6 +94,18 @@ a deliberately bad layout KLayout reports 172 and Magic 171 violations, in diffe
 Magic lists a violation as the error tiles of its area; Undine merges touching tiles into one marker, so a count is a
 count of violations (a 24 um butted tap is one `diff/tap.16`, not 138 boxes).
 
+**Standard cells in Magic + Netgen LVS (sky130).** Magic extracts the layout flat, so a hardened macro and the
+standard cells in it become the transistors and resistors they are made of. The reference gets the standard cells
+the schematic calls from the library's SPICE file as it is (Netgen compares their transistor calls with Magic's,
+and their `res_generic_po` too: a `conb_1`'s HI and LO are nets of their own), and Netgen flattens the cells and
+macro subcircuits that the flat extraction has no subcircuit of. The physical cells (fill, tap, decap, antenna
+diode) are handled as in KLayout LVS: they leave the reference, those the schematic draws as well, and in the copy
+of the layout that Magic reads they lose their devices (diffusion and poly) and keep their wells, taps and rails.
+A hardened macro's decaps, which its gate-level schematic does not draw, are then compared on neither side. The
+other changes of KLayout's copy (labels, the resistor marker, implants) are not made: Magic reads the cells as the
+PDK draws them. A cell the PDK has no SPICE of, or a call without one net per pin of the cell, is refused with its
+name, as for KLayout.
+
 Magic reads the GDS into its own devices and makes some layers again from them when it checks. On sky130 it makes a
 poly resistor's RPM / URPM 0.2 um around the resistor: 0.75 um on a 0.35 um resistor, where `rpm.1` wants 1.27 um
 (the PDK's own Magic generator draws it so, and its `res_xhigh_po_0p35` fails `rpm.1` standing alone). The PDK's

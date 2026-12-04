@@ -22,6 +22,9 @@ Its layout checks mirror the precheck of `tt-support-tools` (Apache-2.0) using t
 exact 1x2 / 2x2 project area with a `prBoundary` (235/4), every template pin and power stripe on met4 (71/20) and its pin purpose (71/16)
 at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of the bottom and top edge), no pin overlaps, no Metal 5,
 `ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing.
+As in the precheck, which reads the top cell's own polygons, the pin purpose (71/16) of the pins and the power
+stripes and the labels that name the stripes are read from the top cell only. A hardened macro's own `VPWR` / `VGND`
+straps and pin labels are its own: they are no pins of the tile and do not go into the LEF.
 
 - **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, and LVS with KLayout
   (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result

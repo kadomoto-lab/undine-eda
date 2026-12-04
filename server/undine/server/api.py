@@ -12,7 +12,7 @@ import dataclasses
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Annotated, Callable, Literal
 
 import anyio
 import anyio.to_thread
@@ -24,7 +24,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, FiniteFloat
+from pydantic import BaseModel, Field, FiniteFloat
 
 from undine.agents import agent, agent_tools, turns, llm, llm_context, mcp as mcpmod
 from undine.server import live
@@ -37,7 +37,7 @@ from undine.layouts import layoutstore, sdl
 from undine.simulation import modellib, sim
 from undine import tools
 from undine.design import gatelevel, intent as intentmod, readme as readmemod, rtl, librelane
-from undine.layouts.layout import LayoutDB
+from undine.layouts.layout import CellClash, LayoutDB
 from undine.pdks.pdk import Pdk, default_pdk_roots, discover
 from undine.store.project import NAME_RE, Project, ProjectStore, check_name, import_layout, pick_pdk
 from undine.store import changeset as changesetmod
@@ -268,8 +268,8 @@ class Server:
                           stdcell_info: dict | None = None, result_out: list | None = None) -> tuple[str, list[str]]:
         """The netlist a job gets from schematic `lib/sc`: mode sim (sim_netlist), lvs (KLayout), netgen. `instances`
         (lvs, netgen) is filled with the top cell's elements as the netlist writes them before lvs_elements:
-        {element: the schematic's instance name}. Mode lvs adds the PDK's standard cells it calls (stdcells.reference;
-        `stdcell_info` is filled with what it did). `result_out` gets the netlister's NetlistResult appended (where
+        {element: the schematic's instance name}. Mode lvs adds the PDK's standard cells it calls (stdcells.reference),
+        mode netgen their SPICE as it is (stdcells.netgen_reference); `stdcell_info` is filled with what it did. `result_out` gets the netlister's NetlistResult appended (where
         each line came from: the trust gate a run checks at launch)."""
         if mode == "sim":
             r = self.sim_netlist(prj, lib, sc, overrides, extracted, substitute)
@@ -286,8 +286,8 @@ class Server:
         if instances is not None:
             instances.update(r.instances)
         text = prj.pdk.profile.lvs_netlist(r.text) if mode == "lvs" and prj.pdk else r.text
-        if mode == "lvs" and prj.pdk:
-            text, info = stdcells.reference(text, prj.pdk)
+        if mode in ("lvs", "netgen") and prj.pdk:
+            text, info = (stdcells.reference if mode == "lvs" else stdcells.netgen_reference)(text, prj.pdk)
             if stdcell_info is not None:
                 stdcell_info.update(info)
         # a flat extraction is compared with a flat reference
@@ -1415,6 +1415,12 @@ _STATUS_CODES = {400: "invalid_request", 401: "unauthorized", 403: "forbidden", 
 
 
 def _err(e: Exception) -> HTTPException:
+    if isinstance(e, CellClash):                        # an import that would overwrite cells: nothing imported
+        err = HTTPException(409, f"{e}: nothing was imported; to replace them with the file's, send replace: "
+                                 f"{json.dumps(e.cells)}")
+        err.code = "cell_clash"
+        err.extra = {"cells": e.cells}
+        return err
     if isinstance(e, changesetmod.MergeConflict):       # nothing written: each file and its conflicts (the body's "files")
         err = HTTPException(409, str(e))
         err.code = "merge_conflict"
@@ -1649,6 +1655,11 @@ class NetlistEdit(BaseModel):
 class ImportReq(BaseModel):
     path: str
     view: Literal["schematic", "symbol", "layout"] = "layout"
+    replace: bool | list[str] = []          # layout: the cells the library has that become the file's (True: all)
+
+
+class ImportGdsReq(BaseModel):
+    replace: bool | list[str] = []          # as ImportReq's
 
 
 class SelectReq(BaseModel):
@@ -1675,11 +1686,16 @@ class RefsReq(BaseModel):
     reason: str | None = None
 
 
+# a layout placement's orientation: quarter turns counter-clockwise (0 to 3, as kdb.Trans counts them), never degrees
+# (the agent tools take degrees and convert them); anything else is a 422, before anything is copied or generated
+QuarterTurns = Annotated[int, Field(ge=0, le=3)]
+
+
 class PlaceReq(BaseModel):
     child: str
     x: float
     y: float
-    rot: int = 0
+    rot: QuarterTurns = 0
     mirror: bool = False
     reason: str | None = None
 
@@ -1882,7 +1898,7 @@ class PcellReq(BaseModel):
     params: dict = {}
     x: float = 0
     y: float = 0
-    rot: int = 0
+    rot: QuarterTurns = 0
     mirror: bool = False
     reason: str | None = None
 
@@ -1892,7 +1908,7 @@ class PlaceFromReq(BaseModel):
     cell: str
     x: float = 0
     y: float = 0
-    rot: int = 0
+    rot: QuarterTurns = 0
     mirror: bool = False
     reason: str | None = None
 
@@ -2977,7 +2993,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             with db.lock:
                 if db.dirty:
                     raise ValueError("Save the library's layout edits before importing a layout")
-                added = import_layout(library, src)
+                added = import_layout(library, src, req.replace)
                 with srv.lock:
                     srv.dbs.pop((project, lib), None)
             return {"new_cells": added, "view": req.view}
@@ -3170,8 +3186,10 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             raise _err(e)
 
     @app.post("/api/p/{project}/jobs/{job}/import-gds")
-    def librelane_import(project: str, job: str):
-        """Merges the run's final GDS into the top cell's library (its layout cells, with the standard cells it uses)."""
+    def librelane_import(project: str, job: str, req: ImportGdsReq | None = None):
+        """Imports the run's final GDS into the top cell's library (its layout cells, with the standard cells it uses);
+        a cell the library has with other content (an earlier run's) is refused unless `replace` names it (409
+        cell_clash)."""
         try:
             prj = srv.project(project)
             j = srv.jobs.get(prj.path, job)
@@ -3186,7 +3204,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             with db.lock:
                 if db.dirty:
                     raise ValueError("Save the library's layout edits before importing a layout")
-                added = import_layout(library, j.path / res["gds"])
+                added = import_layout(library, j.path / res["gds"], req.replace if req else ())
                 with srv.lock:
                     srv.dbs.pop((project, st["lib"]), None)
             return {"new_cells": added, "top": st["cell"]}

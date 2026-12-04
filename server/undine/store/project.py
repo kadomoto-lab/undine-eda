@@ -656,13 +656,28 @@ class ProjectStore:
         return prj
 
 
-def import_layout(lib: Library, src: Path) -> list[str]:
-    """Imports a GDS/OASIS file into the library's layout (cells are merged in); writes the cells that changed."""
+def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = ()) -> list[str]:
+    """Imports a GDS/OASIS file into the library's layout and writes the cells that changed; returns the cells added.
+    A cell the library has with the same content stays as it is; one it has with other content is refused (CellClash,
+    nothing imported), as LayoutDB.import_cells refuses it, unless `replace` names it (True: all): then it becomes the
+    file's cell. KLayout's own read would add the file's shapes and instances to the cell of the same name, two
+    layouts on top of each other."""
+    from undine.layouts.layout import CellClash, _content
     if lib.readonly or lib.layout_file:
         raise ValueError("library is read-only")
     ly = kdb.Layout()
     layoutstore.read(lib.path, ly)
     saved = layoutstore.snapshot(ly)
-    ly.read(str(src))
+    other = kdb.Layout()
+    other.read(str(src))
+    clash = sorted(c.name for c in other.each_cell() if not c.is_ghost_cell()
+                   and (have := ly.cell(c.name)) is not None and not have.is_ghost_cell()
+                   and replace is not True and c.name not in (replace or ())
+                   and _content(ly, have) != _content(other, c))
+    if clash:
+        raise CellClash(lib.name, clash)
+    opt = kdb.LoadLayoutOptions()
+    opt.cell_conflict_resolution = kdb.LoadLayoutOptions.OverwriteCell     # a cell of the file's name: the file's
+    ly.read(str(src), opt)
     layoutstore.write(lib.path, ly, saved)
     return sorted(set(layoutstore.snapshot(ly)) - set(saved))

@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,7 +41,8 @@ TARGETS = {
         "note": "Mirrors the layout checks of Tiny Tapeout's precheck (tt-support-tools, Apache-2.0) with the official DEF pin table: "
                 "project area and prBoundary, template pins, power stripes, ua[] pins vs info.yaml, no Metal 5, nwell/urpm. "
                 "DRC and LVS come from the sign-off suite. Verilog syntax (Yosys) is left to the shuttle's own check.",
-        "params": {"top_module": "tt_um_", "tiles": "1x2", "analog_pins": "", "ua": "", "title": "", "author": "", "description": ""},
+        "params": {"top_module": "tt_um_", "tiles": "1x2", "analog_pins": "", "ua": "", "ui": "", "uo": "", "uio": "",
+                   "clock_hz": "", "language": "Analog", "title": "", "author": "", "description": ""},
         "lvs_options": {"lvs_sub": "VGND", "run_mode": "flat"},     # the tile's substrate is VGND; ports are matched flat
     },
     "wafer-space-gf180": {
@@ -221,6 +223,124 @@ def _analog_pins(layout: kdb.Layout, cell: kdb.Cell, params: dict) -> int:
     return int(v)
 
 
+# info.yaml's pinout: the pins of each group (tt-support-tools project_info.py wants every key, ua[] only when analog)
+TT_PIN_GROUPS = {"ui": 8, "uo": 8, "uio": 8, "ua": 6}
+TT_PIN_TEXT_MAX = 200              # characters per pin description: a row of the datasheet's pinout table
+TT_LANGUAGE_MAX = 64
+TT_CLOCK_MAX = 1_000_000_000      # a sanity bound: far above any clock a Tiny Tapeout tile gets
+_TT_FLAT_PIN = re.compile(r"^(ui|uo|uio|ua)\[([^\]]*)\]$")
+
+
+def _one_line(v, what: str, limit: int) -> str:
+    if v is None:
+        return ""
+    if not isinstance(v, str):
+        raise ValueError(f"{what} must be text, got {type(v).__name__} {v!r}")
+    v = v.strip()
+    # control characters (C0, C1), line and paragraph separators, surrogates and unassigned code points: PyYAML (which
+    # Tiny Tapeout's tools read info.yaml with) refuses some of them and folds the separators into spaces
+    if any(unicodedata.category(c) in ("Cc", "Cs", "Cn", "Zl", "Zp") for c in v):
+        raise ValueError(f"{what} must be one line of text, without line breaks or control characters")
+    if len(v) > limit:
+        raise ValueError(f"{what} is {len(v)} characters long; keep it to {limit} at most")
+    return v
+
+
+def _tt_pin_index(group: str, k) -> int:
+    n = TT_PIN_GROUPS[group]
+    s = str(k).strip() if not isinstance(k, bool) else ""
+    m = _TT_FLAT_PIN.match(s)
+    if m and m.group(1) == group:
+        s = m.group(2).strip()
+    if not re.fullmatch(r"[0-9]+", s) or int(s) >= n:
+        raise ValueError(f"{group} pin {k!r} does not exist: {group} has the pins {group}[0] to {group}[{n - 1}] "
+                         f"(give the index, 0 to {n - 1})")
+    return int(s)
+
+
+def tt_pin_descriptions(params: dict, group: str) -> list[str]:
+    """The pinout descriptions of `group` (ui, uo, uio, ua) for info.yaml, one per pin ("" = unused), from
+    params[group]: text with the descriptions from pin 0 on, separated by commas (what the panel's field holds), a
+    list of them, or a mapping {index: text}; or from keys "uo[3]" in params. Raises ValueError with what is wrong."""
+    n = TT_PIN_GROUPS[group]
+    out = [""] * n
+    v = params.get(group)
+    what = lambda i: f"The description of {group}[{i}]"
+    if v is None or v == "":
+        pass
+    elif isinstance(v, str):
+        items = v.split(",")
+        while len(items) > n and not items[-1].strip():                      # a trailing comma names no pin
+            items.pop()
+        if len(items) > n:
+            raise ValueError(f"'{group}' has {len(items)} comma-separated descriptions, but {group} has only {n} pins "
+                             f"({group}[0] to {group}[{n - 1}]). A description cannot contain a comma here; "
+                             f"through the API, give a list or a mapping {{index: text}} instead.")
+        for i, x in enumerate(items):
+            out[i] = _one_line(x, what(i), TT_PIN_TEXT_MAX)
+    elif isinstance(v, list):
+        if len(v) > n:
+            raise ValueError(f"'{group}' lists {len(v)} descriptions, but {group} has only {n} pins "
+                             f"({group}[0] to {group}[{n - 1}])")
+        for i, x in enumerate(v):
+            out[i] = _one_line(x, what(i), TT_PIN_TEXT_MAX)
+    elif isinstance(v, dict):
+        seen: set[int] = set()
+        for k, x in v.items():
+            i = _tt_pin_index(group, k)
+            if i in seen:
+                raise ValueError(f"'{group}' describes {group}[{i}] twice: give each pin once")
+            seen.add(i)
+            out[i] = _one_line(x, what(i), TT_PIN_TEXT_MAX)
+    else:
+        raise ValueError(f"'{group}' must be text (descriptions separated by commas), a list or a mapping "
+                         f"{{index: text}}, got {type(v).__name__}")
+    flat = [k for k in params if isinstance(k, str) and (m := _TT_FLAT_PIN.match(k)) and m.group(1) == group]
+    if flat:
+        if v not in (None, "", [], {}):
+            raise ValueError(f"the {group} descriptions are given twice, as '{group}' and as {', '.join(flat[:3])}: "
+                             "use one of the two")
+        for k in flat:
+            i = _tt_pin_index(group, k)
+            out[i] = _one_line(params[k], what(i), TT_PIN_TEXT_MAX)
+    return out
+
+
+def tt_clock_hz(params: dict) -> int:
+    """info.yaml's clock_hz: the frequency of clk in Hz, 0 (blank) when the design has no clock."""
+    v = params.get("clock_hz")
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    if v is None or (isinstance(v, str) and not v.strip()):
+        hz = 0
+    elif isinstance(v, int) and not isinstance(v, bool):
+        hz = v
+    elif isinstance(v, str) and re.fullmatch(r"[0-9]+", v.strip()):
+        hz = int(v.strip())
+    else:
+        raise ValueError(f"'clock_hz' must be the frequency of clk in Hz as a whole number (for example 50000000 "
+                         f"for 50 MHz), or blank for 0 when the design has no clock; got {v!r}")
+    if not 0 <= hz <= TT_CLOCK_MAX:
+        raise ValueError(f"'clock_hz' is {hz} Hz: give a frequency from 0 to {TT_CLOCK_MAX} Hz")
+    return hz
+
+
+def tt_info(params: dict) -> dict:
+    """The project information of info.yaml that Undine does not read from the layout, checked: the pinout
+    descriptions, clock_hz and language. uses_vapwr stays false: only the 1.8 V template is supported."""
+    lang = params.get("language")
+    lang = _one_line(lang, "'language'", TT_LANGUAGE_MAX) if lang is not None else ""
+    if lang.lower() == "wokwi":                                  # project_info.py then wants wokwi_id and its own sources
+        raise ValueError("'language' Wokwi is for projects drawn in Wokwi: Tiny Tapeout then builds tt_um_wokwi_<id> "
+                         "from the Wokwi project, not this layout. Give the language of the design (Analog, Verilog, ...)")
+    vapwr = params.get("uses_vapwr")
+    if vapwr is True or str(vapwr).strip().lower() in ("yes", "true", "1", "on"):
+        raise ValueError("uses_vapwr: Undine exports for the 1.8 V analog template only (uses_vapwr: false). A tile "
+                         "that needs VAPWR (3.3 V) has to start from Tiny Tapeout's 3.3 V template, outside Undine.")
+    return {**{g: tt_pin_descriptions(params, g) for g in TT_PIN_GROUPS}, "clock_hz": tt_clock_hz(params),
+            "language": lang or "Analog"}
+
+
 def tt_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> list[Check]:
     dbu = layout.dbu
     out: list[Check] = []
@@ -229,7 +349,7 @@ def tt_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> lis
     tpl = tt_template(tiles)
     dw, dh = tpl["die"]                                   # nm
     analog_pins = _analog_pins(layout, cell, params)           # blank = as many as are wired
-    ua_desc = [d.strip() for d in str(params.get("ua", "")).split(",")] if params.get("ua") else []
+    ua_desc = tt_info(params)["ua"]                           # also refuses bad pin descriptions, clock_hz, language
 
     out.append(Check("tt_top", "Top module is named tt_um_<name> and is the one top cell",
                      "pass" if re.fullmatch(r"tt_um_[A-Za-z0-9_]+", top) and len(list(layout.top_cells())) == 1 else "fail",
@@ -605,16 +725,34 @@ endmodule
 """
 
 
-def _info_yaml(top: str, tiles: str, analog_pins: int, ua: list[str], title: str, author: str, description: str) -> str:
+def _info_yaml(top: str, tiles: str, analog_pins: int, info: dict, title: str, author: str, description: str) -> str:
+    """`info`: tt_info(params). The ua[] descriptions past analog_pins are left out: those pads are not connected."""
     q = lambda s: json.dumps(s, ensure_ascii=False)
-    pin = lambda k, i: f"  {k}[{i}]: {q(ua[i]) if k == 'ua' and i < len(ua) and i < analog_pins else chr(34) * 2}"
+    desc = lambda k, i: info[k][i] if k != "ua" or i < analog_pins else ""
     out = ["# Tiny Tapeout project information (generated by Undine; check it against the current template)", "project:",
            f"  title:        {q(title)}", f"  author:       {q(author)}", '  discord:      ""', f"  description:  {q(description)}",
-           '  language:     "Analog"', "  clock_hz:     0", f'  tiles: "{tiles}"', f"  analog_pins: {analog_pins}", "  uses_vapwr: false",
+           f"  language:     {q(info['language'])}", f"  clock_hz:     {info['clock_hz']}", f'  tiles: "{tiles}"',
+           f"  analog_pins: {analog_pins}", "  uses_vapwr: false    # Undine exports for the 1.8 V template only",
            f'  top_module:  "{top}"', "  source_files:", '    - "project.v"', "", "pinout:"]
-    out += [pin("ui", i) for i in range(8)] + [pin("uo", i) for i in range(8)] + [pin("uio", i) for i in range(8)] + [pin("ua", i) for i in range(6)]
+    out += [f"  {k}[{i}]: {q(desc(k, i))}" for k, n in TT_PIN_GROUPS.items() for i in range(n)]
     out += ["", "yaml_version: 6", ""]
     return "\n".join(out)
+
+
+def _info_md(analog_pins: int, info: dict, description: str) -> str:
+    """docs/info.md, the datasheet page: the described pins and the clock, for the designer to complete."""
+    cell = lambda s: s.replace("\\", "\\\\").replace("|", "\\|")
+    rows = [f"| {k}[{i}] | {cell(d)} |" for k, n in TT_PIN_GROUPS.items() for i in range(n)
+            if (d := info[k][i]) and (k != "ua" or i < analog_pins)]
+    hz = info["clock_hz"]
+    unit = (f" ({hz / 1e6:g} MHz)" if hz >= 1_000_000 else f" ({hz / 1e3:g} kHz)" if hz >= 1000 else "")
+    clock = (f"The design is clocked from `clk` at {hz} Hz{unit}." if hz else
+             "The design does not use `clk` (`clock_hz: 0`).")
+    pins = (["The pins the design uses:", "", "| Pin | Description |", "|---|---|", *rows] if rows else
+            ["Say which pins the design uses: describe them in the export's pin fields (`ui`, `uo`, `uio`, `ua`) or here."])
+    return "\n".join(["## How it works", "", description or "Describe the circuit.", "", "## How to test", "",
+                      "Explain how to test the design: which levels and sequences to apply, and what to measure.", "",
+                      clock, "", *pins, "", "## External hardware", "", "None.", ""])
 
 
 def _ws_submit(top: str, params: dict) -> str:
@@ -703,12 +841,10 @@ def export_bundle(project_path: Path, layout: kdb.Layout, lib: str, cell_name: s
         (d / "lef" / f"{top}.lef").write_text(_lef(top, new, nc, pdk, tiles))
         (d / "src" / "project.v").write_text(_verilog(top))
         (d / "gds" / f"{top}.v").write_text(_verilog(top))              # the precheck reads <gds stem>.v
-        ua = [x.strip() for x in str(params.get("ua", "")).split(",")] if params.get("ua") else []
-        (d / "info.yaml").write_text(_info_yaml(top, tiles, _analog_pins(new, nc, params), ua,
-                                                params.get("title") or top, params.get("author", ""), params.get("description", "")))
-        (d / "docs" / "info.md").write_text(
-            f"## How it works\n\n{params.get('description') or 'Describe the circuit.'}\n\n## How to test\n\nExplain how to use the analog pins "
-            f"({', '.join(f'ua[{i}]: {u}' for i, u in enumerate(ua))}).\n\n## External hardware\n\nNone.\n")
+        info, apins = tt_info(params), _analog_pins(new, nc, params)
+        (d / "info.yaml").write_text(_info_yaml(top, tiles, apins, info, params.get("title") or top,
+                                                params.get("author", ""), params.get("description", "")))
+        (d / "docs" / "info.md").write_text(_info_md(apins, info, params.get("description", "")))
         files += [d / "lef" / f"{top}.lef", d / "src" / "project.v", d / "gds" / f"{top}.v", d / "info.yaml", d / "docs" / "info.md"]
     if target == "wafer-space-gf180":
         (d / "SUBMIT.md").write_text(_ws_submit(top, params))

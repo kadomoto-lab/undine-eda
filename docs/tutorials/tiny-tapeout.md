@@ -127,6 +127,9 @@ The panel also checks them against the layout, so fill them in before you look a
 | **Tiles** | `tiles` | **1x2 (161 × 225.76 µm)** |
 | **Analog pins used** | `analog_pins` | `2` |
 | **ua[] descriptions** | `pinout: ua[0]`, `ua[1]`, ... | `Inverter input A, Inverter output Y` |
+| **ui_in[] descriptions**, **uo_out[] descriptions**, **uio[] descriptions** | `pinout: ui[0]` ... `ui[7]`, `uo[0]` ... `uo[7]`, `uio[0]` ... `uio[7]` | leave blank: the inverter uses no digital pins |
+| **Clock frequency of clk in Hz** | `clock_hz` | leave blank (`0`: no clock) |
+| **Language** | `language` | `Analog` (filled in for you) |
 | **Title** | `title` | `Undine inverter` |
 | **Author** | `author` | your name |
 | **Description** | `description`, and *How it works* in `docs/info.md` | `A CMOS inverter from ua[0] to ua[1]` |
@@ -139,6 +142,14 @@ are wired)**. The hints say how to fill a field in. In addition:
 - **Analog pins used**: use as few as you need, because each one costs extra. Tiny Tapeout connects them in order
   from `ua[0]`, so wire `ua[0]`, `ua[1]`, ... in that order.
 - **ua[] descriptions**: every used pin needs one, and a description cannot contain a comma.
+- **ui_in[], uo_out[] and uio[] descriptions**: for a tile with digital logic, describe each digital pin it uses,
+  from pin 0 on, separated by commas. Leave an entry empty for a pin you do not use: `, , lock` describes `uo[2]`
+  only. Each group has 8 pins, so a ninth description is refused.
+- **Clock frequency of clk in Hz**: a whole number, `50000000` for 50 MHz, not `50 MHz`.
+- **Language**: Tiny Tapeout accepts any text here (Undine refuses only `Wokwi`, which is for Wokwi projects); keep `Analog` for an analog tile, also when it has some digital glue.
+
+A value that does not fit is refused: the panel shows the error in place of the layout checks, and says what to change.
+[Tapeout](../guide/tapeout.md#tiny-tapeout-sky130-analog) lists the limits.
 
 The layout checks run again when you leave a field (click elsewhere or press Tab).
 
@@ -264,6 +275,13 @@ If a check reports a missing tool, see [Troubleshooting](../troubleshooting.md).
     }
     ```
 
+    For a tile with digital logic, add its pins and clock to `params`. Through the API each pin group can also be a
+    mapping by pin index, whose descriptions may contain commas:
+
+    ```json
+    "ui": "start", "uo": {"0": "dout[0]", "7": "dout[7]", "3": "lock, active high"}, "clock_hz": 10000000
+    ```
+
     Then export:
 
     ```sh
@@ -285,7 +303,7 @@ zip is next to it. It holds:
 | `lef/tt_um_undine_inv.lef` | A pin-only abstract: all template pins and the power stripes |
 | `src/project.v` | The Verilog port stub of the module (ports only; the circuit is the layout) |
 | `info.yaml` | The project information from step 4, in Tiny Tapeout's format (`yaml_version: 6`) |
-| `docs/info.md` | A datasheet page to complete: *How it works*, *How to test*, *External hardware* |
+| `docs/info.md` | A datasheet page to complete: *How it works*, *How to test* (with the clock and a table of the pins you described), *External hardware* |
 | `report.json` | The record of the export: PDK and tool versions, check results, sign-off status, file hashes |
 
 [Tapeout](../guide/tapeout.md#tiny-tapeout-sky130-analog) describes `report.json` in full.
@@ -336,7 +354,7 @@ precheck is the judge. The steps below follow Tiny Tapeout's
     - **Respect the analog path limits** (series resistance, capacitance and current per pin) given on the analog
       specs page.
     - **Use the 3.3 V template only if you need `VAPWR`.** Undine's tile uses the 1.8 V template and writes
-      `uses_vapwr: false`.
+      `uses_vapwr: false`; Undine does not export for the 3.3 V template.
 
 ## Other shuttles
 

@@ -12,9 +12,10 @@ ARG UBUNTU=ubuntu:24.04
 # the sky130 commit Undine is tested with (server/undine/pdks/profiledata.py; the build stage checks it is still that)
 ARG SKY130_COMMIT=8afc8346a57fe1ab7934ba5a6056ea8b43078e71
 # the commit of kadomoto-lab/sky130_ip the image's project `sky130_ip` is cloned at (its release sky130_ana_ip 0.2.0 and
-# sky130_dig_ip 0.2.0); the clone checks out exactly this commit, so a moved branch or tag cannot change the image
+# sky130_dig_ip 0.2.0, plus the repository's root LICENSE); the clone checks out exactly this commit, so a moved branch
+# or tag cannot change the image
 ARG SKY130_IP_REPO=https://github.com/kadomoto-lab/sky130_ip.git
-ARG SKY130_IP_COMMIT=de47dcead74c89b314d3d8ddcbdc7a09d377c438
+ARG SKY130_IP_COMMIT=ab11c25d67b87ad5fe262c9a5300461bb9426a70
 
 # ---------------------------------------------------------------------------------------------------------------- pdk
 FROM python:3.12-slim AS pdk
@@ -119,8 +120,7 @@ RUN git config --global user.name "Undine" && git config --global user.email "un
 # the project `sky130_ip`: the libraries sky130_ana_ip (28 analog cells: OTAs, comparators, a bandgap, an LDO, DACs,
 # oscillators, ...; schematics, DRC / LVS-clean layouts, testbenches and specs) and sky130_dig_ip (34 digital cells:
 # an RV32I CPU and a small SoC, APB peripherals, FIFOs, a RAM, ...; RTL with testbenches, 33 of them hardened into
-# DRC-clean layouts); both libraries Apache-2.0 (libs/*/LICENSE). A git clone on its branch master, so `git pull` there brings later
-# releases. Run results (runs/) are not in its repository: check_specs and the checks run them again.
+# DRC-clean layouts); Apache-2.0 (LICENSE). A git clone on its branch master, so `git pull` there brings later releases. Run results (runs/) are not in its repository: check_specs and the checks run them again.
 RUN git clone -q "${SKY130_IP_REPO}" "$UNDINE_ROOT/sky130_ip" \
  && git -C "$UNDINE_ROOT/sky130_ip" checkout -q -B master "${SKY130_IP_COMMIT}" \
  && test "$(git -C "$UNDINE_ROOT/sky130_ip" rev-parse HEAD)" = "${SKY130_IP_COMMIT}" \

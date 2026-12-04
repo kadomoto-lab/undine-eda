@@ -123,6 +123,11 @@ def test_only_the_modules_the_top_needs_are_taken_from_the_dependency(tmp_path):
     assert [f.name for f in rtl.sources(lib)] == ["soc_top.sv", "tb_soc.sv"]
     # a dependency's own top reads its library as it did: nothing taken from elsewhere
     assert not gatelevel.rtl_inputs(prj, "dig", "dig_apb_uart")["dependencies"]
+    # a top that names a path out of the library reads nothing there
+    outside = tmp_path / "x" / "x.sv"
+    outside.parent.mkdir()
+    outside.write_text(SOC)
+    assert not rtl.resolve(lib, "../../x", rtl.dependency_libs(prj, "l")).files
 
 
 def test_lint_and_simulation_read_the_dependency_rtl(tmp_path):

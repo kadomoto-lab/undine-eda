@@ -5,6 +5,10 @@ least the module of the same name. The other cells' RTL files of the library are
 packages), so a testbench cell simulates the design cells it instantiates. Any other file in a cell folder (an include
 file) is no source; Verilator finds an `include` there through -I of every cell folder (lint).
 
+A module the library does not define comes from the project's dependency libraries (resolve): the files of the
+modules the top instantiates, transitively, and only those, read where they are installed and copied into a job under
+src/deps/<library>/; the trust gate checks them as it checks a dependency's own top.
+
 RtlEditor records each change in the library's operation log (view "rtl"), so RTL has undo / redo, changesets and
 review like the other views:
 
@@ -91,6 +95,201 @@ def module_ports(text: str, module: str) -> list[tuple[str, str]]:
 
 def modules(text: str) -> list[str]:
     return re.findall(r"\bmodule\s+([A-Za-z_]\w*)", _COMMENTS.sub(" ", text))
+
+
+# ------------------------------------------------------------------ RTL of the project's dependencies
+
+
+class SourceError(ValueError):
+    """A module the RTL instantiates that no library defines, or that two dependency libraries define."""
+
+
+# `A [#(...)] b [dims] (`: an instance of module A (a call or declaration whose first word is a keyword is none)
+_INSTANCE = re.compile(r"(?<![`\w$.:'])([A-Za-z_]\w*)\b\s*(?:#\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*)?"
+                       r"(\\?[A-Za-z_][\w$]*)\s*(?:\[[^\]]*\]\s*)*\(")
+_STRINGS = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+_NOT_AFTER = {"function", "task", "import", "export", "extern", "virtual", "pure", "static", "automatic", "new",
+              "return", "typedef"}
+_INCLUDE = re.compile(r"`include\b")
+
+
+def _bare(text: str) -> str:
+    """The text without comments and string literals."""
+    return _STRINGS.sub('""', _COMMENTS.sub(" ", text))
+
+
+def _unconditional(text: str) -> str:
+    """The text without its `ifdef / `ifndef regions (which code they keep depends on defines)."""
+    out, depth = [], 0
+    for line in text.splitlines():
+        s = line.strip()
+        if re.match(r"`(ifdef|ifndef)\b", s):
+            depth += 1
+        elif re.match(r"`endif\b", s):
+            depth = max(depth - 1, 0)
+        elif depth == 0:
+            out.append(line)
+    return "\n".join(out)
+
+
+def instantiated(text: str) -> list[str]:
+    """The module names `text` (comments and strings removed: _bare) instantiates, in order of first use."""
+    from undine.design.gatelevel import KEYWORDS
+    out: list[str] = []
+    for m in _INSTANCE.finditer(text):
+        name = m.group(1)
+        if name in KEYWORDS or m.group(2) in KEYWORDS or name in out:     # `label: wait (`, `foo if (`
+            continue
+        before = re.search(r"([A-Za-z_]\w*)\s*$", text[max(0, m.start() - 40):m.start()])
+        if before and before.group(1) in _NOT_AFTER:
+            continue
+        out.append(name)
+    return out
+
+
+def dependency_libs(prj, lib: str | None = None) -> dict[str, Path]:
+    """{name: folder} of the project's dependency libraries (installed under .undine/deps as the lock has them, read
+    only), `lib` itself left out, by name."""
+    return {n: l.path for n, l in sorted(prj.libraries().items()) if l.origin == "dep" and n != lib}
+
+
+class DepRtl:
+    """The dependency RTL files a top needs: (library, file) in the order they were reached, and the libraries' folders."""
+
+    def __init__(self, files: list[tuple[str, Path]] | None = None, dirs: dict[str, Path] | None = None):
+        self.files = files or []
+        self.dirs = dirs or {}
+
+    def __bool__(self) -> bool:
+        return bool(self.files)
+
+    def paths(self) -> list[Path]:
+        return [f for _, f in self.files]
+
+    def by_lib(self) -> dict[str, list[Path]]:
+        out: dict[str, list[Path]] = {}
+        for lib, f in self.files:
+            out.setdefault(lib, []).append(f)
+        return out
+
+    @staticmethod
+    def dest(lib: str, f: Path) -> str:
+        """Where a job keeps a dependency file, beside the library's own (flat) ones: deps/<library>/<file>."""
+        return f"deps/{lib}/{f.name}"
+
+    def dests(self) -> list[tuple[Path, str]]:
+        return [(f, self.dest(lib, f)) for lib, f in self.files]
+
+    def check_trust(self, full: bool) -> None:
+        """trust.check_rtl on the files taken from each dependency (UntrustedContent unless it is trusted)."""
+        for lib, files in self.by_lib().items():
+            trust.check_rtl(self.dirs[lib], full=full, files=files)
+
+    def public(self) -> dict[str, list[str]]:
+        return {lib: [f.relative_to(self.dirs[lib]).as_posix() for f in files] for lib, files in self.by_lib().items()}
+
+
+def _defs(files: list[Path]) -> tuple[dict[str, Path], dict[Path, str]]:
+    texts = {f: _bare(f.read_text(errors="replace")) for f in files}
+    defs: dict[str, Path] = {}
+    for f, t in texts.items():
+        for m in modules(t):
+            defs.setdefault(m, f)
+    return defs, texts
+
+
+def resolve(lib_dir: Path, top: str, deps: dict[str, Path], *, own: list[Path] | None = None,
+            known=None, missing: bool = True, skip=(), name: str | None = None) -> DepRtl:
+    """The dependency RTL files that `top` (an RTL module of the library at `lib_dir`) needs: the transitive closure of
+    the modules it and the files it reaches instantiate that the library does not define, looked up in the dependency
+    libraries `deps` ({name: folder}; a module a dependency file instantiates is first looked up in its own
+    library). The library's own files (`own`, by default all its RTL) are not returned: they are read as before.
+    SourceError when a needed module is defined in two dependency libraries, when a file taken defines a module the
+    library defines too, or (missing) when a module instantiated is defined nowhere and `known(name)` (a standard
+    cell, a schematic cell's netlist) does not account for it; instances inside `ifdef regions are not counted as
+    missing. `skip`: modules that are not RTL here (a Caravel wrapper's macros); `name`: the library's name in
+    messages (by default its folder's)."""
+    lib_dir = Path(lib_dir)
+    name = name or lib_dir.name
+    own = sources(lib_dir) if own is None else own
+    own_defs, texts = _defs(own)
+    first = own_defs.get(top) or find_file(lib_dir, top)
+    if first is None:
+        return DepRtl()
+    if first not in texts:
+        texts[first] = _bare(first.read_text(errors="replace"))
+    lib_defs: dict[str, dict[str, Path]] = {}
+    where: dict[str, list[str]] = {}
+    for dep, d in deps.items():
+        try:
+            defs, t = _defs(sources(d))
+        except cellpath.FlatLayoutError:            # a dependency published before cell folders has no RTL to give
+            continue
+        texts.update(t)
+        lib_defs[dep] = defs
+        for m in defs:
+            where.setdefault(m, []).append(dep)
+    skip = set(skip)
+    taken: list[tuple[str, Path]] = []
+    seen = {first}
+    todo: list[tuple[str | None, Path]] = [(None, first)]
+    absent: dict[str, Path] = {}
+    while todo:
+        at, f = todo.pop(0)
+        for m in instantiated(texts[f]):
+            if m in skip:
+                continue
+            if at is None and m in own_defs:
+                hit = (None, own_defs[m])
+            elif at is not None and m in lib_defs[at]:
+                hit = (at, lib_defs[at][m])
+            elif m in own_defs:
+                continue
+            else:
+                libs = [n for n in where.get(m, []) if n != at]
+                if len(libs) > 1:
+                    places = ", ".join(f"{n} ({_rel(lib_defs[n][m], lib_dir, deps, name)})" for n in libs)
+                    raise SourceError(f"module {m} ({_rel(f, lib_dir, deps, name)} instantiates it) is defined in more "
+                                      f"than one dependency library: {places}; remove one of the dependencies, or "
+                                      "copy the module you mean into your own library under another name")
+                if not libs:
+                    absent.setdefault(m, f)
+                    continue
+                hit = (libs[0], lib_defs[libs[0]][m])
+            if hit[1] not in seen:
+                seen.add(hit[1])
+                todo.append(hit)
+                if hit[0] is not None:
+                    taken.append((hit[0], hit[1]))
+    for lib, f in taken:                             # what a taken file defines besides the module it was taken for
+        for m in modules(texts[f]):
+            if m in own_defs and own_defs[m] != f:
+                raise SourceError(f"{_rel(f, lib_dir, deps, name)} (needed for {top}) defines module {m}, which "
+                                  f"{_rel(own_defs[m], lib_dir, deps, name)} defines too: rename one of them")
+            other = next((g for n, g in taken if g != f and m in modules(texts[g])), None)
+            if other is not None:
+                raise SourceError(f"module {m} is defined both in {_rel(f, lib_dir, deps, name)} and in "
+                                  f"{_rel(other, lib_dir, deps, name)}, and {top} needs both files: rename one of them")
+    if missing and absent:
+        if not any(_INCLUDE.search(texts[f]) for f in seen):          # an `include can define modules: not judged
+            gone = {m: f for m, f in absent.items() if not (known and known(m))
+                    and m in instantiated(_unconditional(texts[f]))}
+            if gone:
+                looked = ", ".join([name, *lib_defs])
+                raise SourceError("; ".join(f"module {m} ({_rel(f, lib_dir, deps, name)} instantiates it) is defined "
+                                            f"in no library: looked in {looked}" for m, f in gone.items())
+                                  + ". Add the library that defines it as a dependency (undine lib add), or write it")
+    return DepRtl(taken, {n: deps[n] for n in dict.fromkeys(n for n, _ in taken)})
+
+
+def _rel(f: Path, lib_dir: Path, deps: dict[str, Path], name: str | None = None) -> str:
+    """`f` as <library>/<cell>/<file>."""
+    for n, d in [(name or Path(lib_dir).name, Path(lib_dir)), *deps.items()]:
+        try:
+            return f"{n}/{f.relative_to(d).as_posix()}"
+        except ValueError:
+            pass
+    return f.name
 
 
 # ------------------------------------------------------------------ the editor
@@ -279,23 +478,27 @@ def _extra_args(extra: dict | None, gen_dir: Path) -> tuple[list[str], list[str]
 
 def lint(lib_dir: Path, top: str, extra: dict | None = None) -> dict:
     """verilator --lint-only of the library's RTL with `top` as the top module; `extra` (gatelevel.rtl_inputs): the
-    gate-level netlists of schematic cells and the PDK's cell models it reads too."""
+    gate-level netlists of schematic cells and the PDK's cell models it reads too, and the dependency RTL files the
+    top needs (DepRtl, "dependencies")."""
     files = sources(lib_dir)
     if not find_file(lib_dir, top) and f"{top}.v" not in ((extra or {}).get("generated") or {}):
         raise KeyError(f"no RTL for {top}")
+    dep: DepRtl = (extra or {}).get("dependencies") or DepRtl()
     trust.check_rtl(lib_dir, full=False)        # a dependency's `include of a file outside it, unless trusted
+    dep.check_trust(full=False)                 # the same for the dependency files the top takes
     with tempfile.TemporaryDirectory(prefix="undine-lint-") as tmp:
         more, names = _extra_args(extra, Path(tmp))
         cmd = [verilator(), "--lint-only", "-Wall", "-Wno-DECLFILENAME", "-Wno-UNUSEDSIGNAL", "-Wno-fatal",
                "--timing", "--top-module", top, *[f"-I{d}" for d in include_dirs(lib_dir)],
-               *[str(f) for f in files], *more]
+               *[str(f) for f in [*files, *dep.paths()]], *more]
         p = subprocess.run(cmd, cwd=lib_dir, env=tools.env(), capture_output=True, text=True, timeout=LINT_TIMEOUT)
     msgs = parse_messages(p.stdout + p.stderr)
     models = {Path(m).name for m in (extra or {}).get("models") or []}
     # the PDK's models warn of themselves (a module the RTL defines too: MODDUP), which is no finding of the design
     msgs = [m for m in msgs if not (m["file"] in models and m["level"] == "warning")]
     return {"ok": p.returncode == 0 and not any(m["level"] == "error" for m in msgs), "top": top,
-            "messages": msgs, "files": [f.name for f in files] + names,
+            "messages": msgs, "files": [f.name for f in files] + names + [d for _, d in dep.dests()],
+            **({"dependencies": dep.public()} if dep else {}),
             **({"gate_level": {"from_schematic": sorted(extra.get("cells") or {}),
                                "models": [str(m) for m in extra.get("models") or []],
                                "defines": extra.get("defines") or []}} if extra and (extra.get("generated") or extra.get("models")) else {})}
@@ -308,19 +511,25 @@ def submit_sim(jobs: Jobs, project_path: Path, lib_dir: Path, top: str, title: s
                extra: dict | None = None) -> Job:
     """A Verilator simulation job of testbench cell `top` (in a thread). Refused once the server is stopping
     (sim.STOPPING: it would end with the server, Jobs.close). `extra` (gatelevel.rtl_inputs): gate-level netlists of
-    schematic cells (copied into src/ with the RTL) and the PDK's cell models (read where they are) with their defines."""
+    schematic cells (copied into src/ with the RTL), the PDK's cell models (read where they are) with their defines,
+    and the dependency RTL files the testbench needs (copied into src/deps/<library>/)."""
     jobs.ensure_open()
     exe = verilator()
     if not find_file(lib_dir, top):
         raise KeyError(f"no RTL for {top}")
+    dep: DepRtl = (extra or {}).get("dependencies") or DepRtl()
     trust.check_rtl(lib_dir, full=True)         # a dependency's C++, shell or file access, unless trusted: before
-                                                # anything is copied
+    dep.check_trust(full=True)                  # anything is copied; also in the dependency files the top takes
     jid, d = new_run(jobs.runs_dir(project_path))
     (d / "src").mkdir()
     files = []
     for f in sources(lib_dir):                                  # a snapshot: the job keeps what it simulated
         shutil.copy2(f, d / "src" / f.name)
         files.append(f.name)
+    for f, rel in dep.dests():                                  # src/deps/<library>/<file>: no name meets the own
+        (d / "src" / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, d / "src" / rel)
+        files.append(rel)
     more = []
     if extra:
         more, names = _extra_args({**extra, "generated": {}}, d / "src")
@@ -329,6 +538,7 @@ def submit_sim(jobs: Jobs, project_path: Path, lib_dir: Path, top: str, title: s
             files.append(name)
     job = Job(d)
     job.set(id=jid, title=title, kind="rtl-sim", state="queued", created=time.time(), top=top, files=files, **jobs.here(),
+            **({"dependencies": dep.public()} if dep else {}),
             **({"models": [str(m) for m in extra.get("models") or []], "defines": extra.get("defines") or [],
                 "from_schematic": sorted(extra.get("cells") or {})} if extra and (extra.get("models") or extra.get("generated")) else {}),
             **(meta or {}))

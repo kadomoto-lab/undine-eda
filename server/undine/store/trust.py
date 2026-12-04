@@ -765,12 +765,14 @@ def _dep_of(lib_dir: Path) -> tuple[Path, Path] | None:
     return None
 
 
-def check_rtl(lib_dir: Path, *, full: bool, texts: dict[str, str] | None = None) -> None:
+def check_rtl(lib_dir: Path, *, full: bool, texts: dict[str, str] | None = None,
+              files: list[Path] | None = None) -> None:
     """Refuses (UntrustedContent) Verilator (or LibreLane's Verilator lint and Yosys) on a dependency library's RTL
     that rtl_findings reports (full=False, for lint: `include paths only), unless the project trusts that dependency.
-    Every RTL file at any depth is read, as an `include can name one in a folder; `texts` ({file name: text}) is RTL
-    made from the library's files (a schematic's gate-level export), read as the library's own. A project library is
-    not checked."""
+    Every RTL file at any depth is read, as an `include can name one in a folder; `files`: only these files of it
+    (the ones another library's RTL takes from it, rtl.resolve: an `include in them is a finding, so nothing else of
+    the dependency is read untrusted). `texts` ({file name: text}) is RTL made from the library's files (a
+    schematic's gate-level export), read as the library's own. A project library is not checked."""
     dep = _dep_of(lib_dir)
     if dep is None:
         return
@@ -779,9 +781,10 @@ def check_rtl(lib_dir: Path, *, full: bool, texts: dict[str, str] | None = None)
     if key in trusted_keys(project):
         return
     g = _group(d, d.name, key)
-    files = [(p.relative_to(d).as_posix(), _read(p))
-             for p in sorted(x for x in d.rglob("*") if x.suffix in RTL_SUFFIXES and x.is_file())]
-    for rel, text in [*files, *(texts or {}).items()]:
+    chosen = sorted(x for x in d.rglob("*") if x.suffix in RTL_SUFFIXES and x.is_file()) if files is None \
+        else [d / Path(f).resolve().relative_to(d.resolve()) for f in files]
+    read = [(p.relative_to(d).as_posix(), _read(p)) for p in chosen]
+    for rel, text in [*read, *(texts or {}).items()]:
         g["items"] += [(f"{d.name}/{rel}", f"{d.name}/{rel}", "", replace(f, where=rel))
                        for f in rtl_findings(text, full=full)]
     _refuse({d: g})

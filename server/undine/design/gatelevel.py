@@ -256,17 +256,25 @@ def rtl_inputs(prj, lib: str, top: str) -> dict:
     gate-level netlists of the library's cells that have a schematic and no RTL and that the RTL instantiates (`top`
     itself when it is one), and the PDK's Verilog models of the standard cells any of them instantiates, with the
     defines they are read with (Profile.stdcell_verilog). A standard cell the RTL defines itself (a stub) is read from
-    the RTL: no models for it, and none at all when the RTL defines every one it uses. {"generated": {file: text},
-    "models": [Path], "defines": [...], "cells": {cell: from}}; ValueError when a netlist that is needed cannot be
-    written, or the PDK has no models of a standard cell that is instantiated."""
+    the RTL: no models for it, and none at all when the RTL defines every one it uses. The modules the top needs
+    that the library does not define come from the project's dependency libraries (rtl.resolve: only the files of
+    the modules it instantiates, transitively). {"generated": {file: text}, "models": [Path], "defines": [...],
+    "cells": {cell: from}, "dependencies": rtl.DepRtl}; ValueError when a netlist that is needed cannot be written,
+    or the PDK has no models of a standard cell that is instantiated; rtl.SourceError (a ValueError) when a module
+    the top needs is defined in no library, or in two dependency libraries."""
     from undine.design import intent, rtl
     lib_dir = prj.library(lib).path
     files = rtl.sources(lib_dir)
+    pdk = prj.pdk
+    schematics = {c for c, views in cellpath.cells_in(lib_dir).items() if ".sch" in views}
+    dep = rtl.resolve(lib_dir, top, rtl.dependency_libs(prj, lib), own=files, name=lib,
+                      known=lambda m: m in schematics or (pdk is not None and pdk.profile.stdcell(m) is not None))
+    files = [*files, *dep.paths()]
     texts = [re.sub(r"//[^\n]*|/\*.*?\*/", " ", f.read_text(errors="replace"), flags=re.S) for f in files]
     defined = {m for t in texts for m in rtl.modules(t)}
-    out: dict = {"generated": {}, "models": [], "defines": [], "cells": {}}
+    out: dict = {"generated": {}, "models": [], "defines": [], "cells": {}, "dependencies": dep}
     wanted = [] if top in defined or rtl.find_file(lib_dir, top) else [top]
-    for cell in (c for c, views in cellpath.cells_in(lib_dir).items() if ".sch" in views):
+    for cell in sorted(schematics):
         if cell in defined or cell in wanted:
             continue
         if any(re.search(rf"\b{re.escape(cell)}\s*(#\s*\(.*?\)\s*)?[A-Za-z_]\w*\s*\(", t, re.S) for t in texts):
@@ -282,7 +290,6 @@ def rtl_inputs(prj, lib: str, top: str) -> dict:
         out["generated"][f"{cell}.v"] = res["text"]
         out["cells"][cell] = "schematic"
         texts.append(res["text"])
-    pdk = prj.pdk
     used = sorted({m.group(1) for t in texts for m in _CALL.finditer(t)
                    if m.group(1) not in defined and pdk.profile.stdcell(m.group(1))}) if pdk is not None else []
     if used:

@@ -354,9 +354,30 @@ class FlowEditor:
 # ------------------------------------------------------------------ what a run needs, and what it derives
 
 
-def design_sources(lib_dir: Path, top: str) -> list[Path]:
-    """The top's RTL and the library files of the modules it instantiates (transitively), the top's file first.
-    Testbenches and other tops (a Caravel wrapper beside its macro) stay out."""
+def flow_deps(prj, flow: dict) -> dict[str, Path]:
+    """The dependency libraries ({name: folder}) a flow's top may take RTL from: the project's, but the top's own."""
+    return rtl.dependency_libs(prj, (flow.get("top") or {}).get("lib"))
+
+
+def design_sources(lib_dir: Path, top: str, deps: dict[str, Path] | None = None) -> list[Path]:
+    """The top's RTL and the library files of the modules it instantiates (transitively), the top's file first, then
+    the files of the modules it needs from the dependency libraries `deps` (dependency_rtl). Testbenches and other
+    tops (a Caravel wrapper beside its macro) stay out."""
+    own = _own_sources(lib_dir, top)
+    return own + dependency_rtl(lib_dir, top, deps).paths()
+
+
+def dependency_rtl(lib_dir: Path, top: str, deps: dict[str, Path] | None, skip=()) -> rtl.DepRtl:
+    """The dependency RTL files the top needs (rtl.resolve over the library's design files). A module defined
+    nowhere is left to LibreLane to report (it may be a macro given through variables); one defined in two
+    dependency libraries is refused (rtl.SourceError)."""
+    if not deps or lib_dir is None:
+        return rtl.DepRtl()
+    own = [f for f in rtl.sources(lib_dir) if not re.match(r"^(tb_.*|.*_tb)$", f.stem)]
+    return rtl.resolve(lib_dir, top, deps, own=own, missing=False, skip=skip)
+
+
+def _own_sources(lib_dir: Path, top: str) -> list[Path]:
     files = [f for f in rtl.sources(lib_dir) if not re.match(r"^(tb_.*|.*_tb)$", f.stem)]
     defines = {mod: f for f in files for mod in rtl.modules(f.read_text(errors="replace"))}
     first = defines.get(top) or next((f for f in files if f.stem == top), None)
@@ -383,9 +404,10 @@ def gate_netlist(prj, flow: dict, model: dict | None) -> dict | None:
 
 
 def requirements(flow: dict, lib_dir: Path | None, model: dict | None, project_path: Path | None = None,
-                 gate: dict | None = None) -> list[dict]:
+                 gate: dict | None = None, deps: dict[str, Path] | None = None) -> list[dict]:
     """What the flow configuration and the top's intent are missing for a LibreLane run: [{entry, message}]. `gate`:
-    gate_netlist's answer for a flow with source schematic."""
+    gate_netlist's answer for a flow with source schematic; `deps`: the dependency libraries the top's RTL may take
+    modules from (flow_deps)."""
     need = []
     top = flow.get("top") or {}
     if not top.get("lib") or not top.get("cell"):
@@ -408,6 +430,10 @@ def requirements(flow: dict, lib_dir: Path | None, model: dict | None, project_p
     text = src.read_text(errors="replace")
     if car.get("role") == "wrapper":
         return _wrapper_requirements(flow, text, project_path)
+    try:
+        dependency_rtl(lib_dir, top["cell"], deps)
+    except rtl.SourceError as e:
+        need.append({"entry": "rtl", "message": str(e)})
     if car.get("role") == "macro" and not all(re.search(rf"\b{n}\b", text) for n in ("vccd1", "vssd1")):
         need.append({"entry": "flow.caravel.role", "message": f"the power ports vccd1 and vssd1 of {top['cell']} (inside "
                      "`ifdef USE_POWER_PINS), which the wrapper's PDN connects"})
@@ -506,11 +532,12 @@ SCHEMATIC_KEEPS = {
 
 
 def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path: Path | None = None,
-           gate: dict | None = None) -> dict:
+           gate: dict | None = None, deps: dict[str, Path] | None = None) -> dict:
     """LibreLane's inputs from the flow configuration and the intent, each setting with what it came from. `gate`:
-    gate_netlist's export for a flow with source schematic (its text becomes src/<top>.v)."""
+    gate_netlist's export for a flow with source schematic (its text becomes src/<top>.v); `deps` (flow_deps): the
+    dependency libraries the top's RTL takes the modules it does not define from (src/deps/<library>/, "dep_rtl")."""
     if (flow.get("caravel") or {}).get("role") == "wrapper":
-        return _derive_wrapper(flow, lib_dir, pdk, project_path)
+        return _derive_wrapper(flow, lib_dir, pdk, project_path, deps)
     top = flow["top"]["cell"]
     m = intent.normalize(model or {})
     derived: list[dict] = []
@@ -520,6 +547,7 @@ def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path
         return value
 
     generated: dict[str, str] = {}
+    dep = rtl.DepRtl()
     name = put("DESIGN_NAME", top, "flow.top")
     if flow.get("source") == "schematic":
         if not gate or gate.get("error"):
@@ -528,8 +556,10 @@ def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path
         generated[f"{top}.v"] = gate["text"]
         files = put("VERILOG_FILES", [f"dir::src/{top}.v"], "flow.top", "flow.source", "schematic")
     else:
-        srcs = design_sources(lib_dir, top)
-        files = put("VERILOG_FILES", [f"dir::src/{f.name}" for f in srcs], "flow.top", "rtl")
+        srcs = _own_sources(lib_dir, top)
+        dep = dependency_rtl(lib_dir, top, deps)
+        files = put("VERILOG_FILES", [f"dir::src/{f.name}" for f in srcs] + [f"dir::src/{r}" for _, r in dep.dests()],
+                    "flow.top", "rtl", *[f"dependency.{n}" for n in dep.dirs])
     cfg: dict = {"DESIGN_NAME": name, "VERILOG_FILES": files,
                  "PDK": put("PDK", pdk, "project.pdk")}
     clock = flow.get("clock") or {}
@@ -590,14 +620,17 @@ def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path
             cfg[k] = put(k, v, "flow.source")
     for k, v in (flow.get("variables") or {}).items():
         cfg[k] = put(k, v, f"flow.variables.{k}")
-    return {"config": cfg, "pin_order": pin_cfg, "sources": srcs, "derived": derived, "copies": [],
-            "generated": generated, "ignored": ignored}
+    return {"config": cfg, "pin_order": pin_cfg, "sources": srcs, "derived": derived,
+            "copies": [(f, f"src/{r}") for f, r in dep.dests()], "generated": generated, "ignored": ignored,
+            "dep_rtl": dep}
 
 
-def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | None) -> dict:
+def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | None,
+                    deps: dict[str, Path] | None = None) -> dict:
     """user_project_wrapper: the template's configuration (outline, pins, PDN, constraints) with the wrapper's RTL and
     the macros from their flows' runs. The macros' views are copied into the run (macros/<flow>/), so it keeps what it
-    was built from."""
+    was built from. A module the wrapper instantiates that is no macro and that its library does not define comes
+    from the dependency libraries `deps` (src/deps/<library>/), with what it needs."""
     car = flow["caravel"]
     files = template_files(car["template"])
     derived: list[dict] = []
@@ -638,6 +671,13 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
         # "<instance> <supply net> <ground net> <supply pin> <ground pin>": the macro's pins carry the nets' names
         nets = m["power"].split()
         conns.append(" ".join([m["instance"], *(nets * 2 if len(nets) == 2 else nets)]))
+    # the macros are hard blocks and the library's other modules are not read here (only the wrapper's file is)
+    own = {m for f in rtl.sources(lib_dir) for m in rtl.modules(f.read_text(errors="replace"))} - {WRAPPER}
+    dep = dependency_rtl(lib_dir, WRAPPER, deps, skip=set(macros) | own)
+    if dep:
+        cfg["VERILOG_FILES"] += [f"dir::src/{r}" for _, r in dep.dests()]       # the same list as the derived entry's
+        next(x for x in derived if x["variable"] == "VERILOG_FILES")["derived_from"] += [f"dependency.{n}" for n in dep.dirs]
+        copies += [(f, f"src/{r}") for f, r in dep.dests()]
     # the wrapper has no rows and no taps: detailed routing's antenna repair must not put diode cells in it (LibreLane 3
     # does by default; they show up as untapped nwells in Magic DRC and as extra devices in LVS), jumpers it may
     cfg["DRT_ANTENNA_REPAIR_JUMPER_ONLY"] = put("DRT_ANTENNA_REPAIR_JUMPER_ONLY", True, "flow.caravel.role")
@@ -645,7 +685,8 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
     cfg["PDN_MACRO_CONNECTIONS"] = put("PDN_MACRO_CONNECTIONS", conns, *[f"flow.caravel.macros.{m['instance']}" for m in car["macros"]])
     for k, v in (flow.get("variables") or {}).items():
         cfg[k] = put(k, v, f"flow.variables.{k}")
-    return {"config": cfg, "pin_order": "", "sources": [src], "derived": derived, "copies": copies, "ignored": []}
+    return {"config": cfg, "pin_order": "", "sources": [src], "derived": derived, "copies": copies, "ignored": [],
+            "dep_rtl": dep}
 
 
 # ------------------------------------------------------------------ running LibreLane
@@ -697,16 +738,19 @@ def available() -> dict:
 
 
 def submit(jobs: Jobs, project_path: Path, lib_dir: Path, flow_name: str, flow: dict, model: dict | None,
-           pdk_root: Path, pdk: str, meta: dict | None = None, gate: dict | None = None) -> Job:
-    missing = requirements(flow, lib_dir, model, project_path, gate)
+           pdk_root: Path, pdk: str, meta: dict | None = None, gate: dict | None = None,
+           deps: dict[str, Path] | None = None) -> Job:
+    missing = requirements(flow, lib_dir, model, project_path, gate, deps)
     if missing:
         raise ValueError("the flow is missing: " + "; ".join(m["message"] for m in missing))
-    d = derive(flow, lib_dir, model, pdk, project_path, gate)
+    d = derive(flow, lib_dir, model, pdk, project_path, gate, deps)
     if lib_dir is not None:
         # LibreLane's Verilator lint and Yosys read the top library's RTL ($readmem, `include): a dependency's only
-        # once a person trusts it. Refused before anything is copied or started.
+        # once a person trusts it, and so the dependency files the top takes. Refused before anything is copied or
+        # started.
         from undine.store import trust
         trust.check_rtl(lib_dir, full=True, texts=d.get("generated"))
+        (d.get("dep_rtl") or rtl.DepRtl()).check_trust(full=True)
     cmd = command(["--run-tag", TAG, "--manual-pdk", "--pdk-root", str(pdk_root), "--pdk", pdk, "config.json"])
     jobs.ensure_open()                          # refused once the server is stopping (sim.STOPPING)
     jid, run = new_run(jobs.runs_dir(project_path))
@@ -725,7 +769,9 @@ def submit(jobs: Jobs, project_path: Path, lib_dir: Path, flow_name: str, flow: 
     job = Job(run)
     job.set(id=jid, kind="librelane", title=f"LibreLane {flow['top']['lib']}/{flow['top']['cell']}", state="queued",
             created=time.time(), flow=flow_name, lib=flow["top"]["lib"], cell=flow["top"]["cell"], command=shlex.join(cmd),
-            source=flow.get("source", "rtl"), **({"ignored": [i["message"] for i in d["ignored"]]} if d.get("ignored") else {}),
+            source=flow.get("source", "rtl"),
+            **({"dependencies": d["dep_rtl"].public()} if d.get("dep_rtl") else {}),
+            **({"ignored": [i["message"] for i in d["ignored"]]} if d.get("ignored") else {}),
             **({"sdc": False} if not any(k in d["config"] for k in SDC_VARIABLES) else {}),
             **jobs.here(), **(meta or {}))
     try:

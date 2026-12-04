@@ -68,6 +68,9 @@ pixi run python -m undine lib sync demo --offline   # the same with no network, 
   (あなたの `inv` と依存関係の `inv`)にたどり着き、それらが違う行にネットリストされるときは、両方を示してネットリストを拒否します。
   自分のほうの名前を変えるか、両方の場所に同じセルを配置してください。同じ行にネットリストされる 2 つは一度だけ書きます
   ([トラブルシューティング](../troubleshooting.ja.md#two-cells-named-inv-are-netlisted-ainv-and-binv-and-they-differ))。
+- 自分の RTL から、依存関係の RTL のモジュールをインスタンス化できます。リント、シミュレーション、LibreLane は、トップが必要とする
+  モジュールの依存関係のファイルを、それだけ読みます。2 つの依存関係が定義するモジュールは、両方を示して拒否します
+  ([依存関係のモジュール](rtl.ja.md#modules-of-a-dependency))。
 - **更新** は、変わったファイルと、セルごとに更新が何をしたかを報告します。改名(パッケージの `[renames]` による)、変更
   (どのビューか。シンボルなら追加、削除、移動したピン)、追加、削除と、それを配置しているプロジェクトのセルです。それらのセルの
   シミュレーションと LVS の結果は、ネットリストが変わるので[古く](verification.ja.md#outdated-results)なります。レイアウトのセルは
@@ -477,12 +480,14 @@ sky130A@0c4e2b7a1f30 is not among commits 8afc8346a57f (required by demo -> anal
 | ngspice(シミュレーション、スイープ、仕様の確認) | `.control` ... `.endc` ブロック(ngspice と同じく `.control` で始まるカードすべて)、`*#` の行、そして PDK の外の絶対パス、`..` を含むパス、`$` や `~` が残るパスを持つ `.include`、`.lib`、XSPICE の `file=` |
 | LVS(KLayout、Magic + Netgen) | 同じパス(そこでは制御コードは実行されません) |
 | Verilator(RTL のシミュレーション) | どこに現れても `$c` と `$system`(マクロの引数としても)、`` `systemc_* ``、DPI の import、絶対パスや `..` や `~` を含む `` `include `` / `$fopen` / `$dumpfile` / `$readmem*` / `$writemem*` のパス、それらのコードを組み立てる `` `define `` の本体 |
-| LibreLane(トップのライブラリが依存関係であるフロー) | Verilator のシミュレーションが拒否するもの。実行に何かをコピーする前に確かめます |
+| LibreLane(トップのライブラリが依存関係であるフロー、または RTL が依存関係のモジュールを取り込むフロー) | Verilator のシミュレーションが拒否するもの。実行に何かをコピーする前に確かめます |
 | Verilator の lint | `` `include `` のパスだけ |
 | Xschem のネットリスタ(netlist ビューの Xschem バックエンド) | 依存関係の `.sch` や `.sym` の属性にある `tcleval(...)`(`tcl\eval(` のようにバックスラッシュを交えて書いたものも)(と `[` や `$` を含む `expr(`) |
 
 ある行が依存関係のものとみなされるのは、それが依存関係のセルから来たとき、またはそのシンボルの 1 つから作られたとき(あなたの
-回路図に配置したシンボルの `format` や `template`)です。`..` のない相対パスは通り、PDK のディレクトリの下の絶対パスも通ります:
+回路図に配置したシンボルの `format` や `template`)です。RTL では、トップのセルが依存関係のものなら依存関係の RTL ファイルを
+すべて確かめ、依存関係のモジュールを使う自分のトップでは、取り込む依存関係のファイルを確かめます
+([依存関係のモジュール](rtl.ja.md#modules-of-a-dependency))。`..` のない相対パスは通り、PDK のディレクトリの下の絶対パスも通ります:
 PDK のモデルファイルは PDK として信頼されます。Undine 自身のバックエンドでの netlist ビューは警告するだけです(`not trusted: would
 be refused in a simulation: ...`)。拒否は、見つかったものすべて、セル、依存関係、すべきことを示します:
 

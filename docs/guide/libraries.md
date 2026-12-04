@@ -70,6 +70,9 @@ directly.
   libraries (your `inv` and a dependency's `inv`) that netlist to other lines, netlisting is refused, naming both;
   rename yours, or place the same cell in both places. Two that netlist to the same lines are written once
   ([troubleshooting](../troubleshooting.md#two-cells-named-inv-are-netlisted-ainv-and-binv-and-they-differ)).
+- Your RTL can instantiate a dependency's RTL modules. Lint, simulation and LibreLane read the dependency files of
+  the modules your top needs, and only those. A module that two dependencies define is refused, naming both
+  ([Modules of a dependency](rtl.md#modules-of-a-dependency)).
 - **Update** reports the files that changed and, per cell, what the update did to it: renamed (by the package's
   `[renames]`), changed (which views; a symbol's pins added, removed or moved), added or removed, with the cells of
   the project that place it. Simulation and LVS results of those cells become
@@ -490,12 +493,14 @@ in the project. This holds for **every** dependency, plain git ones included.
 | ngspice (simulation, sweeps, spec checks) | `.control` ... `.endc` blocks (any card that starts with `.control`, as ngspice reads it), `*#` lines, and `.include`, `.lib` and XSPICE `file=` paths that are absolute outside the PDK, have a `..` part, or still hold a `$` or `~` |
 | LVS (KLayout, Magic + Netgen) | the same paths (no control code runs there) |
 | Verilator (RTL simulation) | `$c` and `$system` wherever they appear (also as a macro's argument), `` `systemc_* ``, DPI imports, `` `include `` / `$fopen` / `$dumpfile` / `$readmem*` / `$writemem*` paths that are absolute, have a `..` part or a `~`, and `` `define `` bodies that build such code |
-| LibreLane (a flow whose top library is a dependency) | what Verilator's simulation refuses, before anything is copied into the run |
+| LibreLane (a flow whose top library is a dependency, or whose RTL takes a dependency's modules) | what Verilator's simulation refuses, before anything is copied into the run |
 | Verilator lint | `` `include `` paths only |
 | Xschem's netlister (the netlist view's Xschem backend) | `tcleval(...)` (also written with backslashes, such as `tcl\eval(`) in any attribute (and `expr(` with `[` or `$`) of a dependency's `.sch` or `.sym` |
 
 A line counts as the dependency's when it comes from a cell of the dependency or was formed from one of its symbols
-(a symbol's `format` or `template` placed in your schematic). A relative path without `..` passes, and so does an
+(a symbol's `format` or `template` placed in your schematic). For RTL, a top cell of the dependency has every RTL file
+of the dependency checked; a top cell of your own that uses the dependency's modules has the dependency files it takes
+checked ([Modules of a dependency](rtl.md#modules-of-a-dependency)). A relative path without `..` passes, and so does an
 absolute one under the PDK's directory: PDK model files are trusted as the PDK. The netlist view with Undine's own
 backend only warns (`not trusted: would be refused in a simulation: ...`). A refusal names every finding, the cell,
 the dependency and what to do:

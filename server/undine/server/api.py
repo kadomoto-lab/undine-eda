@@ -3136,11 +3136,14 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         """What the flow is missing, and the LibreLane inputs it would derive now (config, pin order, their sources)."""
         try:
             prj, lib_dir, model, gate = _flow_inputs(project, flow := librelane.load_flow(srv.project(project).path, name))
-            missing = librelane.requirements(flow, lib_dir, model, prj.path, gate)
+            deps = librelane.flow_deps(prj, flow)
+            missing = librelane.requirements(flow, lib_dir, model, prj.path, gate, deps)
             out = {"flow": flow, "missing": missing, "librelane": librelane.available()}
             if not missing:
-                d = librelane.derive(flow, lib_dir, model, prj.pdk.name if prj.pdk else "sky130A", prj.path, gate)
+                d = librelane.derive(flow, lib_dir, model, prj.pdk.name if prj.pdk else "sky130A", prj.path, gate, deps)
                 out.update(config=d["config"], pin_order=d["pin_order"], derived=d["derived"], ignored=d["ignored"])
+                if d.get("dep_rtl"):
+                    out["dependencies"] = d["dep_rtl"].public()
             return _json(out)
         except Exception as e:
             raise _err(e)
@@ -3152,7 +3155,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             if prj.pdk is None:
                 raise ValueError("the project has no PDK")
             job = librelane.submit(srv.jobs, prj.path, lib_dir, name, flow, model, prj.pdk.root.parent, prj.pdk.name,
-                                   gate=gate)
+                                   gate=gate, deps=librelane.flow_deps(prj, flow))
             return job.status()
         except Exception as e:
             raise _err(e)

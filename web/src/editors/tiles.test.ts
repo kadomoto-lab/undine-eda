@@ -4,6 +4,9 @@ import { TileCache, type TileReq } from "./tiles";
 const req: TileReq = { key: "p|1|null|99|0|0|0", pos: "0|0|0", url: "/tile/0/0/0.png?v=1", prio: 0 };
 const bitmap = { close: vi.fn() } as unknown as ImageBitmap;
 const settle = () => vi.advanceTimersByTimeAsync(0);
+// A tile that comes. Not a real Response: its blob() reads the body stream, and Node (26 on) only finishes that
+// after a macrotask turn, which the fake timers hold back, so settle() would not see the tile arrive.
+const ok = { ok: true, status: 200, blob: async () => new Blob(["png"]) } as Response;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -15,7 +18,7 @@ it("asks again for a tile that failed, after a pause that grows, and shows it on
   const fetch = vi.fn()
     .mockRejectedValueOnce(new TypeError("Failed to fetch"))                          // the server is restarting
     .mockResolvedValueOnce(new Response("busy", { status: 503 }))
-    .mockResolvedValue(new Response(new Blob(["png"])));
+    .mockResolvedValue(ok);
   vi.stubGlobal("fetch", fetch);
   const redraw = vi.fn();
   const tiles = new TileCache(redraw);

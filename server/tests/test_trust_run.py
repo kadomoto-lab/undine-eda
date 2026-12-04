@@ -522,6 +522,8 @@ def test_a_librelane_flow_whose_top_is_an_untrusted_dependency_is_refused(tmp_pa
                                                                "derived": [], "generated": {}, "ignored": []})
     started = []
     monkeypatch.setattr(librelane, "_run", lambda *a: started.append(a))
+    # _run is stubbed, so nothing is executed; the command only has to resolve on hosts without a LibreLane install
+    monkeypatch.setenv("UNDINE_LIBRELANE", "librelane")
     librelane.save_flow(prj.path, "core", {"top": {"lib": "ip", "cell": "core"}})
 
     c = TestClient(create_app(srv, None))

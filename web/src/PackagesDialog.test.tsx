@@ -40,7 +40,12 @@ beforeEach(async () => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-const settle = async () => { for (let i = 0; i < 4; i++) await act(async () => {}); };
+// The search is debounced with a real timer (setTimeout, debounceMs=0 here, which Node runs after at least 1 ms), and
+// act() alone flushes only microtasks: each round waits for a macrotask, so the timer has fired, and its answer is in,
+// before the test reads the list. Without it, the search for a changed index could still be pending.
+const settle = async () => {
+  for (let i = 0; i < 4; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+};
 
 it("searches, shows a package and adds it with the requirement given", async () => {
   const onAdded = vi.fn();

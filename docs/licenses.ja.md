@@ -37,8 +37,7 @@ klayout.de、ngspice のソースは SourceForge、OpenVAF の配布サイト)�
 
 **コンテナイメージ。** `ghcr.io/kadomoto-lab/undine-eda`([Docker](getting-started/install.md#docker))はそのような配布にあたります。
 `klayout` モジュールを含む Undine、KLayout アプリケーション、pixi.lock どおりにビルドした上記のツール(ngspice はソースから)、SkyWater sky130A PDK
-(Apache-2.0)、プロジェクト `sky130_ip`([kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip) の clone。ライブラリ `sky130_ana_ip` と `sky130_dig_ip` は
-Apache-2.0(`libs/*/LICENSE`)。プロジェクトのスクリプト、フロー、ノートには独自のライセンスファイルはありません)が入っています。それぞれが自身のライセンスに従い、Undine と `klayout` モジュールの結合は GPL-3.0-or-later のもとにあります
+(Apache-2.0)、プロジェクト `sky130_ip`([kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip) の clone。Apache-2.0)が入っています。それぞれが自身のライセンスに従い、Undine と `klayout` モジュールの結合は GPL-3.0-or-later のもとにあります
 (イメージの `org.opencontainers.image.licenses` ラベルは `Apache-2.0 AND GPL-3.0-or-later` です)。対応するソースは、pixi.lock と `Dockerfile`
 が固定したバージョンのものです:
 

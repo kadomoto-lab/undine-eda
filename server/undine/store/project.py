@@ -661,7 +661,8 @@ def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (
     A cell the library has with the same content stays as it is; one it has with other content is refused (CellClash,
     nothing imported), as LayoutDB.import_cells refuses it, unless `replace` names it (True: all): then it becomes the
     file's cell. KLayout's own read would add the file's shapes and instances to the cell of the same name, two
-    layouts on top of each other."""
+    layouts on top of each other. Replacing a cell changes only that cell: the cells its old version placed stay in the
+    library (each is a design cell of its own), also those the file's version no longer places."""
     from undine.layouts.layout import CellClash, _content
     if lib.readonly or lib.layout_file:
         raise ValueError("library is read-only")
@@ -676,8 +677,12 @@ def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (
                    and _content(ly, have) != _content(other, c))
     if clash:
         raise CellClash(lib.name, clash)
-    opt = kdb.LoadLayoutOptions()
-    opt.cell_conflict_resolution = kdb.LoadLayoutOptions.OverwriteCell     # a cell of the file's name: the file's
-    ly.read(str(src), opt)
+    # Each library cell the file also has is emptied (a replaced one, or one of the same content) and the file read
+    # into it (AddToCell, the default): the cell becomes the file's. Not OverwriteCell: that also deletes the old
+    # cell's child cells nothing else places, library cells nobody named.
+    for c in other.each_cell():
+        if not c.is_ghost_cell() and (have := ly.cell(c.name)) is not None and not have.is_ghost_cell():
+            have.clear()
+    ly.read(str(src))
     layoutstore.write(lib.path, ly, saved)
     return sorted(set(layoutstore.snapshot(ly)) - set(saved))

@@ -85,9 +85,10 @@ def test_tt_checks_pass_and_fail():
 
 def _macro(ly, top):
     """A hardened macro placed in the tile: its own met4 straps (0.5 um, 20 um tall: no TT power stripe) labelled VGND
-    and VPWR on met4.label and met4.pin, as LibreLane leaves them."""
+    and VPWR on met4.label and met4.pin, as LibreLane leaves them (labels not stripped), and a signal pin named like
+    one of the tile's (clk)."""
     mac = ly.create_cell("dig_macro")
-    for i, name in enumerate(("VGND", "VPWR", "VDPWR")):
+    for i, name in enumerate(("VGND", "VPWR", "VDPWR", "clk")):
         x = 20 * UM + i * 5 * UM
         for key in (M4, M4P):
             mac.shapes(ly.layer(*key)).insert(kdb.Box(x, 50 * UM, x + 500, 70 * UM))
@@ -109,6 +110,7 @@ def test_tt_pins_are_the_top_cells_own_and_a_macros_labels_are_not():
         r = tapeout.export_bundle(root, ly, "lib", "mycell", PDK, "tt-sky130-analog", P, "rev1")
         lef = (root / r["dir"] / "lef" / "tt_um_demo.lef").read_text()
         assert "PIN VPWR" not in lef and "RECT 20.000" not in lef and "RECT 30.000" not in lef
+        assert lef.count("PIN clk\n") == 1 and "RECT 35.000" not in lef
         assert "RECT 100.000 5.000 102.000 220.760" in lef
     finally:
         shutil.rmtree(root)

@@ -40,15 +40,19 @@ at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of
 Neither Magic DRC nor Tiny Tapeout's precheck checks the antenna rule. A long wire from a template pin or between two
 macros into a gate can still break the gate's oxide while the chip is made, so the sign-off suite runs **Magic antenna**:
 Magic extracts the layout and runs `antennacheck` with the antenna rules of the PDK's Magic tech file. On sky130 these
-are per layer (the partial model): the ratio of a metal's sidewall area (perimeter times thickness) to the gate area it
-connects to may be at most 400 on met1 to met5 and 75 on li1. A net that also connects to diffusion, such as an
-antenna diode (`sky130_fd_sc_hd__diode_2`, `sky130_fd_pr__diode_pw2nd_05v5`), is tied down and not checked.
+are per layer (the partial model): for each conductor that reaches a gate, the ratio of its area to the gate area may
+be at most a limit. For poly, li1 and the metals the area is the sidewall (perimeter times thickness), with limits of 50
+on poly, 75 on li1 and 400 on met1 to met5; for contacts and vias it is the surface, with limits of 3 (licon, mcon, via)
+and 6 (via2 to via4). A net that also connects to diffusion, such as an antenna diode (`sky130_fd_sc_hd__diode_2`,
+`sky130_fd_pr__diode_pw2nd_05v5`), is still checked: the tech file's diode terms raise its limit with the diode's
+area (to about 2770 on met1 with one `diode_2`), so a long enough wire still fails with a diode on it.
 
 The check passes with 0 violations. Each violation names the net (when its wire is drawn in the top cell; a net drawn
-only inside a sub-cell is unnamed), the plane (`metal1` ... `metal5`, `locali`), the ratio and the limit, and the cell
-instance of the gate. The DRC results show one marker per violation, on the gate, and `report.json` has the list under
-`summary.violations` of the `Magic antenna` entry in `signoff`. To fix one, put a diode on the net next to the gate,
-or change layer near the gate, so that the long run is on a layer above the one that reaches the gate.
+only inside a sub-cell is unnamed), the plane Magic reports (`metal1` ... `metal5`, `locali`, ...), the ratio and the
+limit, and the instance of the top cell that holds the gate (none when the gate is drawn in the top cell itself). The
+DRC results show one marker per violation, on the gate, and `report.json` has the list under `summary.violations` of
+the `Magic antenna` entry in `signoff`. To fix one, put a diode on the net next to the gate (or a larger one, or
+several), or change layer near the gate, so that the long run is on a layer above the one that reaches the gate.
 
 The tile is checked on its own: the wires outside it, on the chip, are not counted.
 

@@ -270,8 +270,11 @@ puts "ANTENNA_DONE"
 quit -noprompt
 """
 
-# a second Magic session names the violating nets: Magic prints no net, so the node of the paint at the centre of each
-# antenna rectangle (getnode; paint of the top cell only: a net drawn only inside a sub-cell stays unnamed)
+# a second Magic session names the violating nets and the gates' instances. Magic prints no net, so the node of the paint
+# at the centre of each antenna rectangle (getnode; paint of the top cell only: a net drawn only inside a sub-cell stays
+# unnamed). The "Cell:" line Magic prints is not always the gate's cell (it can be another device on the net, such as its
+# antenna diode), so the instance is the top cell's child use under the centre of the gate rectangle (the smallest one
+# where bounding boxes overlap; none when the gate is in the top cell itself)
 _NETS_TCL = """{maskhints}gds read input.gds
 load {cell}
 select top cell
@@ -284,6 +287,23 @@ close $f
 set plane ""
 foreach line [split $text "\\n"] {{
   regexp {{Antenna violation detected at plane (\\S+)}} $line -> plane
+  if {{[regexp {{Gate rect \\((-?\\d+) (-?\\d+)\\) to \\((-?\\d+) (-?\\d+)\\)}} $line -> x1 y1 x2 y2]}} {{
+    set cx [expr {{($x1 + $x2) / 2}}]
+    set cy [expr {{($y1 + $y2) / 2}}]
+    box values $cx $cy [expr {{$cx + 1}}] [expr {{$cy + 1}}]
+    select clear
+    select area
+    set best ""
+    set size ""
+    foreach use [lindex [what -list] 2] {{
+      select clear
+      if {{[catch {{select cell [lindex $use 0]}}]}} continue
+      lassign [box values] bx1 by1 bx2 by2
+      set a [expr {{double($bx2 - $bx1) * ($by2 - $by1)}}]
+      if {{$size eq "" || $a < $size}} {{ set best [lindex $use 0]; set size $a }}
+    }}
+    puts $fh "$x1 $y1 $x2 $y2\\tgate\\t$best"
+  }}
   if {{[regexp {{Antenna rect \\((-?\\d+) (-?\\d+)\\) to \\((-?\\d+) (-?\\d+)\\)}} $line -> x1 y1 x2 y2]}} {{
     set cx [expr {{($x1 + $x2) / 2}}]
     set cy [expr {{($y1 + $y2) / 2}}]
@@ -329,27 +349,26 @@ _RECT = re.compile(r"(Gate|Antenna) rect \((-?\d+) (-?\d+)\) to \((-?\d+) (-?\d+
 
 def antenna_violations(log: str, nets: str) -> list[dict]:
     """The violations Magic's antennacheck printed (`log`), each with the net nets.tsv names for its antenna rectangle:
-    {net, plane, ratio, limit, instance (the cell instance of the gate), gate, antenna: [x1, y1, x2, y2] um}."""
+    {net, plane, ratio, limit, instance (the top cell's instance that holds the gate, from nets.tsv; None when the gate
+    is in the top cell or the row is missing), gate, antenna: [x1, y1, x2, y2] um}. Magic's own "Cell:" line is not
+    used: it can name another device on the net, such as the antenna diode."""
     rows = [ln.split("\t") for ln in nets.splitlines()]
     unit = next((float(r[1]) for r in rows if len(r) == 2 and r[0] == "unit"), None)
     names = {(r[1], r[0]): r[2] for r in rows if len(r) == 3}
     out: list[dict] = []
-    cell = None
     for line in log.splitlines():
-        if line.startswith("Cell: "):
-            cell = line[6:].strip()
-        elif (m := _VIOLATION.search(line)):
-            out.append({"net": None, "plane": m.group(1), "ratio": None, "limit": None, "instance": cell,
-                        "gate": None, "antenna": None, "_rect": None})
+        if (m := _VIOLATION.search(line)):
+            out.append({"net": None, "plane": m.group(1), "ratio": None, "limit": None, "instance": None,
+                        "gate": None, "antenna": None, "_rect": None, "_gate": None})
         elif out and (m := _RATIO.search(line)):
             out[-1].update(ratio=round(float(m.group(1)), 2), limit=float(m.group(2)))
         elif out and (m := _RECT.search(line)) and unit:
             box = [round(int(v) * unit, 4) for v in m.groups()[1:]]
             out[-1]["gate" if m.group(1) == "Gate" else "antenna"] = box
-            if m.group(1) == "Antenna":
-                out[-1]["_rect"] = " ".join(m.groups()[1:])
+            out[-1]["_rect" if m.group(1) == "Antenna" else "_gate"] = " ".join(m.groups()[1:])
     for v in out:
         v["net"] = names.get((v["plane"], v.pop("_rect"))) or None
+        v["instance"] = names.get(("gate", v.pop("_gate"))) or None
     return out
 
 
@@ -369,7 +388,7 @@ def antenna_summary(path: Path) -> dict:
     with open(path / "result.tsv", "w") as f:
         for v in found:
             box = v["gate"] or v["antenna"] or [0, 0, 0, 0]
-            why = (f"{v['net'] or 'unnamed net'} into {v['instance'] or '?'}: antenna ratio {_num(v['ratio'])} > "
-                   f"{_num(v['limit'])} on {v['plane']} (antenna.{v['plane']})")
+            why = (f"{v['net'] or 'unnamed net'} into {v['instance'] or 'a gate'}: antenna ratio {_num(v['ratio'])} "
+                   f"> {_num(v['limit'])} on {v['plane']} (antenna.{v['plane']})")
             f.write("\t".join([why, *map(str, box)]) + "\n")
     return {**drc_summary(path / "result.tsv"), "total": len(found), "violations": found}

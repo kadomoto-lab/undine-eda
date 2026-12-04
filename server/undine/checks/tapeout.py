@@ -76,7 +76,8 @@ TARGETS = {
 }
 
 # the processes whose Magic tech file has antenna rules that antennacheck was checked against (sky130A / B: partial
-# model, sidewall ratio 400 on met1-met5, 75 on li; a net with diffusion on it is tied down)
+# model; sidewall ratio 50 on poly, 75 on li, 400 on met1-met5, surface ratio 3 on licon / mcon / via and 6 on via2-via4;
+# diffusion on the net, such as an antenna diode, raises the limit by the tech file's diode terms, it does not exempt it)
 ANTENNA_FAMILIES = ("sky130",)
 
 

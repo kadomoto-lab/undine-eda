@@ -8,6 +8,7 @@ import { AlertTriangle, Download, RefreshCw, ShieldCheck } from "lucide-react";
 import type { DepRefresh, DepRenames, DepReviewCell, DepReviewCode, DepReviewPackage, DepReviewRow, DepSpecResult, PendingDep } from "../api";
 import { sizeText } from "../FetchConfirmDialog";
 import { t, useI18n } from "../i18n";
+import { symRef } from "../cellpath";
 import { DepDiffView } from "./gitViews";
 
 const STATES = new Set(["installed", "needs_fetch", "cancelled"]);
@@ -114,12 +115,12 @@ export function DepRenamesView({ r, open, busy, onRewrite }: {
       {r.error && <div className="small warn">{r.error}</div>}
       {r.refs.map((x, i) => (
         <div key={`${x.lib}/${x.cell}/${x.instance}/${i}`} className={`small mono${x.pins_differ ? " warn" : ""}`}>
-          {x.lib}/{x.cell} {x.instance}: {`${x.dep}/${x.from}.sym → ${x.dep}/${x.to}.sym`}
+          {x.lib}/{x.cell} {x.instance}: {`${symRef(x.dep, x.from)} → ${symRef(x.dep, x.to)}`}
           {x.pins_differ && <> · {t("review:deps.renames.pinsDiffer", { pins: x.pins ?? "" })}</>}
         </div>
       ))}
       {!!r.refs_more && <div className="small dim">{t("review:deps.more", { count: r.refs_more })}</div>}
-      {r.unknown.map((u) => <div key={`${u.dep}/${u.from}`} className="small warn">{`${u.dep}/${u.from}.sym → ${u.to}`}: {u.why}</div>)}
+      {r.unknown.map((u) => <div key={`${u.dep}/${u.from}`} className="small warn">{`${symRef(u.dep, u.from)} → ${u.to}`}: {u.why}</div>)}
       {r.other.map((o, i) => <div key={`o${i}`} className="small dim">{o.lib}/{o.cell} ({o.where}): {o.text}</div>)}
     </div>
   );

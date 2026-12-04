@@ -197,10 +197,11 @@ def test_netlist_api_and_agent_tool(tmp_path):
     assert c.post("/api/projects", json={"name": "p"}).status_code == 200
     assert c.post("/api/p/p/libs", json={"name": "l"}).status_code == 200
     lib = root / "p/libs/l"
-    (lib / "r.sym").write_text(R_SYM)
+    (lib / "r").mkdir()                                                           # a cell folder (store/cellpath.py)
+    (lib / "r" / "r.sym").write_text(R_SYM)
     assert c.post("/api/p/p/l/l/cells", json={"name": "top", "views": ["schematic"]}).status_code == 200
-    assert (lib / "top.netlist.yaml").is_file()                                  # a new schematic has its netlist
-    r = c.post("/api/p/p/l/l/c/top/netlist/edit", json={"op": "add_instance", "symbol": "r.sym", "props": {"name": "R1", "value": "5k"},
+    assert (lib / "top" / "top.netlist.yaml").is_file()                          # a new schematic has its netlist
+    r = c.post("/api/p/p/l/l/c/top/netlist/edit", json={"op": "add_instance", "symbol": "l/r/r.sym", "props": {"name": "R1", "value": "5k"},
                                                         "pins": {"P": "a", "M": "b"}, "reason": "a tool adds a resistor"})
     assert r.status_code == 200, r.text
     v = r.json()
@@ -254,19 +255,20 @@ def test_the_watch_reads_outside_edits_right_away_and_logs_them(tmp_path):
     assert c.post("/api/projects", json={"name": "p"}).status_code == 200
     assert c.post("/api/p/p/libs", json={"name": "l"}).status_code == 200
     lib = root / "p/libs/l"
-    (lib / "r.sym").write_text(R_SYM)
+    (lib / "r").mkdir()                                                           # a cell folder (store/cellpath.py)
+    (lib / "r" / "r.sym").write_text(R_SYM)
     assert c.post("/api/p/p/l/l/cells", json={"name": "top", "views": ["schematic"]}).status_code == 200
     watch = netlist.Watcher(srv)
     watch.scan()                                                                  # starts from what is there
     assert watch.scan() == []                                                     # nothing changed: nothing read
     # Undine's own edit: synced by the editor, not imported again
     ed = srv.editor("p", "l", "top", "schematic")
-    ed.add_instance("r.sym", 0, 0, props={"name": "R1", "value": "1k"})
+    ed.add_instance("l/r/r.sym", 0, 0, props={"name": "R1", "value": "1k"})
     watch.scan()
     assert not [r for r in srv.oplog("p", "l").read(limit=100) if r["op"] == "import_drawing"]
     # an edit outside Undine (as Xschem would save it): in the netlist on the next scan, without anyone reading it
-    sch = lib / "top.sch"
-    sch.write_text(sch.read_text().replace("value=1k", "value=7k") + "C {r.sym} 200 0 0 0 {name=R2 value=2k}\n")
+    sch = lib / "top" / "top.sch"
+    sch.write_text(sch.read_text().replace("value=1k", "value=7k") + "C {l/r/r.sym} 200 0 0 0 {name=R2 value=2k}\n")
     assert watch.scan() == [str(sch)]
     m = netlist.load(netlist.path_of(sch))
     assert m["instances"]["R1"]["props"]["value"] == "7k" and "R2" in m["instances"]
@@ -321,7 +323,8 @@ def test_symbols_that_do_not_resolve_are_warned_of_in_the_netlist(tmp_path):
     c = TestClient(create_app(srv, None))
     assert c.post("/api/projects", json={"name": "p"}).status_code == 200
     assert c.post("/api/p/p/libs", json={"name": "l"}).status_code == 200
-    sch = root / "p/libs/l/inv.sch"
+    sch = root / "p/libs/l/inv/inv.sch"
+    sch.parent.mkdir()
     sch.write_text(V + "\n".join([
         "C {devices/ipin.sym} -100 0 0 0 {name=p1 lab=A}",
         "C {devices/opin.sym} 100 0 0 0 {name=p2 lab=Y}",
@@ -494,3 +497,22 @@ def test_a_format_that_names_a_pin_the_symbol_lacks_is_read_as_that_pin_or_refus
     assert schematic._format_pins("@name @@A[3] @@Y", ("A[3:0]", "Y")) == ({}, ())    # a bus bit is not judged
     # nor is a bus pin a token's partner: @@D stays unpaired, though D is a prefix of D[3:0]
     assert schematic._format_pins("@name @@D @@Y", ("D[3:0]", "Y")) == ({}, ("D",))
+
+
+def test_a_view_taken_out_leaves_no_empty_cell_folder(tmp_path):
+    """A cell's views are in its folder (libs/<lib>/<cell>/, store/cellpath.py): deleting the last one, or undoing its
+    creation, removes the folder; while another view (or the netlist) is in it, the folder stays."""
+    lib = tmp_path / "l"
+    res = xschem.SymbolResolver([tmp_path])
+    sym = SchEditor(lib / "inv" / "inv.sym", res, OpLog(tmp_path / "history.jsonl"))
+    sym.create_file(V)
+    sym.delete_file()
+    assert not (lib / "inv").exists()
+    assert sym.undo() and (lib / "inv" / "inv.sym").is_file()                    # back, folder and all
+    sch = SchEditor(lib / "inv" / "inv.sch", res, sym.log)
+    sch.create_file(V)
+    assert netlist.path_of(sch.path) == lib / "inv" / "inv.netlist.yaml" and netlist.path_of(sch.path).is_file()
+    sym.delete_file()
+    assert sorted(p.name for p in (lib / "inv").iterdir()) == ["inv.netlist.yaml", "inv.sch"]
+    assert sch.undo()                                                            # the creation undone: nothing left
+    assert not (lib / "inv").exists() and lib.is_dir()

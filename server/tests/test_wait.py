@@ -62,7 +62,7 @@ def test_waits_for_a_job_and_a_cell_edited_in_the_real_design(env):
     assert json.loads(box["text"])["state"] == "done"
     text, err = T.call(ctx, "wait_for", {"events": ["job:job-1"]})             # already over: no waiting
     assert json.loads(text)["waited_s"] == 0
-    sch = srv.project("p").library("l").path / "top.sch"
+    sch = srv.project("p").library("l").cell_path("top", ".sch")       # libs/l/top/top.sch
     th, box = wait_in_background(ctx, events=["design:l/top"], timeout_s=5)
     sch.write_text(sch.read_text() + "\n")
     th.join()

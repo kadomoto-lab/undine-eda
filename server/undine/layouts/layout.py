@@ -882,7 +882,7 @@ class LayoutDB:
             return False
         try:
             ly = kdb.Layout()
-            ly.read(str(self.lib.path / layoutstore.file_name(cell)))
+            ly.read(str(layoutstore.cell_path(self.lib.path, cell)))
             c = ly.cell(cell)
             return c is not None and not c.is_ghost_cell() and layoutstore.cell_sha(ly, c) == self.saved[cell]
         except Exception:

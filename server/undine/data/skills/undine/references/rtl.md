@@ -1,7 +1,7 @@
 # RTL, Verilator, LibreLane
 
-A cell's RTL is `<cell>.sv` (or `.v`) in its library. The file defines the module named like the cell; other modules
-in it are fine. The library's other RTL files are sources of every lint and simulation.
+A cell's RTL is `<cell>.sv` (or `.v`) in the cell's folder, `libs/<lib>/<cell>/<cell>.sv`. The file defines the module named like the cell; other modules
+in it are fine. The other cells' RTL files of the library are sources of every lint and simulation.
 
 ## Read and write
 

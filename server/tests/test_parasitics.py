@@ -690,7 +690,7 @@ def test_an_outdated_missing_or_unlabeled_extraction_is_refused():
     assert err and "no finished parasitic extraction" in res and "extract_parasitics(lib='l', cell='invw'" in res
     c = _call(ctx, "extract_parasitics", {"lib": "l", "cell": "invw", "mode": "c"})
     netlist, _ = srv.reference_netlist(srv.project("p"), "l", "tb", "tb", "sim", extracted={"l/invw": (
-        srv.project("p").library("l").path / "invw.sch", (_job(srv, c["job"]).path / "extracted.spice").read_text())})
+        srv.project("p").library("l").cell_path("invw", ".sch"), (_job(srv, c["job"]).path / "extracted.spice").read_text())})
     assert "sky130_fd_pr__pfet_01v8 ad=" in netlist and "M1" not in netlist.split(".subckt invw")[1]   # the layout's devices
     with pytest.raises(ValueError, match="simulated as extracted"):                  # a sweep cannot vary what is not drawn
         srv.start_sim("p", "l", "tb", TRAN, overrides={"invw": {"M1": {"W": "2"}}}, extracted=["l/invw"])

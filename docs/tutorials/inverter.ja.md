@@ -67,7 +67,7 @@
 
 === "コマンドライン"
 
-    `examples/make_inverter.py` は、ライブラリがなければ作り、そこに `inv.sch`、`inv.sym`、`tb_inv.sch` を書きます。
+    `examples/make_inverter.py` は、ライブラリがなければ作り、そこにセルごとのフォルダで `inv/inv.sch`、`inv/inv.sym`、`tb_inv/tb_inv.sch` を書きます。テストベンチはインバータを `invlib/inv/inv.sym` として配置します。
     手順 1 から 4 までをこれで済ませられます:
 
     ```sh
@@ -117,7 +117,7 @@
     終わったら **Esc** を押します。T 字の分岐にはドットが付きます。ステータスバーには `インスタンス 6個 · 配線 ...本`
     (`Instances: 6 · Wires: ...`)と表示されます。
 
-    編集は、するそばから `inv.sch` に保存されます。保存の操作はありません。各ツールの詳細は
+    編集は、するそばから `inv/inv.sch` に保存されます。保存の操作はありません。各ツールの詳細は
     [回路図エディタ](../guide/schematic.ja.md) のガイドにあります。
 
 === "コマンドライン"
@@ -158,7 +158,7 @@ XM2 Y A VSS VSS sky130_fd_pr__nfet_01v8 L=0.15 W=1
 
 === "コマンドライン"
 
-    `make_inverter.py` が `inv.sym` を書いています。左に `A`、右に `Y`、上と下に電源がある正方形です。
+    `make_inverter.py` が `inv/inv.sym` を書いています。左に `A`、右に `Y`、上と下に電源がある正方形です。
 
 <a id="4-build-a-testbench"></a>
 ## 4. テストベンチを作る
@@ -192,7 +192,7 @@ XM2 Y A VSS VSS sky130_fd_pr__nfet_01v8 L=0.15 W=1
 
 === "コマンドライン"
 
-    `make_inverter.py` が、同じ電源と負荷で `tb_inv.sch` を書いています。モデルライブラリと自分の `.control` スクリプト
+    `make_inverter.py` が、同じ電源と負荷で `tb_inv/tb_inv.sch` を書いています。モデルライブラリと自分の `.control` スクリプト
     (`tran 20p 20n`)を書いたコードブロックもあるので、次の手順では **回路図内のコマンドを使用**(Use commands in the schematic)で
     実行できます。
 
@@ -291,7 +291,7 @@ pixi run python -m undine call run_simulation lib=invlib cell=tb_inv 'analysis:=
 *シミュレーション、レイアウトの準備ができています。*(*Ready for simulation and layout.*)と表示され、`tb_inv` は *measures s1* の
 テストベンチとして表示されます。
 
-意図はセルの隣、プロジェクトの `libs/invlib/inv.intent.yaml` に保存されます。項目の種類と意図のエディタは
+意図はセルの隣、プロジェクトの `libs/invlib/inv/inv.intent.yaml` に保存されます。項目の種類と意図のエディタは
 [セル、意図、ビュー](../guide/cells.ja.md) と [設計ドキュメント](../design/intent.ja.md) にあります。仕様で何を測れるか、
 仕様の `analysis` と `meas` については、[ツール](../guide/assistant.ja.md#the-tool-surface) の **仕様** の段落にあります。
 

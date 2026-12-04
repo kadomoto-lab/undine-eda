@@ -24,6 +24,7 @@ from undine.store import changeset as csmod  # noqa: E402
 from undine.store.changeset import ChangesetError, Changesets, MergeConflict  # noqa: E402
 from undine.store.oplog import OpLog  # noqa: E402
 from undine.vcs import branches  # noqa: E402
+import cellfiles  # noqa: E402
 import test_changeset as tc  # noqa: E402
 import test_changeset_git as tg  # noqa: E402
 from test_symbol_consumers_api import consumers  # noqa: E402,F401  (the fixture)
@@ -104,14 +105,14 @@ def test_a_write_that_does_not_wait_for_the_locks_is_a_409_and_nothing_is_writte
     meta = cs.create("p", "Raise R1", "r", "agent:t")
     cid = meta["id"]
     tg.set_r1(srv, meta["preview"], "10k", cid, "agent:t")
-    sch, hist = p / "libs" / "l" / "top.sch", p / "history" / "l.jsonl"
+    sch, hist = p / "libs" / "l" / "top" / "top.sch", p / "history" / "l.jsonl"
     real = branches.plan_merge
 
     def elsewhere(*a, **k):
         plan = real(*a, **k)
         if not elsewhere.done:                                            # another process adds R2, after the plan
             f = xschem.parse(sch.read_text())
-            f.comps.append(xschem.XComp("r.sym", 200, 0, 0, 0, {"name": "R2", "value": "5k"}))
+            f.comps.append(xschem.XComp("l/r/r.sym", 200, 0, 0, 0, {"name": "R2", "value": "5k"}))
             sch.write_text(xschem.dump(f))
             elsewhere.done = True
         return plan
@@ -124,7 +125,7 @@ def test_a_write_that_does_not_wait_for_the_locks_is_a_409_and_nothing_is_writte
     assert r.status_code == 409 and body["code"] == "merge_conflict", r.text
     assert "changed in the project while the merge was being made" in body["detail"]
     assert "nothing was written" in body["detail"]
-    assert [f["path"] for f in body["files"]] == ["libs/l/top.sch"] and body["files"][0]["kind"] == "schematic"
+    assert [f["path"] for f in body["files"]] == ["libs/l/top/top.sch"] and body["files"][0]["kind"] == "schematic"
     other = sch.read_text()
     assert "R2" in other and "10k" not in other                           # the other edit stays, nothing merged
     assert (hist.read_bytes() if hist.is_file() else None) == log_before
@@ -157,7 +158,7 @@ def test_killed_after_the_merge_was_written_the_next_access_finishes_the_apply(m
     a = got["applied"]
     assert got["status"] == "applied" and a["commit"] is None and a["uncommitted"] is True
     assert a["why"] == "failed"                                           # Undine stopped before it committed
-    assert set(a["paths"]) >= {"history/l.jsonl", "libs/l/top.sch"} and a["tip"] == got["git"]["tip"]
+    assert set(a["paths"]) >= {"history/l.jsonl", "libs/l/top/top.sch"} and a["tip"] == got["git"]["tip"]
     assert tc.value(srv) == "10k" and mine(srv, cid) == [("set_props", 1), ("merge", None)]     # merged once
     assert not (p / "changesets" / cid / "merging.json").exists()
     # the closure finished too: the branch kept, the worktrees gone
@@ -239,7 +240,7 @@ def torn_after(renames: int):
     killed after `renames` of them: here, the log, then the netlist, then the schematic."""
     def torn(d, plan):
         writes, token = sorted(plan["writes"].items()), "0123456789ab"
-        assert [w for w, _ in writes] == ["history/l.jsonl", "libs/l/top.netlist.yaml", "libs/l/top.sch"]
+        assert [w for w, _ in writes] == ["history/l.jsonl", "libs/l/top/top.netlist.yaml", "libs/l/top/top.sch"]
         for rel, data in writes:
             f = Path(d) / rel
             f.parent.mkdir(parents=True, exist_ok=True)
@@ -306,7 +307,7 @@ def test_killed_mid_rename_an_edit_is_not_taken_for_a_finished_merge(monkeypatch
     got = cs.get("p", cid)
     assert got["status"] == "open" and tc.value(srv) == "1k" and mine(srv, cid) == []
     assert [r["op"] for r in tg.log(srv)] == ["set_props"] and "nothing of it" in got["cleanup_warning"]
-    assert "props: {m: '2', value: 1k}" in (p / "libs" / "l" / "top.netlist.yaml").read_text()   # the schematic's
+    assert "props: {m: '2', value: 1k}" in (p / "libs" / "l" / "top" / "top.netlist.yaml").read_text()   # the schematic's
     out = cs.apply("p", cid, "user")
     props = srv.editor("p", "l", "top", "schematic").instance("R1")["props"]
     assert out["status"] == "applied" and props["value"] == "10k" and props["m"] == "2"
@@ -341,7 +342,7 @@ def test_killed_after_the_merge_was_written_an_edit_since_does_not_take_it_back(
             cs.apply("p", cid, "user")
     assert json.loads((p / "changesets" / cid / "merging.json").read_text())["written"] is True
     srv, cs = restart(root)
-    sch = p / "libs" / "l" / "top.sch"                                    # another program edits it meanwhile
+    sch = p / "libs" / "l" / "top" / "top.sch"                                    # another program edits it meanwhile
     sch.write_text(sch.read_text().replace("value=10k", "value=10k m=3"))
     got = cs.get("p", cid)
     assert got["status"] == "applied" and mine(srv, cid) == [("set_props", 1), ("merge", None)]
@@ -401,7 +402,7 @@ def test_killed_in_the_revert_commit_a_commit_of_the_persons_is_not_taken_for_it
     got = cs.get("p", cid)
     r = got["reverted"]
     assert got["status"] == "reverted" and r["commit"] is None and r["uncommitted"] is True and r["why"] == "failed"
-    assert {"history/l.jsonl", "libs/l/top.sch"} <= set(r["paths"]) and tc.value(srv) == "1k"
+    assert {"history/l.jsonl", "libs/l/top/top.sch"} <= set(r["paths"]) and tc.value(srv) == "1k"
     assert tg.git(p, "log", "-1", "--format=%s") == "my notes"
 
 
@@ -441,18 +442,18 @@ def test_a_revert_keeps_a_library_the_changeset_made_and_the_work_done_in_it_sin
     meta = cs.create("p", "New library", "r", "agent:t")
     cid, P = meta["id"], meta["preview"]
     assert c.post(f"/api/p/{P}/libs", json={"name": "m"}).status_code == 200
-    (srv.project(P).library("m").path / "r.sym").write_text(tc.R_SYM)
+    cellfiles.at(srv.project(P).library("m").path, "r.sym").write_text(tc.R_SYM)
     ed = srv.editor(P, "m", "a", "schematic")
     with ed.recording("create_cell", {}, "agent:t", "new", cid):
         ed.create_file("")
-        ed.add_instance("r.sym", 0, 0)
+        ed.add_instance("m/r/r.sym", 0, 0)
     tg.set_r1(srv, P, "10k", cid, "agent:t")
     cs.apply("p", cid, "user")
     assert sorted(srv.project("p").library_specs()) == ["l", "m"]
     ed = srv.editor("p", "m", "b", "schematic")                           # the person's work in m since
     with ed.recording("create_cell", {}, "user", "mine"):
         ed.create_file("")
-        ed.add_instance("r.sym", 0, 0)
+        ed.add_instance("m/r/r.sym", 0, 0)
     tg.git(p, "add", "-A")
     tg.git(p, "commit", "-qm", "cell b")
     project_json = (p / "project.json").read_bytes()
@@ -470,9 +471,9 @@ def test_a_revert_takes_out_a_library_the_changeset_made_that_has_no_file_left()
     meta = cs.create("p", "New library", "r", "agent:t")
     cid, P = meta["id"], meta["preview"]
     assert c.post(f"/api/p/{P}/libs", json={"name": "m"}).status_code == 200
-    (srv.project(P).library("m").path / "r.sym").write_text(tc.R_SYM)
+    cellfiles.at(srv.project(P).library("m").path, "r.sym").write_text(tc.R_SYM)
     cs.apply("p", cid, "user")
-    (p / "libs" / "m" / "r.sym").unlink()                                 # the person removed what it added
+    (p / "libs" / "m" / "r" / "r.sym").unlink()                                 # the person removed what it added
     tg.git(p, "add", "-A")
     tg.git(p, "commit", "-qm", "no r.sym")
     assert cs.revert("p", cid, "user")["status"] == "reverted" and sorted(srv.project("p").library_specs()) == ["l"]
@@ -492,8 +493,8 @@ def test_a_refused_apply_puts_back_only_what_its_save_wrote(monkeypatch):
     with db.recording("create", {}, "user", "box"):
         db._commit("top", [("ins", db.layout.layer(68, 20), kdb.Box(0, 0, 100, 100))])
     assert db.dirty
-    hist, theirs = p / "history" / "l.jsonl", p / "libs" / "l" / layoutstore.file_name("theirs")
-    top = p / "libs" / "l" / layoutstore.file_name("top")
+    hist, theirs = p / "history" / "l.jsonl", layoutstore.cell_path(p / "libs" / "l", "theirs")
+    top = layoutstore.cell_path(p / "libs" / "l", "top")
     top_before = top.read_bytes()
     real, calls = branches.plan_merge, []
 
@@ -507,6 +508,7 @@ def test_a_refused_apply_puts_back_only_what_its_save_wrote(monkeypatch):
                                      "view": None, "effects": []}) + "\n")
             ly = kdb.Layout()
             ly.create_cell("theirs").shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 50, 50))
+            theirs.parent.mkdir()
             ly.write(str(theirs))
         return out
 
@@ -529,7 +531,7 @@ def test_a_library_no_worktree_can_hold_is_refused_before_the_project_is_made_a_
     p = root / "p"
     outside = tmp_path / "outside" / "shared"
     outside.mkdir(parents=True)
-    (outside / "amp.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
+    cellfiles.at(outside, "amp.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
     prj = srv.project("p")
     prj.meta.setdefault("libraries", {})["shared"] = "libs/shared"
     prj.save()
@@ -572,7 +574,7 @@ def test_a_library_outside_the_project_is_read_only_in_the_working_copy(tmp_path
     root, srv, cs = tc.setup()
     outside = tmp_path / "shared"
     outside.mkdir()
-    (outside / "amp.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
+    cellfiles.at(outside, "amp.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
     prj = srv.project("p")
     prj.meta.setdefault("libraries", {})["shared"] = str(outside)
     prj.save()
@@ -585,9 +587,9 @@ def test_a_library_outside_the_project_is_read_only_in_the_working_copy(tmp_path
     assert libs["l"].readonly is False and libs["l"].path.is_relative_to(w.path)
     api = TestClient(create_app(srv, None))
     r = api.post(f"/api/p/{meta['preview']}/l/shared/cells", json={"name": "buf", "views": ["schematic"]})
-    assert r.status_code >= 400 and not (outside / "buf.sch").exists(), r.text
+    assert r.status_code >= 400 and not (outside / "buf" / "buf.sch").exists(), r.text
     r = api.post("/api/p/p/l/shared/cells", json={"name": "buf", "views": ["schematic"]})      # the project's own: writable
-    assert r.status_code == 200 and (outside / "buf.sch").exists(), r.text
+    assert r.status_code == 200 and (outside / "buf" / "buf.sch").exists(), r.text
 
 
 def test_a_merge_another_server_still_runs_is_not_taken_for_an_interrupted_one(monkeypatch):
@@ -636,11 +638,11 @@ def test_closing_a_changeset_that_made_a_library_closes_it_cleanly(action):
     meta = cs.create("p", "New library", "r", "agent:t")
     cid, P = meta["id"], meta["preview"]
     assert c.post(f"/api/p/{P}/libs", json={"name": "m"}).status_code == 200
-    (srv.project(P).library("m").path / "r.sym").write_text(tc.R_SYM)
+    cellfiles.at(srv.project(P).library("m").path, "r.sym").write_text(tc.R_SYM)
     ed = srv.editor(P, "m", "a", "schematic")
     with ed.recording("create_cell", {}, "agent:t", "new", cid):
         ed.create_file("")
-        ed.add_instance("r.sym", 0, 0)
+        ed.add_instance("m/r/r.sym", 0, 0)
     out = getattr(cs, action)("p", cid, *(["user"] if action == "apply" else []))
     got = cs.get("p", cid)
     assert out.get("cleanup_warning") is None and got.get("cleanup_warning") is None and got["retained"] is False
@@ -649,7 +651,7 @@ def test_closing_a_changeset_that_made_a_library_closes_it_cleanly(action):
     assert [x["lib"] for x in got["changes"]] == ["m"]
     if action == "apply":
         ops = [op for op, _ in mine(srv, cid, lib="m")]
-        assert (p / "libs" / "m" / "a.sch").is_file() and ops[-1] == "merge" and set(ops[:-1]) == {"create_cell"}
+        assert (p / "libs" / "m" / "a" / "a.sch").is_file() and ops[-1] == "merge" and set(ops[:-1]) == {"create_cell"}
 
 
 # ---------------------------------------------------------------- a .gitignore that leaves history/ out of git
@@ -675,8 +677,9 @@ def test_with_history_ignored_a_late_consumer_still_blocks_the_closure(consumers
     _move(consumers, meta["preview"])
     if operation == "revert":
         cs.apply("p", meta["id"])
-    model = xschem.parse((consumers.design.path / "block.sym").read_text())
-    (consumers.other.path / "late.sch").write_text(xschem.dump(_consumer("design/block.sym", "LATE", model)))
+    model = xschem.parse((consumers.design.path / "block" / "block.sym").read_text())
+    cellfiles.at(consumers.other.path, "late.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "LATE", model)))
     before, logs = _files(consumers), _logs(consumers)
     with pytest.raises(MergeConflict, match="late"):
         getattr(cs, operation)("p", meta["id"])
@@ -722,7 +725,7 @@ def test_killed_after_the_record_said_applied_the_sweep_closes_it(monkeypatch):
     assert undine_branches(p) == [] and worktrees(p) == 1 and not (root / ".changesets" / "p" / cid).exists()
     got = cs.get("p", cid)
     assert got["git"]["ref"] == csmod.kept_ref("p", cid) and got.get("cleanup_warning") is None
-    assert "value=10k" in tg.git(p, "show", f"{got['git']['ref']}:libs/l/top.sch")
+    assert "value=10k" in tg.git(p, "show", f"{got['git']['ref']}:libs/l/top/top.sch")
 
 
 def test_killed_while_opening_the_sweep_keeps_the_branch_and_removes_the_worktrees(monkeypatch):
@@ -784,7 +787,7 @@ def test_retained_is_offered_only_while_the_preview_resolves():
     srv, cs = restart(root)
     got = cs.get("p", cid)
     assert got.get("cleanup_warning") is None and got["git"]["ref"] == csmod.kept_ref("p", cid)
-    assert undine_branches(p) == [] and "value=5k" in tg.git(p, "show", f"{got['git']['ref']}:libs/l/top.sch")
+    assert undine_branches(p) == [] and "value=5k" in tg.git(p, "show", f"{got['git']['ref']}:libs/l/top/top.sch")
 
 
 # ---------------------------------------------------------------- the review's reads of a long history

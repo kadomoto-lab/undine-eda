@@ -101,12 +101,13 @@ it has a conflicted file's stages exactly (`undine resolve` wrote it during that
 commit, the files it combined are listed as having no report. A report a two-way merge of two of its branches left
 (aborted, say) has their blobs, and is not the octopus merge's.
 
-The cells to verify (DRC / LVS). A cell is the files <cell>.sch .sym .oas .netlist.yaml of a project library
-(project.json, a relative "path"). It instantiates the ghost cells of its .oas (the cell file of that name in its own
-library, else in the first library that has one) and the instances of its .sch whose symbol resolves, the way
-xschem.SymbolResolver looks (the schematic's directory, the libraries' parents, the libraries), to a cell of a project
-library. The digest of a cell's hierarchy hashes its own files and the digests of what it instantiates (a cycle is cut
-where it closes). A cell of the merged tree whose digest is no side's (ours, theirs; every parent of an octopus merge)
+The cells to verify (DRC / LVS). A cell is the files <cell>/<cell>.sch .sym .oas .netlist.yaml of a project library
+(project.json, a relative "path"; one folder per cell, store/cellpath.py: a tree from before cell folders has no
+cells). It instantiates the ghost cells of its .oas (the cell file of that name in its own library, else in the first
+library that has one) and the instances of its .sch whose symbol resolves, the way xschem.SymbolResolver looks (the
+schematic's directory, the libraries' parents: `C {<lib>/<cell>/<cell>.sym}`), to a cell of a project library. The
+digest of a cell's hierarchy hashes its own files and the digests of what it instantiates (a cycle is cut where it
+closes). A cell of the merged tree whose digest is no side's (ours, theirs; every parent of an octopus merge)
 is a combination nobody checked: the cells whose own files were merged and every cell above one. A cell taken whole
 from one side keeps that side's results. Each cell to verify says why, in words ("why", the command line's) and as
 "reason": {"kind": "merged"}, its own files were merged; {"kind": "side", "side", "below": [{"lib", "cell", "side"}]},
@@ -134,6 +135,7 @@ import klayout.db as kdb
 
 from undine.layouts import layoutstore
 from undine.schematics import xschem
+from undine.store import cellpath
 from undine.vcs import depmerge, layoutmerge, logmerge, merge3, schmerge, yamlmerge
 
 REPORTS = "undine-merge"                    # in the git dir: the reports of the merges of files
@@ -242,10 +244,10 @@ class _Repo:
         return files
 
     def worktree(self, dirs: Iterable[str]) -> dict[str, str]:
-        """The view files in these directories of the working tree: path -> blob id (as `git add` would store it)."""
-        paths = [posixpath.join(d, f.name) for d in dirs if (self.top / d).is_dir()
-                 for f in sorted((self.top / d).iterdir())
-                 if f.is_file() and not f.name.startswith(".") and f.name.endswith(VIEWS)]
+        """The view files of the cell folders in these library directories of the working tree (cellpath.cells_in;
+        cell files at the top of one are not read): path -> blob id (as `git add` would store it)."""
+        paths = [posixpath.join(d, cellpath.cell_rel(cell, s)) for d in dirs
+                 for cell, views in cellpath.cells_in(self.top / d, VIEWS, strict=False).items() for s in views]
         if not paths:
             return {}
         ids = _git(self.top, "hash-object", "--stdin-paths",
@@ -660,6 +662,17 @@ class _Parser:
         return self.symbols[oid]
 
 
+def _cell_of(folder: str, name: str, suffixes) -> tuple[str, str] | None:
+    """cellpath.cell_of of '<folder>/<name>'; a folder named with bytes that are not UTF-8 (surrogateescape) is the
+    cell of that name as it is."""
+    try:
+        folder.encode("utf-8")
+    except UnicodeEncodeError:
+        suffix = name[len(folder):] if name.startswith(folder) else None
+        return (folder, suffix) if suffix in suffixes and not folder.startswith(".") else None
+    return cellpath.cell_of(f"{folder}/{name}", tuple(suffixes))
+
+
 class _Hierarchy:
     """The cells of the project libraries in one tree, what each instantiates, the digests of their hierarchies."""
 
@@ -667,15 +680,15 @@ class _Hierarchy:
                  parser: _Parser):
         self.libs, self.read, self.parser = libs, read, parser
         self.lib_of = {d: n for n, d in libs.items()}
-        self.files = {p: o for p, o in files.items() if posixpath.dirname(p) in self.lib_of}
+        self.files: dict[str, str] = {}
         self.cells: dict[Cell, dict[str, str]] = {}            # cell -> {view suffix: path}
-        for p in self.files:
-            d, name = posixpath.split(p)
-            suffix = next((s for s in VIEWS if name.endswith(s) and len(name) > len(s)), None)
-            if suffix is None or name.startswith("."):
+        for p, o in files.items():                             # <lib dir>/<cell>/<cell><suffix> (cellpath.cell_of)
+            folder, name = posixpath.split(p)
+            d = posixpath.dirname(folder)
+            if d not in self.lib_of or (cs := _cell_of(posixpath.basename(folder), name, VIEWS)) is None:
                 continue
-            cell = layoutstore.cell_name(Path(name)) if suffix == layoutstore.SUFFIX else name[:-len(suffix)]
-            self.cells.setdefault((self.lib_of[d], cell), {})[suffix] = p
+            self.files[p] = o
+            self.cells.setdefault((self.lib_of[d], cs[0]), {})[cs[1]] = p
         self._kids: dict[Cell, list[Cell]] = {}
         self.digest: dict[Cell, str] = {}
         for c in sorted(self.cells):
@@ -699,21 +712,27 @@ class _Hierarchy:
 
     def _layout_cell(self, lib: str, name: str) -> Cell | None:
         """A ghost cell's definition: its cell file in the same library, else in the first library that has one."""
-        f = layoutstore.file_name(name)
+        try:
+            f = cellpath.cell_rel(name, layoutstore.SUFFIX)
+        except (ValueError, UnicodeError):
+            return None
         return next(((n, name) for n in dict.fromkeys([lib, *self.libs])
                      if posixpath.join(self.libs[n], f) in self.files), None)
 
     def _symbol_cell(self, sch_dir: str, sym: str) -> Cell | None:
-        """The project cell an instance's symbol is, looked up like xschem.SymbolResolver.find (None: not ours)."""
+        """The project cell an instance's symbol is, looked up like xschem.SymbolResolver.find (the schematic's folder,
+        then the libraries' parents, where `<lib>/<cell>/<cell>.sym` resolves; None: not ours)."""
         if not sym or os.path.isabs(sym):
             return None
-        dirs = [sch_dir, *(posixpath.dirname(d) for d in self.libs.values()), *self.libs.values()]
+        dirs = [sch_dir, *dict.fromkeys(posixpath.dirname(d) for d in self.libs.values())]
         for name in ([sym] if sym.endswith((".sym", ".sch")) else [sym, f"{sym}.sym"]):
             for d in dirs:
                 p = posixpath.normpath(posixpath.join(d, name))
                 if p in self.files:
-                    lib = self.lib_of.get(posixpath.dirname(p))
-                    return (lib, posixpath.basename(p).rsplit(".", 1)[0]) if lib else None
+                    folder, fname = posixpath.split(p)
+                    lib = self.lib_of.get(posixpath.dirname(folder))
+                    cs = _cell_of(posixpath.basename(folder), fname, (".sym", ".sch")) if lib else None
+                    return (lib, cs[0]) if cs else None
         return None
 
     def _visit(self, c: Cell, stack: tuple[Cell, ...]) -> str:
@@ -931,6 +950,7 @@ def merge_check(project_dir: str | Path, commit: str | None = None) -> dict:
             if meta is None:
                 raise ValueError(f"no project.json in {d} (merge-check takes a project directory)")
             try:
+                folders = (json.loads(meta).get("format") or 1) >= 4     # cell folders (store/cellmigrate.py)
                 libs = _libraries(json.loads(meta), repo.prefix)
             except (ValueError, AttributeError) as e:
                 raise ValueError(f"project.json cannot be read ({e}); resolve it first") from e
@@ -942,8 +962,17 @@ def merge_check(project_dir: str | Path, commit: str | None = None) -> dict:
             hs = [tree(f) for f in trees]
             if merged is None:
                 hm = _Hierarchy(repo.worktree(libs.values()), lambda p: (repo.top / p).read_bytes(), libs, parser)
+                flat = [posixpath.join(d, f.name) for d in libs.values() for f in cellpath.flat_files(repo.top / d)]
             else:
                 hm = tree(m_files)
+                flat = sorted(p for p in m_files if posixpath.dirname(p) in set(libs.values())
+                              and cellpath.flat_cell_of(posixpath.basename(p)) is not None)
+        # a cell file at the top of a library (a branch made before the cell folders, an older Undine's commit): no
+        # reader takes it, so it is neither verified here nor part of its parents' hierarchies; said, with the fix
+        if folders:
+            warnings += [{"path": p, "warning": "a cell file at the top of its library (the layout before cell "
+                          "folders): Undine does not read it, and it is not among the cells to verify; `python -m "
+                          "undine migrate PROJECT` moves it into its cell folder"} for p in flat]
         names = ["ours", "theirs"] if len(hs) == 2 else ["ours", *(f"parent {i}" for i in range(2, len(hs) + 1))]
         sides = list(zip(names, hs))
         verify = [{"lib": c[0], "cell": c[1], **dict(zip(("why", "reason"), _why(c, hm, sides)))}

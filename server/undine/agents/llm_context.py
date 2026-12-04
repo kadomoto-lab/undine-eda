@@ -26,7 +26,7 @@ Answer in the language the user writes in. Be concise and precise; use device na
 def revision(srv, project: str, lib: str, cell: str) -> str:
     """A short id of the design state: schematic file hash + last layout operation. Changes whenever either changes."""
     prj = srv.project(project)
-    p = prj.library(lib).path / f"{cell}.sch"
+    p = prj.library(lib).cell_path(cell, ".sch")
     s = oplog.sha(p.read_bytes().hex())[:8] if p.is_file() else "-"
     recs = srv.oplog(project, lib).read(view="layout", limit=1)
     return f"{s}.{recs[-1]['seq'] if recs else 0}"
@@ -61,7 +61,7 @@ def build(srv, project: str, ctx: dict) -> tuple[str, dict]:
              f"project: {project.split('~')[0]}  (PDK {prj.pdk.id if prj.pdk else 'none'})",
              f"cell: {lib}/{cell}   view the user is looking at: {view}   revision: {ctx.get('revision')}"]
     included: dict = {"cell": f"{lib}/{cell}", "view": view, "objects": [], "sections": []}
-    sch_path = prj.library(lib).path / f"{cell}.sch"
+    sch_path = prj.library(lib).cell_path(cell, ".sch")
     conn = None
     resolver = xschem.SymbolResolver(prj.symbol_paths())
     if sch_path.is_file():
@@ -255,7 +255,7 @@ def _layout_note(srv, project, lib, cell, inst, lines):
 def _symbol_findings(prj, lib, cell) -> list[str]:
     """How the cell's symbol differs from its schematic's ports (symbolcheck), as lines; none when it matches."""
     from undine.schematics import symbolcheck
-    if not (prj.library(lib).path / f"{cell}.sym").is_file():
+    if not prj.library(lib).cell_path(cell, ".sym").is_file():
         return []
     try:
         cmp = symbolcheck.compare(symbolcheck.capture(prj, lib, cell))

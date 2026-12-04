@@ -775,6 +775,9 @@ def main() -> None:
     st.add_parser("gc", help="remove the trees and objects no project here locks or installs").add_argument(
         "--dry-run", action="store_true", help="report only")
     sub.add_parser("doctor")
+    mg = sub.add_parser("migrate", help="convert a project to the current format now (project format 4: one folder "
+                                        "per cell), saying what moved; refused while a changeset is open")
+    mg.add_argument("project")
     sp = sub.add_parser("set-pdk")
     sp.add_argument("project")
     sp.add_argument("pdk")
@@ -914,6 +917,22 @@ def main() -> None:
         raise SystemExit(pdk_command(args, store, pdks))
     elif args.cmd == "store":
         raise SystemExit(store_command(args, store.root))
+    elif args.cmd == "migrate":
+        from undine.store import cellmigrate
+        from undine.store.project import Project, check_name
+
+        check_name(args.project)
+        path = store.root / args.project
+        if not (path / "project.json").is_file():
+            print(f"error: no project {args.project}")
+            raise SystemExit(1)
+        try:
+            rep = Project(path, pdks, migrate=False).migrate()
+        except cellmigrate.MigrationRefused as e:
+            print(f"error: {e}")
+            raise SystemExit(1)
+        for line in rep.lines():
+            print(line)
     elif args.cmd == "set-pdk":
         from undine.pdks.compat import IncompatiblePdk
 

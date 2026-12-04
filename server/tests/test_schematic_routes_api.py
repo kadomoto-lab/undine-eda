@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from undine.schematics import schematic, xschem  # noqa: E402
 from undine.server.api import create_app  # noqa: E402
 import test_changeset as tc  # noqa: E402
@@ -17,11 +18,11 @@ import test_changeset as tc  # noqa: E402
 def design():
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l").path
-    (lib / "r.sym").write_text(tc.R_SYM + 'B 4 -10 -15 10 15 {}\nL 4 0 -30 0 -15 {}\nL 4 0 15 0 30 {}\n')
-    f = xschem.parse((lib / "top.sch").read_text())
-    f.comps += [xschem.XComp("r.sym", 160, 0, 0, 0, {"name": "R2", "value": "2k"}),
-                xschem.XComp("r.sym", 80, -30, 0, 0, {"name": "R3", "value": "3k"})]
-    (lib / "top.sch").write_text(xschem.dump(f))
+    (lib / "r" / "r.sym").write_text(tc.R_SYM + 'B 4 -10 -15 10 15 {}\nL 4 0 -30 0 -15 {}\nL 4 0 15 0 30 {}\n')
+    f = xschem.parse((lib / "top" / "top.sch").read_text())
+    f.comps += [xschem.XComp("l/r/r.sym", 160, 0, 0, 0, {"name": "R2", "value": "2k"}),
+                xschem.XComp("l/r/r.sym", 80, -30, 0, 0, {"name": "R3", "value": "3k"})]
+    (lib / "top" / "top.sch").write_text(xschem.dump(f))
     try:
         with TestClient(create_app(srv, None)) as client:
             yield srv, cs, client
@@ -165,11 +166,11 @@ def test_move_preview_in_proposal_does_not_modify_either_version(design):
 def test_wire_label_follows_in_preview_commit_and_undo_inside_proposal(design, selection):
     srv, cs, client = design
     original = srv.editor("p", "l", "top", "schematic")
-    (original.path.parent / "label.sym").write_text(
+    cellfiles.at(original.path.parent.parent, "label.sym").write_text(     # a cell of the library, l/label
         'v {}\nK {type=label\ntemplate="name=p1 lab=signal"}\n'
         'B 5 -2 -2 2 2 {name=P}\nT {@lab} 0 -10 0 0 0.3 0.3 {}\n')
     original.add_wire(0, 30, 160, 30)
-    original.add_instance("label.sym", 60, 30, props={"name": "marker", "lab": "signal"})
+    original.add_instance("l/label/label.sym", 60, 30, props={"name": "marker", "lab": "signal"})
     real_before = original.path.read_bytes()
     proposal = cs.create("p", "Move a labelled connection")
     pv = proposal["preview"]

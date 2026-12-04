@@ -17,6 +17,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.store import cas, deps, gitsrc  # noqa: E402
 from undine.store.project import ProjectStore  # noqa: E402
@@ -51,15 +52,17 @@ def _git(d: Path, *a: str) -> str:
 def _repo(d: Path) -> Path:
     """lib/ with two cells, tagged v1; v2 changes one of them and keeps the other."""
     (d / "lib" / "sub").mkdir(parents=True)
-    (d / "lib" / "keep.sym").write_text("v {}\nK {type=subcircuit}\n")
-    (d / "lib" / "change.sch").write_text("v {}\nC {res.sym} 0 0 0 0 {name=R1 value=1k}\n")
+    for cell in ("keep", "change"):                                         # one folder per cell
+        (d / "lib" / cell).mkdir()
+    (d / "lib" / "keep" / "keep.sym").write_text("v {}\nK {type=subcircuit}\n")
+    (d / "lib" / "change" / "change.sch").write_text("v {}\nC {res.sym} 0 0 0 0 {name=R1 value=1k}\n")
     (d / "lib" / "sub" / "notes.txt").write_text("one level down\n")
     (d / "README").write_text("not part of the library\n")
     _git(d, "init", "-q")
     _git(d, "add", "-A")
     _git(d, "commit", "-qm", "v1")
     _git(d, "tag", "v1")
-    (d / "lib" / "change.sch").write_text("v {}\nC {res.sym} 0 0 0 0 {name=R1 value=2k}\n")
+    (d / "lib" / "change" / "change.sch").write_text("v {}\nC {res.sym} 0 0 0 0 {name=R1 value=2k}\n")
     _git(d, "commit", "-qam", "v2")
     _git(d, "tag", "v2")
     return d
@@ -300,7 +303,7 @@ def test_a_format_2_lock_gets_trees_from_update_and_sync_never_converts_an_entry
     entry = deps.read_lock(prj.path)["libraries"]["ip"]
     assert set(entry) == {"git", "rev", "subdir", "commit", "tree"} and entry["tree"].startswith("sha256:")
     files = cas.read_tree(entry["tree"])
-    assert set(files) == {"keep.sym", "change.sch", "sub/notes.txt"} and cas.tree_hash(files) == entry["tree"]
+    assert set(files) == {"keep/keep.sym", "change/change.sch", "sub/notes.txt"} and cas.tree_hash(files) == entry["tree"]
     assert deps.installed(prj.path, "ip")["tree"] == entry["tree"]
     deps.add(store.get("p"), "ip2", str(repo), "v1", "lib")
     assert "tree" in deps.read_lock(prj.path)["libraries"]["ip2"]
@@ -313,12 +316,12 @@ def test_update_keeps_the_inode_of_an_unchanged_file(tmp_path):
     store, prj = _project(tmp_path)
     deps.add(prj, "ip", str(repo), "v1", "lib")
     d = deps.dep_dir(prj.path, "ip")
-    ino = (d / "keep.sym").stat().st_ino
+    ino = (d / "keep" / "keep.sym").stat().st_ino
     rep = deps.update(store.get("p"), "ip", "v2")
-    assert rep["changed"] == {"added": [], "removed": [], "modified": ["change.sch"]}
+    assert rep["changed"] == {"added": [], "removed": [], "modified": ["change/change.sch"]}
     files = cas.read_archive_tree(deps.read_lock(prj.path)["libraries"]["ip"]["sha"])
-    assert (d / "keep.sym").stat().st_ino == ino == cas.object_path(files["keep.sym"][1]).stat().st_ino
-    assert (d / "change.sch").stat().st_ino == cas.object_path(files["change.sch"][1]).stat().st_ino != ino
+    assert (d / "keep" / "keep.sym").stat().st_ino == ino == cas.object_path(files["keep/keep.sym"][1]).stat().st_ino
+    assert (d / "change" / "change.sch").stat().st_ino == cas.object_path(files["change/change.sch"][1]).stat().st_ino != ino
 
 
 def test_installed_files_are_read_only_links_or_with_store_link_copy_copies(tmp_path, monkeypatch):
@@ -349,13 +352,13 @@ def test_a_file_edited_in_place_is_reported_and_sync_mends_it_and_the_store(tmp_
     d = deps.dep_dir(prj.path, "ip")
     entry = deps.read_lock(prj.path)["libraries"]["ip"]
     files = cas.read_tree(entry["tree"]) if fmt == 2 else cas.read_archive_tree(entry["sha"])
-    hex = files["keep.sym"][1]
-    (d / "keep.sym").chmod(0o644)                                            # the store's inode too
-    (d / "keep.sym").write_text("edited\n")
+    hex = files["keep/keep.sym"][1]
+    (d / "keep" / "keep.sym").chmod(0o644)                                            # the store's inode too
+    (d / "keep" / "keep.sym").write_text("edited\n")
     assert not cas.check_object(hex)
     assert "library ip: modified" in deps.status(store.get("p"))["issues"]
     assert [x["action"] for x in deps.sync(store.get("p"))] == ["installed"]
-    assert cas.check_object(hex) and (d / "keep.sym").stat().st_ino == cas.object_path(hex).stat().st_ino
+    assert cas.check_object(hex) and (d / "keep" / "keep.sym").stat().st_ino == cas.object_path(hex).stat().st_ino
     assert deps.status(store.get("p"))["ok"]
 
 
@@ -480,7 +483,7 @@ def test_the_store_lists_the_project_and_its_locked_and_installed_trees(tmp_path
 def _exec_repo(d: Path) -> Path:
     """lib/ with a cell and an executable script (git mode 100755), tagged v1."""
     (d / "lib").mkdir(parents=True)
-    (d / "lib" / "cell.sym").write_text("v {}\n")
+    cellfiles.at(d / "lib", "cell.sym").write_text("v {}\n")
     (d / "lib" / "run.sh").write_text("#!/bin/sh\necho run\n")
     (d / "lib" / "run.sh").chmod(0o755)
     (d / "lib" / "tool").write_text("not a script, still executable\n")
@@ -513,7 +516,7 @@ def test_a_tree_with_an_executable_file_is_ok_and_seeded_without_the_stores_reco
 def test_a_script_is_found_by_its_shebang_when_the_marker_has_no_modes(tmp_path, monkeypatch):
     repo = tmp_path / "src"
     (repo / "lib").mkdir(parents=True)
-    (repo / "lib" / "cell.sym").write_text("v {}\n")
+    cellfiles.at(repo / "lib", "cell.sym").write_text("v {}\n")
     (repo / "lib" / "run.sh").write_text("#!/bin/sh\necho run\n")
     (repo / "lib" / "run.sh").chmod(0o755)
     _git(repo, "init", "-q")

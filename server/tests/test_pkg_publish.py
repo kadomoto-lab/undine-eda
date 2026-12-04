@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_pkg_index import SYM, World, _commit, _git, _project, _tools_here  # noqa: E402,F401
 from undine import pkgcli  # noqa: E402
-from undine.store import cas, checkreport, deps, gitsrc, pkgsource  # noqa: E402
+from undine.store import cas, cellpath, checkreport, deps, gitsrc, pkgsource  # noqa: E402
 from undine.store import index as ix  # noqa: E402
 from undine.store import manifest as mf  # noqa: E402
 from undine.store.project import ProjectStore  # noqa: E402
@@ -54,7 +54,10 @@ def _library(tmp_path: Path, cells: dict[str, str] | None = None, lib: str = "an
     _pin_pdk(prj)
     d = prj.create_library(lib).path
     for name, text in (cells or {"inv.sch": _sch("devices/res.sym"), "inv.sym": SYM, "unit.sch": _sch()}).items():
-        (d / name).write_text(text)
+        cs = cellpath.flat_cell_of(name)            # a cell's file goes into its folder: inv.sch -> inv/inv.sch
+        f = cellpath.cell_file(d, *cs) if cs is not None else d / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
     _git(prj.path, "init", "-q")
     _git(prj.path, "remote", "add", "origin", "https://example.org/me/analog_ip.git")
     (prj.path / ".gitignore").write_text(".undine/\n")
@@ -77,7 +80,7 @@ def _basic(name="analog_ip", version="1.0.0", repository=None, more="") -> str:
     repo = f'repository = "{repository}"\n' if repository else ""
     return (f'[package]\nname = "{name}"\nversion = "{version}"\nlicense = "Apache-2.0"\n{repo}'
             f'[pdk]\nfamily = "sky130"\nvariants = ["sky130A"]\ncommits = ["{PDK_COMMIT}"]\n'
-            f'built_with = "{PDK_COMMIT}"\n[exports]\ncells = ["inv"]\n[files]\ninclude = ["*.sch", "*.sym"]\n{more}')
+            f'built_with = "{PDK_COMMIT}"\n[exports]\ncells = ["inv"]\n[files]\ninclude = ["*/*.sch", "*/*.sym"]\n{more}')
 
 
 # ------------------------------------------------------------------ pkg init
@@ -88,8 +91,8 @@ def test_init_writes_a_manifest_that_parses_and_names_the_project_pdk_commit(tmp
     w.default()
     w.publish("bias_gen", "0.3.2", cells=["bias_gen_cell"])
     store, prj, d = _library(tmp_path, {"inv.sym": SYM, "comp.sym": SYM, "unit.sch": _sch(),
-                                        "inv.sch": _sch("bias/bias_gen_cell.sym", "devices/res.sym",
-                                                        "sar/sar_cell.sym", "analog_ip/unit.sym")})
+                                        "inv.sch": _sch("bias/bias_gen_cell/bias_gen_cell.sym", "devices/res.sym",
+                                                        "sar/sar_cell/sar_cell.sym", "analog_ip/unit/unit.sym")})
     deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
     _pin_pdk(prj)
     prj = store.get("p")
@@ -155,7 +158,7 @@ def test_tag_name_v_version_in_a_repository_of_two_packages(tmp_path, capsys):
     assert pkgsource.tag_of(src) == "v1.0.0"
     assert pkgsource.at_tag(src)[0] == "v1.0.0"
     other = prj.create_library("bias_gen").path
-    (other / "b.sym").write_text(SYM)
+    cellpath.ensure_dir(other, "b").joinpath("b.sym").write_text(SYM)
     _manifest(other, '[package]\nname = "bias_gen"\nversion = "0.3.0"\n')
     _release(prj)
     src = pkgsource.locate(str(d), store)
@@ -179,15 +182,15 @@ def test_pack_refuses_a_dirty_package_or_a_head_that_is_not_the_tag(tmp_path, ca
     (prj.path / "notes.txt").write_text("x")
     assert _cli(store, "pack", str(d)) == 0
     capsys.readouterr()
-    (d / "inv.sym").write_text(SYM + "* edited\n")
+    (d / "inv" / "inv.sym").write_text(SYM + "* edited\n")
     assert _cli(store, "pack", str(d)) == 1
-    assert "uncommitted changes under libs/analog_ip: libs/analog_ip/inv.sym: commit them" in capsys.readouterr().out
-    _git(prj.path, "checkout", "--", "libs/analog_ip/inv.sym")
+    assert "uncommitted changes under libs/analog_ip: libs/analog_ip/inv/inv.sym: commit them" in capsys.readouterr().out
+    _git(prj.path, "checkout", "--", "libs/analog_ip/inv/inv.sym")
     (d / "scratch.txt").write_text("x")                                      # untracked, not even in the include set
     assert _cli(store, "pack", str(d)) == 1
     assert "libs/analog_ip/scratch.txt" in capsys.readouterr().out
     (d / "scratch.txt").unlink()
-    (d / "inv.sym").write_text(SYM + "* fixed\n")
+    (d / "inv" / "inv.sym").write_text(SYM + "* fixed\n")
     _release(prj)
     assert _cli(store, "pack", str(d)) == 1
     assert "tag v1.0.0 is " in capsys.readouterr().out
@@ -220,7 +223,7 @@ def test_pack_prints_a_line_parse_line_accepts_with_the_tree_blob_tree_gives(tmp
         files = gitsrc.blob_tree(str(prj.path), commit, "libs/analog_ip", "include")
     assert (line.name, str(line.vers), line.git, line.subdir, line.commit) == ("analog_ip", "1.0.0", str(prj.path),
                                                                                "libs/analog_ip", commit)
-    assert line.tree == cas.tree_hash(files) and set(files) == {"inv.sch", "inv.sym", mf.MANIFEST}
+    assert line.tree == cas.tree_hash(files) and set(files) == {"inv/inv.sch", "inv/inv.sym", mf.MANIFEST}
     assert line.size == sum((d / p).stat().st_size for p in files)
     assert line.pdk == {"family": "sky130", "variants": ["sky130A"], "commits": [PDK_COMMIT], "built_with": PDK_COMMIT}
     assert [(x.local, str(x.req), x.index) for x in line.deps] == [("sar", "^1.2", None),
@@ -279,7 +282,7 @@ def test_check_no_run_writes_the_report_under_the_project_bound_to_the_commit_an
     w = World(tmp_path)
     w.default()
     w.publish("bias_gen", "0.3.2", cells=["bias_gen_cell"])
-    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell.sym", "devices/res.sym"),
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell/bias_gen_cell.sym", "devices/res.sym"),
                                         "inv.sym": SYM, "inv.oas": "oas", "unit_cap.oas": "oas"})
     deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
     _pin_pdk(prj)
@@ -287,7 +290,7 @@ def test_check_no_run_writes_the_report_under_the_project_bound_to_the_commit_an
         '[dependencies]\nbias = { package = "bias_gen", version = "^0.3" }\n'
         '[checks]\ndrc = { deck = "sky130A_mr.drc", options = { density = false } }\n'
         'waive = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell: clean once arrayed" }]\n'))
-              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+              .replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", "*/*.oas"]'))
     commit = _release(prj, tag="v1.0.0")
     assert _cli(store, "check", str(d), "--no-run") == 1                     # not run: it cannot pass
     out = capsys.readouterr().out
@@ -346,9 +349,9 @@ def test_a_file_over_the_limit_and_a_git_dependency_are_problems(tmp_path, monke
     monkeypatch.setenv("UNDINE_PKG_FILE_MAX", "1000")
     assert _cli(store, "check", str(d), "--no-run") == 1
     rep = _report_of(prj)
-    assert _problems(rep, "files") == [f"big.sch: {(d / 'big.sch').stat().st_size} bytes, more than the 1000 a package "
+    assert _problems(rep, "files") == [f"big/big.sch: {(d / 'big' / 'big.sch').stat().st_size} bytes, more than the 1000 a package "
                                        "file may have (UNDINE_PKG_FILE_MAX)"]
-    assert rep["files"]["largest"]["path"] == "big.sch" and rep["files"]["limit"] == 1000
+    assert rep["files"]["largest"]["path"] == "big/big.sch" and rep["files"]["limit"] == 1000
     assert _problems(rep, "dependencies") == ["sar is a git dependency: a published package depends only on packages "
                                               "from an index: publish it to one and name it by version"]
     assert _problems(rep, "license")[0].startswith("'Apache 2.0' is not an SPDX expression")
@@ -356,13 +359,13 @@ def test_a_file_over_the_limit_and_a_git_dependency_are_problems(tmp_path, monke
     _manifest(d, _basic(version="1.0.1", repository=str(prj.path)).replace(PDK_COMMIT + '"\n[exports]',
                                                                            "1" * 40 + '"\n[exports]', 1)
               .replace(f'commits = ["{PDK_COMMIT}"]', f'commits = ["{"1" * 40}"]'))
-    (d / "big.sch").unlink()
-    (d / "lfs.sch").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 9\n")
+    shutil.rmtree(d / "big")
+    cellpath.ensure_dir(d, "lfs").joinpath("lfs.sch").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 9\n")
     _release(prj, tag="v1.0.1")
     monkeypatch.delenv("UNDINE_PKG_FILE_MAX")
     assert _cli(store, "check", str(d), "--no-run") == 1
     rep = _report_of(prj, version="1.0.1")
-    assert "lfs.sch is a Git LFS pointer, not the file" in _problems(rep, "files")[0]
+    assert "lfs/lfs.sch is a Git LFS pointer, not the file" in _problems(rep, "files")[0]
     assert rep["package"]["tree"] is None and str(tmp_path) not in json.dumps(rep)
     assert _problems(rep, "pdk") == [f"the project's PDK is {PDK_COMMIT[:12]}, pdk.built_with is {'1' * 12}: check "
                                      "on the PDK the package names (set-pdk), or change built_with"]
@@ -379,8 +382,9 @@ def test_a_package_placing_an_undeclared_local_name_is_refused(tmp_path, capsys)
     w.append({"name": "bias_gen", "vers": "0.3.2", "git": str(repo), "commit": commit, "tree": cas.tree_hash(files),
               "exports": ["bias_gen_cell"]})
     store, prj, d = _library(tmp_path, {"inv.sym": SYM, "unit.sym": SYM,
-                                        "inv.sch": _sch("bias/inner.sym", "foo/x.sym", "analog_ip/unit.sym",
-                                                        "plain.sym", "ip/unit.sym")})
+                                        "inv.sch": _sch("bias/inner/inner.sym", "foo/x/x.sym",
+                                                        "analog_ip/unit/unit.sym", "plain.sym",
+                                                        "ip/unit/unit.sym")})
     deps.add(prj, "bias", None, package="bias_gen")
     _pin_pdk(prj)
     _manifest(d, _basic(name="ip", repository=str(prj.path),
@@ -405,21 +409,21 @@ def test_listing_lists_every_code_block_and_rtl_file_and_flags_the_refused(tmp_p
     (d / "rtl" / "sub").mkdir(parents=True)
     code = ('.include models.spice\n.lib /etc/passwd tt\n.control\nshell ls\npre_osdi x.osdi\nrun\n.endc\n'
             '*# echo hi\n.include $PDK_ROOT/$PDK/libs.tech/ngspice/corners/tt.spice\n')
-    (d / "tb.sch").write_text(HEAD + "C {devices/code_shown.sym} 0 0 0 0 {name=s1 value=\"" + code + "\"}\n")
-    (d / "evil.sym").write_text("v {}\nK {type=subcircuit format=\"tcleval(@x)\"}\n")
+    cellpath.ensure_dir(d, "tb").joinpath("tb.sch").write_text(HEAD + "C {devices/code_shown.sym} 0 0 0 0 {name=s1 value=\"" + code + "\"}\n")
+    cellpath.ensure_dir(d, "evil").joinpath("evil.sym").write_text("v {}\nK {type=subcircuit format=\"tcleval(@x)\"}\n")
     (d / "rtl" / "a.v").write_text('module a; initial $system("ls"); endmodule\n')
     (d / "rtl" / "sub" / "b.sv").write_text("module b; endmodule\n")
     pdk = tmp_path / "pdks" / "sky130A"
     pdk.mkdir(parents=True)
     got = trust.listing(d, allowed=[pdk], env={"PDK_ROOT": str(pdk.parent), "PDK": "sky130A"})
     rows = [(b["file"], b["kind"], b.get("path"), b["refused"]) for b in got["blocks"]]
-    assert rows == [("evil.sym", "tcl", None, True),
-                    ("tb.sch", "include", "models.spice", False), ("tb.sch", "lib", "/etc/passwd", True),
-                    ("tb.sch", "control", None, True), ("tb.sch", "control_line", None, True),
-                    ("tb.sch", "include", "$PDK_ROOT/$PDK/libs.tech/ngspice/corners/tt.spice", False)]
+    assert rows == [("evil/evil.sym", "tcl", None, True),
+                    ("tb/tb.sch", "include", "models.spice", False), ("tb/tb.sch", "lib", "/etc/passwd", True),
+                    ("tb/tb.sch", "control", None, True), ("tb/tb.sch", "control_line", None, True),
+                    ("tb/tb.sch", "include", "$PDK_ROOT/$PDK/libs.tech/ngspice/corners/tt.spice", False)]
     control = next(b for b in got["blocks"] if b["kind"] == "control")
     assert control["commands"] == ["shell", "pre_osdi", "run"] and control["cell"] == "tb"
-    assert control["where"] == "tb.sch s1 value"
+    assert control["where"] == "tb/tb.sch s1 value"
     assert got["rtl"] == [{"path": "rtl/a.v", "refused": True, "findings": [
                               {"kind": "rtl_system", "line": 1, "text": 'module a; initial $system("ls"); endmodule'}]},
                           {"path": "rtl/sub/b.sv", "refused": False, "findings": []}]
@@ -495,11 +499,11 @@ def test_listing_reports_a_value_it_cannot_scan_as_unparsed_and_goes_on(tmp_path
     from undine.store import trust
     d = tmp_path / "lib"
     d.mkdir()
-    (d / "a.netlist.yaml").write_text(json.dumps({"instances": {"x1": {"props": {
+    cellpath.ensure_dir(d, "a").joinpath("a.netlist.yaml").write_text(json.dumps({"instances": {"x1": {"props": {
         "value": ".include /a\x00b", "model": "file=/x\x00y"}}, "x2": {"props": {"value": ".include ok.spice"}}}}))
     got = trust.listing(d)
     rows = [(b["where"], b["kind"], b["refused"]) for b in got["blocks"]]
-    assert ("a.netlist.yaml x1 value", "unparsed", True) in rows and ("a.netlist.yaml x2 value", "include", False) \
+    assert ("a/a.netlist.yaml x1 value", "unparsed", True) in rows and ("a/a.netlist.yaml x2 value", "include", False) \
         in rows
 
 
@@ -511,8 +515,8 @@ def test_a_relative_root_does_not_scrub_names_from_the_report(tmp_path, monkeypa
     deps.write_lock(prj.path, {**deps.read_lock(prj.path), "format": 2, "pdk": None})
     _pin_pdk(prj)
     d = prj.create_library("amp_lib").path
-    (d / "inv.sch").write_text(_sch())
-    (d / "inv.sym").write_text(SYM)
+    cellpath.ensure_dir(d, "inv").joinpath("inv.sch").write_text(_sch())
+    (d / "inv" / "inv.sym").write_text(SYM)
     _git(prj.path, "init", "-q")
     (prj.path / ".gitignore").write_text(".undine/\n")
     _manifest(d, _basic(name="amp_lib", repository=str(prj.path.resolve())))
@@ -717,7 +721,7 @@ def test_the_passing_rule_reads_the_rows_not_the_runner(tmp_path, monkeypatch):
                                         "nosym.sch": _sch("devices/ipin.sym"), "model.sym": SYM, "pad.oas": "o",
                                         "var.oas": "o"})
     _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
-              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+              .replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", "*/*.oas"]'))
     _release(prj, tag="v1.0.0")
     drc = _done(state="done", passed=False, total=5, counted=4, deck="sky130A_mr.drc", options={}, job="k1",
                 waived=[], violations=[{"checker": "klayout", "rule": "m1.2", "count": 3},
@@ -864,7 +868,7 @@ def test_the_scratch_project_is_the_tree_at_the_tag_not_the_working_copy(tmp_pat
     from undine.checks import pkgcheck
     store, prj, d = _library(tmp_path, {"inv.sch": _sch(), "inv.sym": SYM, "unit.sch": _sch(), "notes.txt": "n",
                                         "ignored.sch": _sch()})
-    (prj.path / ".gitignore").write_text(".undine/\nlibs/analog_ip/ignored.sch\n")
+    (prj.path / ".gitignore").write_text(".undine/\nlibs/analog_ip/ignored/\n")
     _manifest(d, _basic(repository=str(prj.path)))
     commit = _release(prj, tag="v1.0.0")
     src = pkgsource.locate(str(d), store)
@@ -873,19 +877,19 @@ def test_the_scratch_project_is_the_tree_at_the_tag_not_the_working_copy(tmp_pat
     (check / "work" / "runs" / "20261128-1").mkdir(parents=True)
     (check / "work" / "runs" / "20261128-1" / "status.json").write_text("{}")
     (check / "work" / "stale.txt").write_text("from an earlier check")
-    (d / "inv.sym").write_text(SYM + "* edited, not committed\n")
-    (check / "work" / "libs" / "analog_ip").mkdir(parents=True)
-    (check / "work" / "libs" / "analog_ip" / "old.sym").write_text(SYM)
+    (d / "inv" / "inv.sym").write_text(SYM + "* edited, not committed\n")
+    (check / "work" / "libs" / "analog_ip" / "old").mkdir(parents=True)
+    (check / "work" / "libs" / "analog_ip" / "old" / "old.sym").write_text(SYM)
     sc = pkgcheck.scratch(src, tree, check, offline=True)
     lib = sc.path / "libs" / "analog_ip"
     assert sc.lib_path == lib
     assert (sc.path, sc.lib, sc.deps) == (check / "work", "analog_ip", [])
     assert {p.relative_to(lib).as_posix() for p in lib.rglob("*") if p.is_file()} == set(tree.files)
-    assert not (lib / "notes.txt").exists() and not (lib / "ignored.sch").exists()
+    assert not (lib / "notes.txt").exists() and not (lib / "ignored").exists()
     for rel, (_, hx) in tree.files.items():
         f = lib / rel
         assert hashlib.sha256(f.read_bytes()).hexdigest() == hx and f.stat().st_nlink == 1
-    assert (lib / "inv.sym").read_text() == SYM
+    assert (lib / "inv" / "inv.sym").read_text() == SYM
     meta = json.loads((sc.path / "project.json").read_text())
     assert meta["name"] == "work" and meta["libraries"] == {"analog_ip": "libs/analog_ip"}
     assert not (check / "work" / "stale.txt").exists()
@@ -898,7 +902,7 @@ def test_the_scratch_installs_the_dependency_versions_the_project_locks_from_the
     w = World(tmp_path)
     w.default()
     w.publish("bias_gen", "0.3.2", cells=["bias_gen_cell"])
-    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell.sym"), "inv.sym": SYM})
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell/bias_gen_cell.sym"), "inv.sym": SYM})
     deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
     _pin_pdk(prj)
     w.publish("bias_gen", "0.3.5", cells=["bias_gen_cell"])                  # newer: the index's, not the lock's
@@ -915,7 +919,7 @@ def test_the_scratch_installs_the_dependency_versions_the_project_locks_from_the
     locked = deps.read_lock(prj.path)["libraries"]["bias"]
     assert deps.read_lock(sc.path)["libraries"] == {"bias": locked}
     assert sc.deps == [{"name": "bias", "package": "bias_gen", "version": "0.3.2", "tree": locked["tree"]}]
-    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell.sym").is_file()
+    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell" / "bias_gen_cell.sym").is_file()
     assert json.loads((sc.path / "project.json").read_text())["libraries"]["bias"] == \
         store.get("p").library_specs()["bias"]
     _manifest(d, _basic(repository=str(prj.path), more='[dependencies]\n'
@@ -984,10 +988,10 @@ def test_an_intent_whose_specs_are_not_published_is_a_problem(tmp_path, capsys):
     _release(prj, tag="v1.0.0")
     assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
     rep = _report_of(prj)
-    assert _problems(rep, "specs") == ["its intent has specs (s1) the published files lack: inv.intent.yaml is not in "
-                                       "[files].include; add *.intent.yaml to it (a spec is the contract)"]
+    assert _problems(rep, "specs") == ["its intent has specs (s1) the published files lack: inv/inv.intent.yaml is "
+                                       "not in [files].include; add */*.intent.yaml to it (a spec is the contract)"]
     _manifest(d, _basic(version="1.0.1", repository=str(prj.path)).replace(
-        'include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.intent.yaml"]').replace(
+        'include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", "*/*.intent.yaml"]').replace(
         'cells = ["inv"]', 'cells = ["inv", "tb_inv"]'))
     _release(prj, tag="v1.0.1")
     assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
@@ -1028,7 +1032,7 @@ def test_a_package_named_runs_gets_no_files_of_the_jobs_directory(tmp_path):
     (check / "work" / "runs" / "amp.sym").write_text(SYM)                # what an earlier check left there
     sc = pkgcheck.scratch(src, tree, check, offline=True)
     assert sc.lib_path == check / "work" / "libs" / "runs"
-    assert {p.name for p in sc.lib_path.iterdir()} == set(tree.files)
+    assert {p.relative_to(sc.lib_path).as_posix() for p in sc.lib_path.rglob("*") if p.is_file()} == set(tree.files)
     from undine.store.project import Project
     assert Project(sc.path, {}).library("runs").path == sc.lib_path
 
@@ -1039,7 +1043,7 @@ def test_the_scratch_installs_a_dependencys_dependency_the_project_also_declares
     w.default()
     w.publish("sar_common", "1.0.0")
     w.publish("bias_gen", "0.3.2", [{"name": "sar_common", "req": "^1.0"}], cells=["bias_gen_cell"])
-    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell.sym"), "inv.sym": SYM})
+    store, prj, d = _library(tmp_path, {"inv.sch": _sch("bias/bias_gen_cell/bias_gen_cell.sym"), "inv.sym": SYM})
     deps.add(prj, "sar_common", None, package="sar_common", version="^1.0")
     deps.add(prj, "bias", None, package="bias_gen", version="~0.3")
     _pin_pdk(prj)
@@ -1058,7 +1062,7 @@ def test_the_scratch_installs_a_dependencys_dependency_the_project_also_declares
     assert set(lock["libraries"]) == {"bias"} and set(lock["packages"]) == {"sar_common"}
     assert lock["packages"]["sar_common"]["names"] == ["sar_common"]
     assert lock["packages"]["sar_common"]["tree"] == deps.read_lock(prj.path)["libraries"]["sar_common"]["tree"]
-    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell.sym").is_file()
+    assert (sc.path / ".undine" / "deps" / "bias" / "bias_gen_cell" / "bias_gen_cell.sym").is_file()
     assert (sc.path / ".undine" / "deps" / "sar_common").is_dir()
     assert [x["name"] for x in sc.deps] == ["bias"]
 
@@ -1086,7 +1090,7 @@ def test_a_generated_layout_with_other_views_or_exported_is_checked_and_no_run_k
     store, prj, d = _library(tmp_path, {"mimcap.sch": _sch("devices/iopin.sym"), "mimcap.sym": SYM})
     _layouts(d, ["var", "mimcap"], ["pad"])
     _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
-              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+              .replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", "*/*.oas"]'))
     _release(prj, tag="v1.0.0")
     assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
     rep = _report_of(prj)
@@ -1147,7 +1151,7 @@ def test_a_layout_only_cell_another_cell_places_is_checked_inside_it_and_no_run_
     store, prj, d = _library(tmp_path, {"mac.sch": _sch("devices/iopin.sym"), "mac.sym": SYM})
     _hierarchy(d, {"mac": ["sc_inv", "sc_tap"], "sc_inv": ["sc_leaf"], "lone": []})
     _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
-              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.oas"]'))
+              .replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", "*/*.oas"]'))
     _release(prj, tag="v1.0.0")
     assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
     rep = _report_of(prj)
@@ -1215,8 +1219,8 @@ def test_only_a_parent_of_the_package_that_is_checked_makes_a_cell_placed(tmp_pa
     _hierarchy(d, {"tb_top": ["sc_tb"], "unused_var": ["sc_dead"], "mac": ["used_var"], "used_var": ["sc_deep"]},
                meta=("unused_var", "used_var"))
     _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
-              .replace('include = ["*.sch", "*.sym"]',
-                       'include = ["mac.oas", "unused_var.oas", "used_var.oas", "sc_*.oas"]'))
+              .replace('include = ["*/*.sch", "*/*.sym"]',
+                       'include = ["mac/mac.oas", "unused_var/unused_var.oas", "used_var/used_var.oas", "sc_*/sc_*.oas"]'))
     _release(prj, tag="v1.0.0")
     assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
     rep = _report_of(prj)
@@ -1242,7 +1246,7 @@ def test_a_waiver_of_a_cell_checked_inside_its_parents_is_warned_of_and_listed_a
     store, prj, d = _library(tmp_path, {})
     _hierarchy(d, {"mac": ["sc_inv", "var"]}, meta=("var",))
     _manifest(d, _basic(repository=str(prj.path)).replace('[exports]\ncells = ["inv"]\n', "")
-              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.oas"]')
+              .replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.oas"]')
               + '[checks]\nwaive = [{ cell = "sc_inv", rules = ["LU.2", "LU.3"], reason = "taps in the rows" },\n'
                 '         { cell = "var", rules = ["m1.2"], reason = "x" }]\n')
     _release(prj, tag="v1.0.0")
@@ -1283,7 +1287,7 @@ def test_a_spec_naming_a_cell_with_a_symbol_or_of_another_library_keeps_its_chec
                                         "amp.sch": _sch("devices/ipin.sym"),
                                         "tb_inv.sch": _sch("devices/ipin.sym")})
     _manifest(d, _basic(repository=str(prj.path)).replace('cells = ["inv"]', 'cells = ["inv", "buf", "amp", "tb_inv"]')
-              .replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", "*.intent.yaml"]'))
+              .replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", "*/*.intent.yaml"]'))
     _release(prj, tag="v1.0.0")
     assert _cli(store, "check", str(d), "--no-run", "--offline") == 1
     rep = _report_of(prj)

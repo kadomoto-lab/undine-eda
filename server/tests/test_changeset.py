@@ -10,6 +10,7 @@ import pytest  # noqa: E402
 from undine.layouts import layoutstore  # noqa: E402
 from undine.schematics import xschem
 from undine.server.api import Server  # noqa: E402
+from undine.store import cellpath  # noqa: E402
 from undine.store.changeset import ChangesetError, Changesets, MergeConflict  # noqa: E402
 
 R_SYM = 'v {}\nK {type=resistor\nformat="@name @pinlist @value"\ntemplate="name=R1 value=1k"}\n' \
@@ -21,10 +22,10 @@ def setup():
     srv = Server(root, {}, [root])
     prj = srv.store.create("p")
     lib = prj.create_library("l")
-    (lib.path / "r.sym").write_text(R_SYM)
+    cellpath.ensure_dir(lib.path, "r").joinpath("r.sym").write_text(R_SYM)
     sch = xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    sch.comps = [xschem.XComp("r.sym", 0, 0, 0, 0, {"name": "R1", "value": "1k"})]
-    (lib.path / "top.sch").write_text(xschem.dump(sch))
+    sch.comps = [xschem.XComp("l/r/r.sym", 0, 0, 0, 0, {"name": "R1", "value": "1k"})]
+    cellpath.ensure_dir(lib.path, "top").joinpath("top.sch").write_text(xschem.dump(sch))
     ly = kdb.Layout()
     ly.create_cell("top")
     layoutstore.write(lib.path, ly, {})
@@ -74,7 +75,7 @@ def test_conflicts_and_discard():
     with pytest.raises(MergeConflict, match="conflict") as e:
         cs.apply("p", b["id"])                                      # B was made against R1=1k, which A changed
     # the three-way merge of the schematic conflicts on R1's value (apply is a merge: a conflict names its files)
-    assert any(f["path"] == "libs/l/top.sch" and f["kind"] == "schematic" for f in e.value.files)
+    assert any(f["path"] == "libs/l/top/top.sch" and f["kind"] == "schematic" for f in e.value.files)
     assert value(srv) == "2k" and cs.get("p", b["id"])["status"] == "open"   # nothing half-applied
     cs.revert("p", a["id"])
     assert value(srv) == "1k"

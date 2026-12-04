@@ -195,7 +195,7 @@ def test_agent_continues_after_persons_fetch(tmp_path, remotes, nofetch, monkeyp
     assert n["text"].index("run_checks") < n["text"].index(line["git"])
     # installed in the working copy, recorded as the agent's operation the person fetched
     work = srv.project(f"p~{cid}")
-    assert (deps.dep_dir(work.path, "amp") / "amp_cell.sym").is_file()
+    assert (deps.dep_dir(work.path, "amp") / "amp_cell" / "amp_cell.sym").is_file()
     assert deps.read_lock(work.path)["libraries"]["amp"]["version"] == "1.0.0"
     assert not deps.dep_dir(srv.project("p").path, "amp").exists()          # the project as it was
     recs = [r for r in srv.oplog(f"p~{cid}", changesetmod.PROJECT_LOG).read(limit=100) if r.get("changeset") == cid]
@@ -205,8 +205,8 @@ def test_agent_continues_after_persons_fetch(tmp_path, remotes, nofetch, monkeyp
     assert _pending(c, cid) == []
     # the agent goes on: places a package cell and runs the checks
     syms = _call(me, "list_symbols", {"lib": "amp"}, tokens)
-    assert "amp/amp_cell.sym" in syms["symbols"]
-    _call(me, "add_instance", {"lib": "l", "cell": "top", "symbol": "amp/amp_cell.sym",
+    assert "amp/amp_cell/amp_cell.sym" in syms["symbols"]
+    _call(me, "add_instance", {"lib": "l", "cell": "top", "symbol": "amp/amp_cell/amp_cell.sym",
                                "reason": "the amplifier the person fetched"}, tokens)
     _quick_checks(monkeypatch)
     checks = _call(me, "run_checks", {}, tokens)
@@ -318,7 +318,7 @@ def test_a_dependency_the_store_has_is_installed_at_once(tmp_path, nofetch):
     cid = _open(me)
     out = _propose(me, name="loc", git=str(local), rev="v1", version=None)
     assert out["state"] == "installed" and out["result"]["commit"] == commit, out
-    assert (deps.dep_dir(srv.project(f"p~{cid}").path, "loc") / "buf.sym").is_file()
+    assert (deps.dep_dir(srv.project(f"p~{cid}").path, "loc") / "buf" / "buf.sym").is_file()
     assert "list_symbols lib=loc" in out["note"]
     shutil.rmtree(root, ignore_errors=True)
 
@@ -373,7 +373,7 @@ def test_restore_cancels_pending_op(tmp_path, remotes, nofetch):
     me.changeset = None
     cid3 = _open(me)
     _propose(me)
-    _call(me, "add_instance", {"lib": "l", "cell": "top", "symbol": "r.sym", "reason": "one more"})
+    _call(me, "add_instance", {"lib": "l", "cell": "top", "symbol": "l/r/r.sym", "reason": "one more"})
     [p3] = _pending(c, cid3)
     srv.leases.release(cid3, me.owner)
     assert cs.apply("p", cid3)["status"] == "applied"
@@ -429,7 +429,7 @@ def test_another_writers_lease_is_busy_and_a_second_click_only_installs(tmp_path
     nofetch.on = True                                                # the second click fetches nothing
     job = _person_fetch(c, p["plan"])
     assert job["state"] == "done" and job["result"]["state"] == "installed", job
-    assert (deps.dep_dir(srv.project(f"p~{cid}").path, "amp") / "amp_cell.sym").is_file()
+    assert (deps.dep_dir(srv.project(f"p~{cid}").path, "amp") / "amp_cell" / "amp_cell.sym").is_file()
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -1092,7 +1092,7 @@ def test_agent_rewrites_renamed_references_in_its_changeset(tmp_path):
     root, srv, cs = tr._setup(tmp_path)
     ip = tr._renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    tr._placing(srv, "p", "ip/comp.sym")
+    tr._placing(srv, "p", "ip/comp/comp.sym")
     ctx = _agent(srv)
     cid = _call(ctx, "open_changeset", {"title": "newer ip", "reason": "the comparator fix"})["id"]
     ctx.changeset = cid
@@ -1113,5 +1113,5 @@ def test_agent_rewrites_renamed_references_in_its_changeset(tmp_path):
     assert [r["cell"] for r in out["rewritten"]] == ["top"] and out["data_rule"] == T.DATA_RULE
     assert "renamed_refs" not in _call(ctx, "get_changeset", {"id": cid})
     W = srv.project(f"p~{cid}").library("l").path
-    assert "ip/comparator.sym" in (W / "top.sch").read_text()
+    assert "ip/comparator/comparator.sym" in (W / "top" / "top.sch").read_text()
     assert "rewrite_renamed_references" in T.BATCH_EXCLUDED and T.BY_NAME["rewrite_renamed_references"]["write"]

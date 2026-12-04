@@ -1,4 +1,5 @@
-"""Layout storage: one OASIS file per cell, writes only what changed, migration from layout.oas, git diff as text."""
+"""Layout storage: one OASIS file per cell in its cell folder, writes only what changed, migration from layout.oas, git
+diff as text."""
 import json
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import klayout.db as kdb  # noqa: E402
+import pytest  # noqa: E402
 
 from undine.layouts import layoutstore  # noqa: E402
 from undine.store import provenance
@@ -32,6 +34,10 @@ def _layout():
     return ly
 
 
+def _files(d: Path) -> list[str]:
+    return sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file())
+
+
 def _same(a: kdb.Layout, b: kdb.Layout) -> bool:
     return layoutstore.snapshot(a) == layoutstore.snapshot(b)
 
@@ -46,7 +52,7 @@ def test_write_read_round_trip_in_any_order():
     d = Path(tempfile.mkdtemp())
     ly = _layout()
     saved = layoutstore.write(d, ly, {})
-    assert sorted(p.name for p in d.iterdir()) == ["inv.oas", "top.oas", "via$1.oas"]
+    assert _files(d) == ["inv/inv.oas", "top/top.oas", "via$1/via$1.oas"]
     for order in (1, -1):
         back = kdb.Layout()
         for f in layoutstore.cell_files(d)[::order]:
@@ -58,7 +64,7 @@ def test_write_read_round_trip_in_any_order():
     assert saved == layoutstore.snapshot(ly)
     # a cell file holds the cell once; what it uses is there by name only
     one = kdb.Layout()
-    one.read(str(d / "top.oas"))
+    one.read(str(d / "top" / "top.oas"))
     assert [(c.name, c.is_ghost_cell()) for c in one.each_cell()] == [("top", False), ("inv", True)]
     shutil.rmtree(d)
 
@@ -67,18 +73,47 @@ def test_write_touches_only_changed_cells():
     d = Path(tempfile.mkdtemp())
     ly = _layout()
     saved = layoutstore.write(d, ly, {})
-    ino = {p.name: p.stat().st_ino for p in d.iterdir()}
+    ino = {p.name: p.stat().st_ino for p in d.rglob("*.oas")}
     back = kdb.Layout()
     layoutstore.read(d, back)
     saved = layoutstore.snapshot(back)
     assert layoutstore.write(d, back, saved) == saved                        # nothing changed: nothing written
-    assert {p.name: p.stat().st_ino for p in d.iterdir()} == ino
+    assert {p.name: p.stat().st_ino for p in d.rglob("*.oas")} == ino
     back.cell("inv").shapes(back.layer(68, 20)).insert(kdb.Box(0, 3000, 100, 3100))
     back.delete_cell(back.cell("via$1").cell_index())
     saved = layoutstore.write(d, back, saved)
-    now = {p.name: p.stat().st_ino for p in d.iterdir()}
+    now = {p.name: p.stat().st_ino for p in d.rglob("*.oas")}
     assert sorted(now) == ["inv.oas", "top.oas"] and now["top.oas"] == ino["top.oas"] and now["inv.oas"] != ino["inv.oas"]
-    assert not list(d.glob(".*"))                                            # no temporary files left
+    assert not list(d.rglob(".*"))                                           # no temporary files left
+    assert not (d / "via$1").exists()                                       # its folder held nothing else
+    shutil.rmtree(d)
+
+
+def test_a_deleted_layout_keeps_the_folder_of_the_other_views():
+    d = Path(tempfile.mkdtemp())
+    ly = _layout()
+    saved = layoutstore.write(d, ly, {})
+    (d / "inv" / "inv.sch").write_text("v {}\n")
+    ly.delete_cell(ly.cell("inv").cell_index())
+    layoutstore.write(d, ly, saved)
+    assert _files(d) == ["inv/inv.sch", "top/top.oas", "via$1/via$1.oas"]
+    assert layoutstore.cell_path(d, "inv") == d / "inv" / "inv.oas"
+    shutil.rmtree(d)
+
+
+def test_cell_files_reads_folders_and_refuses_flat_files():
+    from undine.store.cellpath import FlatLayoutError
+    d = Path(tempfile.mkdtemp())
+    layoutstore.write(d, _layout(), {})
+    (d / "a%2Fb").mkdir()
+    _layout().write(str(d / "a%2Fb" / "a%2Fb.oas"))
+    (d / "top" / "other.oas").write_bytes(b"")                              # not the cell's own: no layout file
+    assert [p.relative_to(d).as_posix() for p in layoutstore.cell_files(d)] == [
+        "a%2Fb/a%2Fb.oas", "inv/inv.oas", "top/top.oas", "via$1/via$1.oas"]
+    assert layoutstore.cell_name(layoutstore.cell_files(d)[0]) == "a/b"
+    (d / "old.oas").write_bytes(b"")
+    with pytest.raises(FlatLayoutError, match="old.oas is at the top"):
+        layoutstore.cell_files(d)
     shutil.rmtree(d)
 
 
@@ -92,7 +127,8 @@ def test_project_format_1_is_converted():
     prj = Project(p, {})
     assert prj.meta["format"] == FORMAT == json.loads((p / "project.json").read_text())["format"]
     lib = prj.library("l")
-    assert sorted(f.name for f in lib.layout_files()) == ["inv.oas", "top.oas", "via$1.oas"]
+    assert sorted(f.relative_to(lib.path).as_posix() for f in lib.layout_files()) == [
+        "inv/inv.oas", "top/top.oas", "via$1/via$1.oas"]
     assert (p / "libs/l/layout.oas.pre-split").is_file() and not (p / "libs/l/layout.oas").exists()
     assert lib.layout_cells() == (["inv", "top", "via$1"], ["top"])
     back = kdb.Layout()
@@ -110,7 +146,7 @@ def test_git_diff_shows_cells_as_text():
     lib = root / "libs" / "l"
     ly = _layout()
     saved = layoutstore.write(lib, ly, {})
-    text = layoutstore.textconv(lib / "inv.oas")
+    text = layoutstore.textconv(lib / "inv" / "inv.oas")
     assert "cell inv" in text and "uses via$1" in text and "68/20  box (0,0;500,2000) props={net=>Y}" in text
     git_setup(root)
     git = lambda *a: subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731

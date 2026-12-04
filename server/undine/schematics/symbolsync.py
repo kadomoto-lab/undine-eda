@@ -61,8 +61,8 @@ def _locked(srv, project, caller, extra):
         key = _key(member)
         editors[key] = srv.editor(project, *key)
     for lib in prj.libraries().values():
-        for path in sorted(lib.path.glob("*.sch")):
-            key = (lib.name, path.stem, "schematic")
+        for cell in lib.cell_files((".sch",)):           # cell folders (a PDK library's flat files)
+            key = (lib.name, cell, "schematic")
             editors.setdefault(key, srv.editor(project, *key))
     with ExitStack() as stack:
         for ed in sorted(set(editors.values()), key=lambda ed: str(ed.path.resolve())):
@@ -94,7 +94,7 @@ def placing(prj, symbols) -> list[Path]:
     resolver = xschem.SymbolResolver(prj.symbol_paths())
     out = []
     for lib in prj.libraries().values():
-        for sch in sorted(lib.path.glob("*.sch")):
+        for sch in (views[".sch"] for views in lib.cell_files((".sch",)).values()):
             f = xschem.parse(sch.read_text(errors="replace"))
             if any(c.embedded is None and (p := resolver.find(c.sym, sch.parent)) is not None and p.resolve() in want
                    for c in f.comps):
@@ -290,7 +290,7 @@ def _group_step(prj, editors, caller, record, backwards, actor, reason, changese
 def schematic_ports(srv, project: str, lib: str, cell: str) -> list[tuple[str, str]]:
     """The ports of a cell's schematic in order (name, ipin | opin | iopin): the pins its symbol should have."""
     prj = srv.project(project)
-    sch = prj.library(lib).path / f"{cell}.sch"
+    sch = prj.library(lib).cell_path(cell, ".sch")
     if not sch.is_file():
         raise KeyError(f"{lib}/{cell} has no schematic: a symbol takes its pins from the schematic's ports")
     return schematic.connectivity(sch, xschem.SymbolResolver(prj.symbol_paths()), cell).ports

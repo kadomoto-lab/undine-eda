@@ -1,6 +1,6 @@
 # RTL and simulation
 
-A cell can have an **RTL** view: a Verilog / SystemVerilog file in its library, `<cell>.sv` (or `<cell>.v`), defining
+A cell can have an **RTL** view: a Verilog / SystemVerilog file in the cell's folder, `<cell>/<cell>.sv` (or `.v`), defining
 the module named like the cell. Create it with **New cell** (check *RTL*), or open an existing `.sv` / `.v` file's cell
 from the library browser (the `rtl` chip). The file starts from a module template.
 
@@ -52,7 +52,7 @@ compiles nothing, refuses only such `` `include `` paths. Every RTL file of the 
 The refusal names each file and line:
 
 ```
-analog_ip/rtl/ctrl.sv (dependency analog_ip 1.2.0, not trusted): line 12: initial $c("init_model();"); a person can trust analog_ip@1.2.0 in this project (undine lib trust demo analog_ip, or Trust... in Undine); an agent cannot
+analog_ip/ctrl/ctrl.sv (dependency analog_ip 1.2.0, not trusted): line 12: initial $c("init_model();"); a person can trust analog_ip@1.2.0 in this project (undine lib trust demo analog_ip, or Trust... in Undine); an agent cannot
 ```
 
 The panel shows it with **Trust...**, which opens the trust dialog; trusting runs the RTL as it is, so read what the

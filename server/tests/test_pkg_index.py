@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.store import cas, deps, gitsrc  # noqa: E402
 from undine.store import index as ix  # noqa: E402
@@ -48,9 +49,7 @@ def _commit(repo: Path, files: dict[str, str], msg: str, tag: str | None = None)
         repo.mkdir(parents=True, exist_ok=True)
         _git(repo, "init", "-q")
     for rel, text in files.items():
-        p = repo / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text)
+        cellfiles.at(repo, rel).write_text(text)            # a cell's file in its folder: inv.sym -> inv/inv.sym
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", msg)
     if tag:
@@ -79,7 +78,7 @@ class World:
         lines = ["[package]", f'name = "{name}"', f'version = "{version}"']
         if deps_:
             lines += ["", "[dependencies]", *(f"{k} = {v}" for k, v in deps_.items())]
-        files = {f"{c}.sym": SYM for c in (cells or (f"{name}_cell",))}
+        files = {f"{c}/{c}.sym": SYM for c in (cells or (f"{name}_cell",))}      # one folder per cell
         files["undine-package.toml"] = "\n".join(lines) + "\n" + pdk
         return repo, _commit(repo, files, f"{name} {version}", f"v{version}")
 
@@ -394,7 +393,7 @@ def test_add_from_the_index_installs_the_newest_fitting_versions_and_sync_reinst
     assert (a["index"], a["version"], a["package"], a["deps"]) == (str(w.index), "1.2.0", "analog_ip",
                                                                     {"sar_common": "sar_common"})
     assert (c["index"], c["version"], "rev" in c) == (str(w.index), "1.1.0", False)
-    assert (prj.path / deps.DEPS / "sar_common" / "sar_common_cell.sym").is_file()
+    assert (prj.path / deps.DEPS / "sar_common" / "sar_common_cell" / "sar_common_cell.sym").is_file()
     shutil.rmtree(prj.path / deps.DEPS)                                          # a fresh clone
     rows = {x["name"]: x["action"] for x in deps.sync(store.get("p"))}
     assert rows == {"analog_ip": "installed", "sar_common": "installed"}

@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.store import deps  # noqa: E402
 from undine.store.project import ProjectStore  # noqa: E402
@@ -53,7 +54,7 @@ def _plain(repo: Path) -> Path:
     """A plain git dependency (no manifest) with one cell, tagged v1."""
     repo.mkdir(parents=True)
     _git(repo, "init", "-q")
-    (repo / "inv.sym").write_text(SYM)
+    cellfiles.at(repo, "inv.sym").write_text(SYM)
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "v1")
     _git(repo, "tag", "v1")
@@ -87,7 +88,7 @@ def test_a_new_local_name_may_not_be_a_folder_of_xschems_library_or_of_symbol_pa
                                 "local name; nothing was changed")
         assert _files(store.get("p")) == before
     deps.add(store.get("p"), "other", str(repo), "v1")                  # any other name is taken as before
-    assert (prj.path / deps.DEPS / "other" / "inv.sym").is_file()
+    assert (prj.path / deps.DEPS / "other" / "inv" / "inv.sym").is_file()
 
 
 def test_a_name_project_json_already_gives_keeps_working_and_status_notes_what_it_shadows(tmp_path, xlib):
@@ -103,4 +104,4 @@ def test_a_name_project_json_already_gives_keeps_working_and_status_notes_what_i
             ".undine/deps/analog comes first on the symbol path and shadows it") in st["notes"]
     assert [r["action"] for r in deps.sync(store.get("p"))] == ["ok"]    # synced and updated as before
     deps.update(store.get("p"), "analog", "v1")
-    assert (prj.path / deps.DEPS / "analog" / "inv.sym").is_file()
+    assert (prj.path / deps.DEPS / "analog" / "inv" / "inv.sym").is_file()

@@ -18,7 +18,16 @@ import test_changeset as tc  # noqa: E402
 
 @pytest.fixture
 def ed(tmp_path):
-    return intent.IntentEditor(tmp_path / f"amp{intent.SUFFIX}", OpLog(tmp_path / "history.jsonl"))
+    return intent.IntentEditor(intent.path_of(tmp_path, "amp"), OpLog(tmp_path / "history.jsonl"))
+
+
+def test_path_is_in_the_cell_folder(tmp_path):
+    assert intent.path_of(tmp_path, "amp") == tmp_path / "amp" / "amp.intent.yaml"
+    keep = intent.IntentEditor(intent.path_of(tmp_path, "keep"))
+    keep.set_notes("x")
+    (tmp_path / "keep" / "keep.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
+    keep.set_notes("")                                     # the intent is gone, the folder keeps the schematic
+    assert not keep.path.exists() and (tmp_path / "keep" / "keep.sch").is_file()
 
 
 def test_items_ports_supplies_notes_with_undo_and_no_empty_file(ed):
@@ -35,7 +44,8 @@ def test_items_ports_supplies_notes_with_undo_and_no_empty_file(ed):
     assert "serves" not in ed.model()["items"][0]                                   # the dangling link goes too
     for _ in range(6):
         assert ed.undo()
-    assert not ed.undo() and not ed.path.exists()                                   # all undone: no file left
+    assert not ed.undo() and not ed.path.exists()                                   # all undone: no file left,
+    assert not ed.path.parent.exists() and ed.cell == "amp"                         # nor an empty cell folder
     assert ed.redo() and ed.model()["items"][0]["text"] == "Minimise the input offset"
     with pytest.raises(ValueError, match="kind is one of"):
         ed.add_item({"kind": "wish", "text": "x"})
@@ -110,7 +120,7 @@ def test_http_api_and_changeset_adopt_and_revert():
     # Revert: the files a changeset added are kept)
     cs.revert("p", meta["id"], "user")
     assert real.path.exists() and real.model()["items"][0]["text"] == "Keep R1 cool"
-    assert "libs/l/top.intent.yaml" in cs.get("p", meta["id"])["reverted"]["kept"]
+    assert "libs/l/top/top.intent.yaml" in cs.get("p", meta["id"])["reverted"]["kept"]
     shutil.rmtree(root)
 
 

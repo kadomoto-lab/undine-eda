@@ -18,6 +18,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fastapi.testclient import TestClient  # noqa: E402
+import cellfiles  # noqa: E402
 import test_changeset as tc  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.server.api import create_app  # noqa: E402
@@ -65,7 +66,7 @@ def _release(d: Path, version: str, files: dict[str, str]) -> Path:
         d.mkdir(parents=True)
         _git(d, "init", "-q")
     for rel, text in {"undine-package.toml": MANIFEST.format(v=version), **files}.items():
-        p = d / rel
+        p = d / cellfiles.rel(rel)
         if text is None:
             p.unlink(missing_ok=True)
             continue
@@ -94,8 +95,8 @@ def _add(cs, cid: str, repo: Path, tmp_path: Path, rev: str = "v1.0.0") -> dict:
 
 def _place(srv, cs, P: str, cid: str, cell: str = "buf") -> None:
     ed = srv.editor(P, "l", "top", "schematic")
-    with ed.recording("add_instance", {"sym": f"ip/{cell}.sym"}, "user", f"place {cell}", cid):
-        ed.add_instance(f"ip/{cell}.sym", 200, 0)
+    with ed.recording("add_instance", {"sym": cellfiles.sym("ip", cell)}, "user", f"place {cell}", cid):
+        ed.add_instance(cellfiles.sym("ip", cell), 200, 0)
 
 
 V1 = {"buf.sym": SYM, "buf.sch": CONTROL, "inv.sym": SYM, "rtl/core.v": RTL, "LICENSE": "MIT licence\n"}
@@ -158,8 +159,8 @@ def test_review_update_report(tmp_path):
     deps.add(prj, "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
     trust.set_trusted(prj, "ip@1.0.0", True)
     ed = srv.editor("p", "l", "top", "schematic")
-    with ed.recording("add_instance", {"sym": "ip/buf.sym"}, "user", "place buf"):
-        ed.add_instance("ip/buf.sym", 200, 0)
+    with ed.recording("add_instance", {"sym": "ip/buf/buf.sym"}, "user", "place buf"):
+        ed.add_instance("ip/buf/buf.sym", 200, 0)
     meta = cs.create("p", "update ip", "", "user")
     cid, P = meta["id"], meta["preview"]
     W = srv.project(P).path
@@ -177,8 +178,8 @@ def test_review_update_report(tmp_path):
     [pkg] = row["packages"]
     assert (pkg["do"], pkg["from"], pkg["to"]) == ("mod", "1.0.0", "1.1.0")
     assert pkg["commit_from"] == old["commit"] and pkg["commit_to"] == up["result"]["to"]
-    assert pkg["changed"] == {"added": ["README.md", "inverter.sym"], "removed": ["inv.sym"],
-                              "modified": ["buf.sym", "undine-package.toml"]}
+    assert pkg["changed"] == {"added": ["README.md", "inverter/inverter.sym"], "removed": ["inv/inv.sym"],
+                              "modified": ["buf/buf.sym", "undine-package.toml"]}
     cells = {c["cell"]: c for c in pkg["cells"]}
     assert cells["buf"]["do"] == "mod" and cells["buf"]["views"] == ["symbol"]
     assert cells["inverter"]["do"] == "renamed" and cells["inverter"]["from"] == "inv" and "inv" not in cells
@@ -198,7 +199,7 @@ def test_review_update_report(tmp_path):
 
 
 R_SYM = tc.R_SYM
-CLEAN = {"buf.sym": SYM, "buf.sch": V + "C {ip/res.sym} 0 0 0 0 {name=R1 value=2k}\n", "res.sym": R_SYM}
+CLEAN = {"buf.sym": SYM, "buf.sch": V + "C {ip/res/res.sym} 0 0 0 0 {name=R1 value=2k}\n", "res.sym": R_SYM}
 
 
 def _no_ngspice(srv, monkeypatch) -> list:
@@ -487,7 +488,7 @@ def test_operation_replaced_by_a_later_one_is_not_unchecked(tmp_path, monkeypatc
     root, srv, cs = _setup(tmp_path)
     _no_ngspice(srv, monkeypatch)
     ip = _release(tmp_path / "ip", "1.0.0", CLEAN)
-    _release(ip, "1.1.0", {"buf.sch": V + "C {ip/res.sym} 0 0 0 0 {name=R1 value=3k}\n"})
+    _release(ip, "1.1.0", {"buf.sch": V + "C {ip/res/res.sym} 0 0 0 0 {name=R1 value=3k}\n"})
     meta = cs.create("p", "ip", "", "user")
     cid, P = meta["id"], meta["preview"]
     _add(cs, cid, ip, tmp_path)
@@ -507,7 +508,7 @@ def test_operation_replaced_by_a_later_one_is_not_unchecked(tmp_path, monkeypatc
     assert "replaced_by" in out["dependencies_note"]
 
 
-CORE = {"core.sym": SYM, "core.sch": V + "C {core/res.sym} 0 0 0 0 {name=R1 value=1k}\n", "res.sym": tc.R_SYM}
+CORE = {"core.sym": SYM, "core.sch": V + "C {core/res/res.sym} 0 0 0 0 {name=R1 value=1k}\n", "res.sym": tc.R_SYM}
 
 
 def test_trust_note_covers_packages_the_code_list_leaves_out(tmp_path, monkeypatch):
@@ -868,8 +869,7 @@ def _plain(d: Path, files: dict[str, str], tag: str = "v1") -> Path:
     d.mkdir(parents=True)
     _git(d, "init", "-q")
     for rel, text in files.items():
-        (d / rel).parent.mkdir(parents=True, exist_ok=True)
-        (d / rel).write_text(text)
+        cellfiles.at(d, rel).write_text(text)
     _git(d, "add", "-A")
     _git(d, "commit", "-qm", tag)
     _git(d, "tag", tag)
@@ -1052,8 +1052,8 @@ def test_unchanged_package_gaining_a_name_does_not_check_a_new_one(tmp_path, mon
     lr = [tmp_path.resolve()]
     cs.dep_op("p", cid, "add", {"name": "core", "git": str(core), "rev": "v1.0.0"}, "user", "core", local_roots=lr)
     ed = srv.editor(P, "l", "top", "schematic")
-    with ed.recording("add_instance", {"sym": "core/core.sym"}, "user", "place", cid):
-        ed.add_instance("core/core.sym", 200, 0)
+    with ed.recording("add_instance", {"sym": "core/core/core.sym"}, "user", "place", cid):
+        ed.add_instance("core/core/core.sym", 200, 0)
     srv.start_sim(P, "l", "top", {"type": "op"})
     assert cs.get("p", cid)["deps"][0]["checked"] is True
     cs.dep_op("p", cid, "add", {"name": "ip", "git": str(ip), "rev": "v1.0.0"}, "user", "ip", local_roots=lr)
@@ -1070,7 +1070,7 @@ def test_trust_the_change_takes_back_is_not_trusted(tmp_path):
     prj = srv.project("p")
     deps.add(prj, "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
     trust.set_trusted(prj, "ip@1.0.0", True)
-    (ip / "buf.sch").write_text(CONTROL.replace("shell echo hi", "shell rm -rf ~"))
+    (ip / "buf" / "buf.sch").write_text(CONTROL.replace("shell echo hi", "shell rm -rf ~"))
     _git(ip, "commit", "-qam", "change")
     _git(ip, "tag", "v1.0.0-b")
     meta = cs.create("p", "ip", "", "user")
@@ -1289,7 +1289,7 @@ def test_a_replaced_rows_trust_says_nothing_of_runs(tmp_path):
     prj = srv.project("p")
     deps.add(prj, "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
     trust.set_trusted(prj, "ip@1.0.0", True)
-    (ip / "buf.sch").write_text(CONTROL.replace("shell echo hi", "shell rm -rf ~"))
+    (ip / "buf" / "buf.sch").write_text(CONTROL.replace("shell echo hi", "shell rm -rf ~"))
     _git(ip, "commit", "-qam", "change")
     _git(ip, "tag", "v1.0.0-b")
     _release(ip, "2.0.0", {})
@@ -1338,12 +1338,12 @@ def test_a_partly_replaced_rows_words_are_per_version(tmp_path):
     trust.set_trusted(prj, "ip@1.0.0", True)
     trust.set_trusted(prj, "core@1.0.0", True)
     # other content of both under the same versions
-    (core / "core.sch").write_text(CONTROL)
+    (core / "core" / "core.sch").write_text(CONTROL)
     _git(core, "commit", "-qam", "b")
     _git(core, "tag", "v1.0.0-b")
     dep_b = dep.replace('rev = "v1.0.0"', 'rev = "v1.0.0-b"')
     (ip / "undine-package.toml").write_text(MANIFEST.format(v="1.0.0") + dep_b)
-    (ip / "buf.sch").write_text(CONTROL.replace("echo hi", "echo b"))
+    (ip / "buf" / "buf.sch").write_text(CONTROL.replace("echo hi", "echo b"))
     _git(ip, "commit", "-qam", "b")
     _git(ip, "tag", "v1.0.0-b")
     _release(ip, "2.0.0", {"undine-package.toml": MANIFEST.format(v="2.0.0") + dep_b})
@@ -1383,12 +1383,12 @@ def test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten(tmp_path
     deps.add(prj, "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
     for cell, at in (("top", 200), ("top", 400), ("tb", 0)):
         ed = srv.editor("p", "l", cell, "schematic")
-        with ed.recording("add_instance", {"sym": "ip/comp.sym"}, "user", "place comp"):
-            ed.add_instance("ip/comp.sym", at, 0)
+        with ed.recording("add_instance", {"sym": "ip/comp/comp.sym"}, "user", "place comp"):
+            ed.add_instance("ip/comp/comp.sym", at, 0)
     meta = cs.create("p", "update ip", "", "user")
     cid, P = meta["id"], meta["preview"]
     L = srv.project(P).library("l").path
-    top_before = xschem.parse((L / "top.sch").read_text())
+    top_before = xschem.parse((L / "top" / "top.sch").read_text())
     up = cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "the renamed comparator",
                    local_roots=[tmp_path.resolve()])
     cl = TestClient(create_app(srv, None))
@@ -1414,28 +1414,28 @@ def test_a_renamed_cell_is_reported_as_renamed_and_references_rewritten(tmp_path
     assert sorted((r["lib"], r["cell"], len(r["instances"])) for r in out["rewritten"]) == [("l", "tb", 1),
                                                                                            ("l", "top", 2)]
     assert out["left"] == [] and out["unknown"] == [] and out["op"]["gseq"]
-    top = xschem.parse((L / "top.sch").read_text())
+    top = xschem.parse((L / "top" / "top.sch").read_text())
     placed = [c for c in top.comps if c.sym.startswith("ip/")]
-    assert [c.sym for c in placed] == ["ip/comparator.sym", "ip/comparator.sym"]
+    assert [c.sym for c in placed] == ["ip/comparator/comparator.sym", "ip/comparator/comparator.sym"]
     was = [c for c in top_before.comps if c.sym.startswith("ip/")]
     assert [(c.x, c.y, c.rot, c.flip, c.props) for c in placed] == [(c.x, c.y, c.rot, c.flip, c.props) for c in was]
     recs = [r for r in srv.oplog(P, "l").read(limit=None) if r["op"] == "rewrite_refs"]
     assert len(recs) == 2 and {r["changeset"] for r in recs} == {cid} and len({r["gseq"] for r in recs}) == 2
     assert len({r["opid"] for r in recs}) == 1                     # one operation
     fx = [e for r in recs if r["cell"] == "top" for e in r["effects"]]
-    assert {tuple(e["changes"]["sym"]) for e in fx} == {("ip/comp.sym", "ip/comparator.sym")}
+    assert {tuple(e["changes"]["sym"]) for e in fx} == {("ip/comp/comp.sym", "ip/comparator/comparator.sym")}
     from undine.schematics import netlist
-    assert "comparator" in netlist.path_of(L / "top.sch").read_text()
+    assert "comparator" in netlist.path_of(L / "top" / "top.sch").read_text()
     assert cl.get(f"/api/p/p/changesets/{cid}").json()["deps_renames"]["refs"] == []
     # restore to the update: the references come back
     cs.restore("p", cid, up["op"]["gseq"], "user")
-    assert "ip/comp.sym" in (L / "top.sch").read_text()
+    assert "ip/comp/comp.sym" in (L / "top" / "top.sch").read_text()
     assert len(cs.get("p", cid)["deps_renames"]["refs"]) == 3
     cs.rewrite_refs("p", cid, "ip", "user", "again")
     # the adopt: the project's schematic rewritten, its lock at 1.1.0
     cs.apply("p", cid, "user")
-    text = (srv.project("p").library("l").path / "top.sch").read_text()
-    assert "ip/comparator.sym" in text and "ip/comp.sym" not in text
+    text = (srv.project("p").library("l").path / "top" / "top.sch").read_text()
+    assert "ip/comparator/comparator.sym" in text and "ip/comp/comp.sym" not in text
     assert deps.read_lock(srv.project("p").path)["libraries"]["ip"]["commit"] == up["result"]["to"]
 
 
@@ -1445,7 +1445,7 @@ def test_rewrite_refs_refuses_the_baseline_and_another_writer(tmp_path):
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     meta = cs.create("p", "x", "", "user")
     cid, P = meta["id"], meta["preview"]
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
@@ -1456,11 +1456,11 @@ def test_rewrite_refs_refuses_the_baseline_and_another_writer(tmp_path):
     r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": "nope"})
     assert r.status_code == 400 and "not a dependency" in r.json()["detail"]
     srv.leases.acquire(cid, "mcp:other", "mcp")
-    top = srv.project(P).library("l").path / "top.sch"
+    top = srv.project(P).library("l").path / "top" / "top.sch"
     before = top.read_text()
     r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={})
     assert r.status_code == 409 and r.json().get("code") == "busy"
-    assert top.read_text() == before and "ip/comp.sym" in before
+    assert top.read_text() == before and "ip/comp/comp.sym" in before
     assert not [x for x in srv.oplog(P, "l").read(limit=None) if x["op"] == "rewrite_refs"]
     assert cl.post("/api/p/p/changesets/nosuch/deps/rewrite-refs", json={}).status_code == 404
 
@@ -1472,11 +1472,11 @@ def test_rewrite_refs_refuses_a_path_for_a_project_changeset_or_name(tmp_path):
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     meta = cs.create("p", "x", "", "user")
     cid, P = meta["id"], meta["preview"]
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
-    top = srv.project(P).library("l").path / "top.sch"
+    top = srv.project(P).library("l").path / "top" / "top.sch"
     before = top.read_text()
     cl = TestClient(create_app(srv, None))
     for project in ("%2e%2e", ".p", "..%5cp", "%2e%2e~" + cid):
@@ -1488,7 +1488,7 @@ def test_rewrite_refs_refuses_a_path_for_a_project_changeset_or_name(tmp_path):
     for name in ("..", "../ip", "/ip", "ip/", ".ip", "ip\n", "ip\\..", ""):
         r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": name})
         assert r.status_code == 400 and "not a dependency" in r.json()["detail"], (name, r.text)
-    assert top.read_text() == before and "ip/comp.sym" in before
+    assert top.read_text() == before and "ip/comp/comp.sym" in before
     assert not [x for x in srv.oplog(P, "l").read(limit=None) if x["op"] == "rewrite_refs"]
     r = cl.post(f"/api/p/p/changesets/{cid}/deps/rewrite-refs", json={"name": "ip"})   # the same, valid: rewritten
     assert r.status_code == 200 and [x["cell"] for x in r.json()["rewritten"]] == ["top"], r.text
@@ -1511,13 +1511,13 @@ def _placing(srv, project: str, sym: str, cells=("top",), cid: str | None = None
 
 
 def test_a_downgrade_in_a_changeset_rewrites_the_references_back(tmp_path):
-    """At 1.1.0 the project places ip/comparator.sym; a changeset moves ip back to 1.0.0. The review reports
+    """At 1.1.0 the project places ip/comparator/comparator.sym; a changeset moves ip back to 1.0.0. The review reports
     comparator renamed back to comp (the older manifest's [renames], inverted) and the rewrite follows it, from the
     lock before the downgrade."""
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.1.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comparator.sym")
+    _placing(srv, "p", "ip/comparator/comparator.sym")
     meta = cs.create("p", "back", "", "user")
     cid, P = meta["id"], meta["preview"]
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.0.0"}, "user", "back", local_roots=[tmp_path.resolve()])
@@ -1527,29 +1527,29 @@ def test_a_downgrade_in_a_changeset_rewrites_the_references_back(tmp_path):
     assert [(r["from"], r["to"]) for r in g["deps_renames"]["refs"]] == [("comparator", "comp")]
     out = cs.rewrite_refs("p", cid, None, "user", "back")
     assert [r["cell"] for r in out["rewritten"]] == ["top"]
-    assert "ip/comp.sym" in (srv.project(P).library("l").path / "top.sch").read_text()
+    assert "ip/comp/comp.sym" in (srv.project(P).library("l").path / "top" / "top.sch").read_text()
 
 
 def test_an_update_taken_back_in_the_same_changeset_rewrites_the_references_back(tmp_path):
     """1.0.0 -> 1.1.0, Rewrite, then 1.1.0 -> 1.0.0 in one changeset: the downgrade's renames come from the lock
-    before it (not the changeset's first), so the rewritten ip/comparator.sym is found and set back to comp."""
+    before it (not the changeset's first), so the rewritten ip/comparator/comparator.sym is found and set back to comp."""
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     meta = cs.create("p", "and back", "", "user")
     cid, P = meta["id"], meta["preview"]
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
     cs.rewrite_refs("p", cid, None, "user", "follow")
-    top = srv.project(P).library("l").path / "top.sch"
-    assert "ip/comparator.sym" in top.read_text()
+    top = srv.project(P).library("l").path / "top" / "top.sch"
+    assert "ip/comparator/comparator.sym" in top.read_text()
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.0.0"}, "user", "back", local_roots=[tmp_path.resolve()])
     g = cs.get("p", cid)
     assert [(r["from"], r["to"]) for r in g["deps_renames"]["refs"]] == [("comparator", "comp")]
     assert cs.moved_names("p", cid) == ["ip"]
     out = cs.rewrite_refs("p", cid, "ip", "user", "back")
     assert [r["cell"] for r in out["rewritten"]] == ["top"]
-    assert "ip/comp.sym" in top.read_text() and "ip/comparator.sym" not in top.read_text()
+    assert "ip/comp/comp.sym" in top.read_text() and "ip/comparator/comparator.sym" not in top.read_text()
     assert cs.get("p", cid)["deps_renames"]["refs"] == []
 
 
@@ -1558,7 +1558,7 @@ def test_a_rewrite_is_undone_one_schematic_at_a_time(tmp_path):
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym", ("top", "tb"))
+    _placing(srv, "p", "ip/comp/comp.sym", ("top", "tb"))
     meta = cs.create("p", "update", "", "user")
     cid, P = meta["id"], meta["preview"]
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
@@ -1567,7 +1567,7 @@ def test_a_rewrite_is_undone_one_schematic_at_a_time(tmp_path):
     ed = srv.editor(P, "l", "tb", "schematic")
     with ed.recording("undo", {}, "user", None, cid):
         assert ed.undo() is True
-    assert "ip/comp.sym" in (L / "tb.sch").read_text() and "ip/comparator.sym" in (L / "top.sch").read_text()
+    assert "ip/comp/comp.sym" in (L / "tb" / "tb.sch").read_text() and "ip/comparator/comparator.sym" in (L / "top" / "top.sch").read_text()
     assert [r["cell"] for r in cs.get("p", cid)["deps_renames"]["refs"]] == ["tb"]
 
 
@@ -1575,7 +1575,7 @@ def test_rewritten_references_whose_pins_differ_are_left_to_check(tmp_path):
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path, SYM + "B 5 -2.5 -2.5 2.5 2.5 {name=en dir=in}\n")
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     meta = cs.create("p", "update", "", "user")
     cid = meta["id"]
     cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v1.1.0"}, "user", "newer", local_roots=[tmp_path.resolve()])
@@ -1593,7 +1593,7 @@ def test_one_click_update_with_renames_keeps_the_changeset_open(tmp_path):
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     cl = TestClient(create_app(srv, None))
     r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0"})
     assert r.status_code == 200, r.text
@@ -1608,8 +1608,8 @@ def test_one_click_update_with_renames_keeps_the_changeset_open(tmp_path):
     out = r.json()
     assert r.status_code == 200 and out["status"] == "applied", r.text
     assert [x["cell"] for x in out["rewritten"]] == ["top"] and out["report"]["packages"][0]["cells"]
-    text = (srv.project("p").library("l").path / "top.sch").read_text()
-    assert "ip/comparator.sym" in text and "ip/comp.sym" not in text
+    text = (srv.project("p").library("l").path / "top" / "top.sch").read_text()
+    assert "ip/comparator/comparator.sym" in text and "ip/comp/comp.sym" not in text
 
 
 def test_one_click_update_that_brings_a_package_too_rewrites_and_is_adopted(tmp_path):
@@ -1624,7 +1624,7 @@ def test_one_click_update_that_brings_a_package_too_rewrites_and_is_adopted(tmp_
                            '\n[renames]\n"1.1.0" = { comp = "comparator" }\n' +
                            f'\n[dependencies]\nbias = {{ git = "{bias}", rev = "v1.0.0" }}\n'})
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     cl = TestClient(create_app(srv, None))
     r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0",
                                                  "rewrite_refs": True})
@@ -1633,16 +1633,16 @@ def test_one_click_update_that_brings_a_package_too_rewrites_and_is_adopted(tmp_
     assert [x["cell"] for x in out["rewritten"]] == ["top"]
     lock = deps.read_lock(srv.project("p").path)
     assert "bias" in json.dumps(lock.get("packages") or {})            # bias moved with it
-    assert "ip/comparator.sym" in (srv.project("p").library("l").path / "top.sch").read_text()
+    assert "ip/comparator/comparator.sym" in (srv.project("p").library("l").path / "top" / "top.sch").read_text()
 
 
 def test_one_click_update_keeps_the_changeset_open_when_its_review_failed(tmp_path, monkeypatch):
     """The references are read from the working copy, not from the review: a review that failed (or is pending)
-    does not let the update be adopted with ip/comp.sym still placed."""
+    does not let the update be adopted with ip/comp/comp.sym still placed."""
     root, srv, cs = _setup(tmp_path)
     ip = _renamed_ip(tmp_path)
     deps.add(srv.project("p"), "ip", str(ip), "v1.0.0", local_roots=[tmp_path.resolve()])
-    _placing(srv, "p", "ip/comp.sym")
+    _placing(srv, "p", "ip/comp/comp.sym")
     monkeypatch.setattr(depreview, "record", lambda *a, **k: {"error": "cannot read it"})
     cl = TestClient(create_app(srv, None))
     r = cl.post("/api/p/p/deps/changeset", json={"action": "update", "name": "ip", "rev": "v1.1.0"})

@@ -3,17 +3,23 @@ semantic diff of a commit or of the working tree, and the check of a merge commi
 diffs and checks (its _Repo, _Objects, diff_revs, merge_check); this module says which cell each file is.
 
 Paths are from the project directory (git's, and gitmerge's, are from the repository's top: a project may be a
-subdirectory of its repository, `prefix`). A file is a view of a cell when it is directly in the directory of one of the
-project's libraries (project.json, a relative "path" inside the project, as gitmerge._libraries reads it; a directory
-libs/<lib>/ that project.json does not name is library <lib>, where create_library puts one, so that a library removed
-since still shows in old commits), is not hidden, and is named
+subdirectory of its repository, `prefix`). A file is a view of a cell when it is in the cell's folder in the directory of
+one of the project's libraries (project.json, a relative "path" inside the project, as gitmerge._libraries reads it; a
+directory libs/<lib>/ that project.json does not name is library <lib>, where create_library puts one, so that a library
+removed since still shows in old commits), is not hidden, and is named (store/cellpath.py: the folder and the stem are
+the cell name, %-encoded)
 
-    <cell>.sch  schematic       <cell>.netlist.yaml  netlist        <cell>.sv, <cell>.v  rtl
-    <cell>.sym  symbol          <cell>.intent.yaml   intent
-    <cell>.oas  layout (the name %-decoded, layoutstore.cell_name)
+    <cell>/<cell>.sch  schematic       <cell>/<cell>.netlist.yaml  netlist        <cell>/<cell>.sv, .v  rtl
+    <cell>/<cell>.sym  symbol          <cell>/<cell>.intent.yaml   intent
+    <cell>/<cell>.oas  layout
 
-Every other file of the project (project.json, undine.lock, history/<lib>.jsonl, .gitattributes, a file in a
-library's subdirectory) is "other"; status and diff list at most MAX_OTHER of them (the first by path). Undine's own
+Commits made before the project moved to cell folders (project format 4) have the cells' files directly in the library's
+directory (<cell>.sch, <cell>.oas with the name %-decoded); history reads those as the same cells' views, so that the
+history of a cell goes on across the migration commit (which deletes each flat file and adds its folder's: the cell is
+changed there), and a cell's log asks git for both paths. That is history only: the project itself is read in folders.
+
+Every other file of the project (project.json, undine.lock, history/<lib>.jsonl, .gitattributes, another file in a
+cell's folder, a deeper file) is "other"; status and diff list at most MAX_OTHER of them (the first by path). Undine's own
 output (gitmerge.GITIGNORE: runs/, tapeout/, llm/, .undine/, *.pre-split, as git-setup's .gitignore has them) is never
 listed, whether or not the repository ignores it (a plain `git init`, a repository holding several projects): git
 gets it as exclude pathspecs, so that a status poll does not walk thousands of job files, and what a commit has of it
@@ -69,6 +75,7 @@ from typing import Iterable
 
 from undine.design import rtl
 from undine.layouts import layoutstore
+from undine.store import cellpath
 from undine.vcs import depmerge, gitmerge, yamlmerge
 
 VIEWS = ("schematic", "symbol", "layout", "netlist", "intent", "rtl", "other")    # a cell's views in this order
@@ -132,13 +139,28 @@ def _excludes() -> list[str]:
     return out
 
 
-def _layout_file(cell: str) -> str:
-    """A cell's layout file name (layoutstore.file_name); a name with bytes that are not UTF-8 as it is, which place()
-    reads back to the same cell (%-encoding needs text)."""
+def _encoded(cell: str) -> str:
+    """A cell's folder name and file stem (cellpath.encode, as layoutstore.file_name names a layout file); a name with
+    bytes that are not UTF-8 as it is, which place() reads back to the same cell (%-encoding needs text)."""
     try:
-        return layoutstore.file_name(cell)
+        return cellpath.encode(cell)
     except UnicodeEncodeError:
-        return cell + layoutstore.SUFFIX
+        return cell
+
+
+def _layout_file(cell: str) -> str:
+    """A cell's layout file name (layoutstore.file_name), as _encoded."""
+    return _encoded(cell) + layoutstore.SUFFIX
+
+
+def _decoded(name: str) -> str | None:
+    """The cell of a folder name or file stem (_encoded's inverse); None for a name that is not the encoding of one
+    (cellpath.is_canonical: two folders never name one cell)."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return name                                  # bytes that are not UTF-8: as they are
+    return cellpath.decode(name) if cellpath.is_canonical(name) else None
 
 
 def _literal(path: str) -> str:
@@ -179,23 +201,39 @@ class _Project:
         rel = self.rel(path)
         return None if rel is None or _own(rel) else rel
 
-    def place(self, rel: str) -> tuple[str, str, str] | None:
-        """(library, cell, view) of a file from the project directory; None for a file of no cell."""
-        d, name = posixpath.split(rel)
+    def _lib_at(self, d: str) -> str | None:
+        """The library whose directory `d` (from the project directory) is."""
         lib = self.lib_of.get(d)
         if lib is None:
             top, _, sub = d.partition("/")
             lib = sub if top == "libs" and sub and "/" not in sub and sub not in self.libs else None
-        if lib is None or name.startswith("."):
+        return lib
+
+    def place(self, rel: str) -> tuple[str, str, str] | None:
+        """(library, cell, view) of a file from the project directory: <lib>/<cell>/<cell><suffix>, or a commit's from
+        before cell folders <lib>/<cell><suffix> (module docstring); None for a file of no cell."""
+        d, name = posixpath.split(rel)
+        if name.startswith("."):
             return None
-        for view, suffix in _SUFFIXES:
+        lib_dir, folder = posixpath.split(d)
+        lib = self._lib_at(lib_dir) if folder and not folder.startswith(".") else None
+        if lib is not None:
+            for view, suffix in _SUFFIXES:
+                if name == folder + suffix:
+                    cell = _decoded(folder)
+                    return (lib, cell, view) if cell is not None else None
+        lib = self._lib_at(d)
+        if lib is None:
+            return None
+        for view, suffix in _SUFFIXES:               # before cell folders
             if name.endswith(suffix) and len(name) > len(suffix):
                 return lib, layoutstore.cell_name(Path(name)) if view == "layout" else name[:-len(suffix)], view
         return None
 
     def cell_paths(self, lib: str, cell: str) -> list[str]:
         """The files a cell's views can be, from the project directory: of lib and cell as they are, and as the names
-        _text escaped (module docstring)."""
+        _text escaped (module docstring); each in the cell's folder, and where a commit from before cell folders had
+        it (so that the cell's log goes on past the migration commit)."""
         for x in (lib, cell):
             if not x or "/" in x or "\0" in x or x in (".", ".."):
                 raise ValueError(f"not a library or cell name: {x!r}")
@@ -208,6 +246,8 @@ class _Project:
                     if lib_ == lib:
                         raise ValueError(f"no library {lib}")
                     continue
+            e = _encoded(cell_)
+            out += [posixpath.join(d, e, e + suffix) for view, suffix in _SUFFIXES]
             out += [posixpath.join(d, _layout_file(cell_) if view == "layout" else cell_ + suffix)
                     for view, suffix in _SUFFIXES]
         return out

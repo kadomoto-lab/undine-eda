@@ -808,7 +808,7 @@ required it.
 **Cause.** The package's manifest is not as Undine reads it: not valid TOML or UTF-8, larger than 256 KiB, a symbolic
 link, a key or table Undine does not know (`unknown key (made for a newer Undine?)`, which also catches a typo such as
 `revision =`), a value of the wrong kind, a name that is not `[a-z][a-z0-9_]*`, a commit given by a prefix, a `subdir`
-or include pattern that leaves the package, a `[files] include` that selects no top-level cell, or an exported cell
+or include pattern that leaves the package, a `[files] include` that selects no cell folder (or selects cell files at the top of the library, published before cell folders), or an exported cell
 that is not among its files.
 
 **Fix.** For a package of your own, fix the line the message names, commit, and point `rev` at that commit. For
@@ -829,7 +829,7 @@ in project.json; use bias; nothing was changed`.
 entry in `undine.lock`, so it has one name in `project.json`; its own name and the names packages give it are
 installed beside it anyway.
 
-**Fix.** Place its cells through the name you have (`bias/<cell>.sym`), or `lib remove` that name and add it under the
+**Fix.** Place its cells through the name you have (`bias/<cell>/<cell>.sym`), or `lib remove` that name and add it under the
 new one.
 
 ### `library IP exists (as ip)`, or `IP and ip: one local name spelled two ways`
@@ -849,7 +849,7 @@ on a format 1 lock.
 
 **Cause.** A dependency locked by an older Undine (no `package` in its entry) whose manifest asks for more than that
 entry installs. It keeps working as it was locked: other `lib` commands neither change nor check it. Its schematics
-that place the package's own name (`analog_ip/<cell>.sym`), or the dependencies it names, do not resolve until it is
+that place the package's own name (`analog_ip/<cell>/<cell>.sym`), or the dependencies it names, do not resolve until it is
 resolved. On a format 2 lock, dependencies that are not locked are an issue rather than a note.
 
 **Fix.** Resolve it when you are ready: `lib update PROJECT NAME`, or `lib lock PROJECT` (a format 1 lock:
@@ -923,6 +923,49 @@ warns (`not trusted: would be refused in a simulation: ...`).
 only paths are checked, and only when a run starts: a sign-off status shown, or a result reused, is not refused.
 
 **Fix.** Trust the dependency (as above) and start the run again; trust given after the run was queued counts.
+
+## Cell folders
+
+Since project format 4 each cell is a folder, `libs/<lib>/<cell>/<cell>.sch` ([cell
+folders](reference/data.md#cell-folders)).
+
+### `… is at the top of the library, where this Undine no longer reads cells`
+
+The whole message: `.../libs/mylib: inv.sch, inv.sym are at the top of the library, where this Undine no longer reads
+cells: each cell is a folder, <cell>/<cell>.sch. ...`, or, for a dependency, `... Dependency ip was published before
+cell folders: update it (lib update)`.
+
+**Cause.** A library holds cell files at its top, the layout before cell folders. In a project's library: the project
+was not converted (it opens at format 3 while a changeset is open, see below), or a script or a copy wrote a flat file
+into a converted library. In a dependency: its installed version was published before cell folders.
+
+**Fix.** A project: apply or discard its open changesets, then open it again or run `python -m undine migrate
+PROJECT`, which moves the files and says what it moved; a file written flat by a script goes into its folder
+(`inv.sch` -> `inv/inv.sch`, references as `mylib/inv/inv.sym`). A dependency: `lib update PROJECT NAME` (or `pkg
+update`) to a version published with cell folders; if there is none yet, ask its publisher to publish one.
+
+### `cannot move its cells into cell folders (project format 4) while changesets are open`
+
+**Cause.** A changeset's branch holds the flat layout: applying it after the move would delete and re-add every cell.
+The project opens at format 3 meanwhile, and its libraries cannot be read (the error above).
+
+**Fix.** Apply or discard the listed changesets, then open the project again, or run `python -m undine migrate
+PROJECT`.
+
+### `cannot move these files into their cell folders: …`
+
+**Cause.** A cell folder already holds a file of the name the move would write, with other content (`inv.sch (and
+inv/inv.sch is there, different)`). Nothing was moved.
+
+**Fix.** Keep one of each pair named (delete or rename the other), then open the project again.
+
+### `… resolve(s) to nothing here; left as written` (from the migration)
+
+**Cause.** A schematic or symbol of a project library places a symbol the migration found nowhere: not in a project
+library, an installed or declared dependency, the PDK or Xschem's library. It left that reference as it was.
+
+**Fix.** Open the schematic: the instance shows a missing symbol. Place the cell again from the symbol picker (its
+reference is `<lib>/<cell>/<cell>.sym`), or install the library it came from.
 
 ## Server, ports and restarts
 

@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cellfiles  # noqa: E402
 from undine.agents import agent_tools as T  # noqa: E402
 from undine.design import intent  # noqa: E402
 from undine.schematics import schematic, xschem  # noqa: E402
@@ -58,16 +59,16 @@ def _design(lib: Path) -> None:
     order), div_two (no vss), div_loop (places div); stage places div; tb places stage (div at depth 2) and div."""
     pins = ["in", "out", "vss"]
     for cell, r2 in (("div", "1k"), ("div_alt", "3k"), ("div9", "9k"), ("div_bad", "1k"), ("div_two", "1k")):
-        (lib / f"{cell}.sch").write_text(_divider(r2))
+        cellfiles.at(lib, f"{cell}.sch").write_text(_divider(r2))
     for cell, p in (("div", pins), ("div_alt", pins), ("div_bad", ["in", "vss", "out"]), ("div_two", ["in", "out"]),
                     ("stage", pins), ("div_loop", pins)):
-        (lib / f"{cell}.sym").write_text(_sym(p))
-    (lib / "stage.sch").write_text(_sch([("div.sym", {"name": "x1"}, {"in": "in", "out": "out", "vss": "vss"})], tuple(pins)))
-    (lib / "div_loop.sch").write_text(_sch([("div.sym", {"name": "x1"}, {"in": "in", "out": "out", "vss": "vss"})],
+        cellfiles.at(lib, f"{cell}.sym").write_text(_sym(p))
+    cellfiles.at(lib, "stage.sch").write_text(_sch([("l/div/div.sym", {"name": "x1"}, {"in": "in", "out": "out", "vss": "vss"})], tuple(pins)))
+    cellfiles.at(lib, "div_loop.sch").write_text(_sch([("l/div/div.sym", {"name": "x1"}, {"in": "in", "out": "out", "vss": "vss"})],
                                            tuple(pins)))
-    (lib / "tb.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
-                                      ("stage.sym", {"name": "x1"}, {"in": "in", "out": "o1", "vss": "0"}),
-                                      ("div.sym", {"name": "x2"}, {"in": "in", "out": "o2", "vss": "0"})]))
+    cellfiles.at(lib, "tb.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
+                                      ("l/stage/stage.sym", {"name": "x1"}, {"in": "in", "out": "o1", "vss": "0"}),
+                                      ("l/div/div.sym", {"name": "x2"}, {"in": "in", "out": "o2", "vss": "0"})]))
 
 
 def _setup():
@@ -131,37 +132,37 @@ def test_every_instance_at_any_depth_is_netlisted_as_its_standin(tmp_path):
     lib.mkdir()
     _design(lib)
     res = xschem.SymbolResolver([tmp_path, lib, *_devices()])
-    plain = schematic.spice(lib / "tb.sch", res, top_subckt=False)
-    alt = schematic.Standin("l/div", "l/div_alt", "div_alt", res.load(str(lib / "div_alt.sym"), None), lib / "div_alt.sch",
-                            lib / "div_alt.sch")
-    r = schematic.spice(lib / "tb.sch", res, top_subckt=False, substitute={lib / "div.sym": alt})
+    plain = schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False)
+    alt = schematic.Standin("l/div", "l/div_alt", "div_alt", res.load(str(lib / "div_alt" / "div_alt.sym"), None), lib / "div_alt" / "div_alt.sch",
+                            lib / "div_alt" / "div_alt.sch")
+    r = schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False, substitute={lib / "div" / "div.sym": alt})
     assert "\nx2 in o2 0 div\n" in plain.text and ".subckt div in out vss\n" in plain.text and not plain.substituted
     assert "\nx2 in o2 0 div_alt\n" in r.text and "\nx1 in out vss div_alt\n" in r.text      # depth 1 and depth 2
     assert ".subckt div " not in r.text and ".subckt div_alt in out vss\nR1 in out 1k" in r.text and "R2 out vss 3k" in r.text
     assert r.substituted == ["l/div"] and r.subckts == ["stage", "div_alt"]
-    r = schematic.spice(lib / "tb.sch", res, top_subckt=False, substitute={lib / "div.sym": alt},
+    r = schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False, substitute={lib / "div" / "div.sym": alt},
                         overrides={"div_alt": {"R2": {"value": "7k"}}})      # a sweep varies the stand-in's own schematic
     assert "R2 out vss 7k" in r.text and "R2 out vss 3k" not in r.text
-    assert (lib / "stage.sch").read_text().count("div.sym") == 1                          # nothing was written
+    assert (lib / "stage" / "stage.sch").read_text().count("l/div/div.sym") == 1                          # nothing was written
     # a stand-in without a symbol: the original's symbol, the stand-in's name and schematic
-    r = schematic.spice(lib / "tb.sch", res, top_subckt=False,
-                        substitute={lib / "div.sym": schematic.Standin("l/div", "l/div9", "div9", None, lib / "div9.sch",
-                                                                       lib / "div9.sch")})
+    r = schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False,
+                        substitute={lib / "div" / "div.sym": schematic.Standin("l/div", "l/div9", "div9", None, lib / "div9" / "div9.sch",
+                                                                       lib / "div9" / "div9.sch")})
     assert "\nx2 in o2 0 div9\n" in r.text and "R2 out vss 9k" in r.text
     # a stand-in that places the cell it replaces never ends
-    loop = schematic.Standin("l/div", "l/div_loop", "div_loop", res.load(str(lib / "div_loop.sym"), None),
-                             lib / "div_loop.sch", lib / "div_loop.sch")
+    loop = schematic.Standin("l/div", "l/div_loop", "div_loop", res.load(str(lib / "div_loop" / "div_loop.sym"), None),
+                             lib / "div_loop" / "div_loop.sch", lib / "div_loop" / "div_loop.sch")
     with pytest.raises(ValueError, match=r"l/div_loop contains l/div \(div_loop > div, instance x1 in div_loop\), the "
                                          "cell it replaces"):
-        schematic.spice(lib / "tb.sch", res, top_subckt=False, substitute={lib / "div.sym": loop})
+        schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False, substitute={lib / "div" / "div.sym": loop})
     # next to a cell simulated as extracted: stage from its "layout", div (x2) as its stand-in
     ext = ".subckt stage in out vss\nR1 in out 1k\nR2 out vss 4k\n.ends\n"
-    r = schematic.spice(lib / "tb.sch", res, top_subckt=False, extracted={lib / "stage.sch": ext},
-                        substitute={lib / "div.sym": alt})
+    r = schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False, extracted={lib / "stage" / "stage.sch": ext},
+                        substitute={lib / "div" / "div.sym": alt})
     assert r.extracted == ["stage"] and r.substituted == ["l/div"] and "R2 out vss 4k" in r.text and "\nx2 in o2 0 div_alt\n" in r.text
-    r = schematic.spice(lib / "tb.sch", res, top_subckt=False, extracted={lib / "stage.sch": ext},
-                        substitute={lib / "stage.sym": schematic.Standin("l/stage", "l/div_alt", "div_alt", None,
-                                                                         lib / "div_alt.sch", lib / "div_alt.sch")})
+    r = schematic.spice(lib / "tb" / "tb.sch", res, top_subckt=False, extracted={lib / "stage" / "stage.sch": ext},
+                        substitute={lib / "stage" / "stage.sym": schematic.Standin("l/stage", "l/div_alt", "div_alt", None,
+                                                                         lib / "div_alt" / "div_alt.sch", lib / "div_alt" / "div_alt.sch")})
     assert r.extracted == [] and "\nx1 in o1 0 div_alt\n" in r.text                       # the stand-in, not the layout
 
 
@@ -198,11 +199,11 @@ def test_a_standin_that_contains_the_cell_it_replaces_at_any_depth_or_shares_a_n
     a cycle."""
     root, srv, lib, ctx = _setup()
     pins = ("in", "out", "vss")
-    for cell, places in (("wrap", "div.sym"), ("div_s", "wrap.sym"), ("div_w", "wrap.sym"), ("wrap_d", "div.sym")):
-        (lib / f"{cell}.sym").write_text(_sym(list(pins)))
-        (lib / f"{cell}.sch").write_text(_sch([(places, {"name": "x1"}, {p: p for p in pins})], pins))
-    (lib / "tbw.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
-                                       ("wrap.sym", {"name": "x1"}, {"in": "in", "out": "o1", "vss": "0"})]))
+    for cell, places in (("wrap", "l/div/div.sym"), ("div_s", "l/wrap/wrap.sym"), ("div_w", "l/wrap/wrap.sym"), ("wrap_d", "l/div/div.sym")):
+        cellfiles.at(lib, f"{cell}.sym").write_text(_sym(list(pins)))
+        cellfiles.at(lib, f"{cell}.sch").write_text(_sch([(places, {"name": "x1"}, {p: p for p in pins})], pins))
+    cellfiles.at(lib, "tbw.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
+                                       ("l/wrap/wrap.sym", {"name": "x1"}, {"in": "in", "out": "o1", "vss": "0"})]))
     for subst, msg in (({"l/div": "l/div_s"}, "substitute l/div -> l/div_s: l/div_s contains l/div (div_s > wrap > div), "
                                               "the cell it replaces"),
                        ({"l/div": "l/div_w", "l/wrap": "l/wrap_d"},
@@ -213,13 +214,13 @@ def test_a_standin_that_contains_the_cell_it_replaces_at_any_depth_or_shares_a_n
     # another library's cells of the names of l's: div_alt (9/10) and stage
     srv.project("p").create_library("m")
     mlib = srv.project("p").library("m").path
-    (mlib / "div_alt.sym").write_text(_sym(list(pins)))
-    (mlib / "div_alt.sch").write_text(_divider("9k"))
-    (mlib / "stage.sym").write_text(_sym(list(pins)))
-    (mlib / "stage.sch").write_text(_divider("9k"))
-    (lib / "tb2.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
-                                       ("div.sym", {"name": "x2"}, {"in": "in", "out": "o2", "vss": "0"}),
-                                       ("div_alt.sym", {"name": "x3"}, {"in": "in", "out": "o3", "vss": "0"})]))
+    cellfiles.at(mlib, "div_alt.sym").write_text(_sym(list(pins)))
+    cellfiles.at(mlib, "div_alt.sch").write_text(_divider("9k"))
+    cellfiles.at(mlib, "stage.sym").write_text(_sym(list(pins)))
+    cellfiles.at(mlib, "stage.sch").write_text(_divider("9k"))
+    cellfiles.at(lib, "tb2.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
+                                       ("l/div/div.sym", {"name": "x2"}, {"in": "in", "out": "o2", "vss": "0"}),
+                                       ("l/div_alt/div_alt.sym", {"name": "x3"}, {"in": "in", "out": "o3", "vss": "0"})]))
     for tb, subst, other in (("tb2", {"l/div": "m/div_alt"}, "l/div_alt"), ("tb", {"l/div": "m/stage"}, "l/stage")):
         res, err = T.call(ctx, "run_simulation", {"lib": "l", "cell": tb, "analysis": {"type": "op"}, "substitute": subst})
         new = subst["l/div"]
@@ -233,8 +234,8 @@ def test_a_standin_that_contains_the_cell_it_replaces_at_any_depth_or_shares_a_n
 def test_what_a_standin_hides_is_named(monkeypatch):
     """A cell simulated as extracted, or varied, that lies inside a replaced cell: the message names the stand-in."""
     root, srv, lib, ctx = _setup()
-    (lib / "tbs.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
-                                       ("stage.sym", {"name": "x1"}, {"in": "in", "out": "o1", "vss": "0"})]))
+    cellfiles.at(lib, "tbs.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
+                                       ("l/stage/stage.sym", {"name": "x1"}, {"in": "in", "out": "o1", "vss": "0"})]))
     d = srv.jobs.runs_dir(srv.project("p").path) / "20260101-000000-pex0"
     d.mkdir(parents=True)
     (d / "extracted.spice").write_text(".subckt div in out vss\nR1 in out 1k\nR2 out vss 4k\n.ends\n")
@@ -308,16 +309,16 @@ def test_a_run_with_standins_is_never_taken_for_one_without():
     for job in (plain, alt, swept):
         assert provenance.freshness(srv, "p", job.status()) == {"fresh": True, "changed": []}
     # the stand-in changes: the runs with it are outdated, the run without is not; the original changes: the reverse
-    (lib / "div_alt.sch").write_text(_divider("4k"))
+    cellfiles.at(lib, "div_alt.sch").write_text(_divider("4k"))
     assert provenance.freshness(srv, "p", alt.status())["changed"] == ["schematic netlist of l/tb changed"]
     assert provenance.freshness(srv, "p", swept.status())["fresh"] is False
     assert provenance.freshness(srv, "p", plain.status())["fresh"] is True
-    (lib / "div_alt.sch").write_text(_divider("3k"))
-    (lib / "div.sch").write_text(_divider("2k"))
+    cellfiles.at(lib, "div_alt.sch").write_text(_divider("3k"))
+    cellfiles.at(lib, "div.sch").write_text(_divider("2k"))
     assert provenance.freshness(srv, "p", alt.status())["fresh"] is True
     assert provenance.freshness(srv, "p", plain.status())["fresh"] is False
     # the stand-in's pins change so that it no longer stands in: outdated, not an error
-    (lib / "div_alt.sym").write_text(_sym(["in", "vss", "out"]))
+    cellfiles.at(lib, "div_alt.sym").write_text(_sym(["in", "vss", "out"]))
     assert provenance.freshness(srv, "p", alt.status())["fresh"] is False
     for job in (plain, alt, swept):
         while job.status()["state"] in ("queued", "running"):

@@ -26,9 +26,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, FiniteFloat
 
-from undine.agents import agent, turns, llm, llm_context, mcp as mcpmod
+from undine.agents import agent, agent_tools, turns, llm, llm_context, mcp as mcpmod
 from undine.server import live
-from undine.store import deps, gitsrc, locked, oplog, packages, provenance, cellviews, trust, vendor
+from undine.store import cellpath, deps, gitsrc, locked, oplog, packages, provenance, cellviews, trust, vendor
 from undine.store import index as ix
 from undine.checks import magicflow, parasitics, stdcells, tapeout, verify
 from undine.pdks import ciel, compat, fetchjobs, pcell, pdkops
@@ -204,6 +204,7 @@ class Server:
         self._previews: dict[str, changesetmod.Preview] = {}    # "<project>~<id>" -> where its worktrees are
         self._cs_projects: dict[str, str] = {}                  # changeset id -> its project (lease_ended)
         self._cs_swept: set[str] = set()                        # projects whose changesets were tidied (changeset.py)
+        self._formats: dict[str, int] = {}                      # project -> its format when this server last opened it
 
     def project(self, name: str):
         """A project by name. `<project>~<changeset>` is the working copy of a changeset, in its git worktree
@@ -215,7 +216,20 @@ class Server:
             if not (d / "project.json").is_file():
                 raise KeyError(f"no changeset preview {name}")
             return changesetmod.Baseline(d, self.pdks) if base else changesetmod.Working(d, self.pdks)
-        return self.store.get(name)
+        prj = self.store.get(name)
+        fmt = prj.meta.get("format", 1)
+        with self.lock:
+            seen = self._formats.get(name)
+            self._formats[name] = fmt
+        if prj.migration is not None or (seen is not None and seen < 4 <= fmt):
+            # the project's cells moved into their folders (format 3 -> 4, cellmigrate.py), by this open or by another
+            # process (`python -m undine migrate`, a CLI command opening it) since this server last opened it: an
+            # editor or a layout opened before holds the old flat paths and would write a flat file back beside the
+            # folders
+            with self.lock:
+                self._drop_open({name: prj.path}, [])
+                self.netlist_shas.clear()
+        return prj
 
     def preview(self, name: str) -> changesetmod.Preview:
         """Where the preview `<project>~<id>` (or `...~base`) is, from the changeset's record, read once (KeyError:
@@ -262,7 +276,7 @@ class Server:
             if result_out is not None:
                 result_out.append(r)
             return r.text, r.warnings
-        path = prj.library(lib).path / f"{sc}.sch"
+        path = prj.library(lib).cell_path(sc, ".sch")
         if not path.is_file():
             raise KeyError(f"no schematic {lib}/{sc}")
         res = xschem.SymbolResolver(prj.symbol_paths())
@@ -284,7 +298,7 @@ class Server:
         """The netlist a simulation gets from testbench `lib/sc`: as drawn, or with property `overrides` for a sweep,
         with `extracted` {"lib/cell": (its schematic, extracted subcircuit)} in place of those cells, and with
         `substitute` {"lib/cell": its stand-in} (checked: standins) netlisting every instance of a cell as another."""
-        path = prj.library(lib).path / f"{sc}.sch"
+        path = prj.library(lib).cell_path(sc, ".sch")
         if not path.is_file():
             raise KeyError(f"no schematic {lib}/{sc}")
         res = xschem.SymbolResolver(prj.symbol_paths())
@@ -297,7 +311,7 @@ class Server:
             """Why cell `name` is not netlisted from its schematic when a stand-in is the cause, in words."""
             for k, v in (substitute or {}).items():
                 klib, _, kcell = k.partition("/")
-                if k not in r.substituted or not (sch := prj.library(klib).path / f"{kcell}.sch").is_file():
+                if k not in r.substituted or not (sch := prj.library(klib).cell_path(kcell, ".sch")).is_file():
                     continue
                 if name == kcell:
                     return f"{k} is netlisted as its stand-in {v} (substitute)"
@@ -330,10 +344,12 @@ class Server:
         def files(key: str, what: str) -> tuple[Path | None, Path | None, list[str]]:
             lib, _, cell = key.partition("/")
             try:
-                d = prj.library(lib).path
+                library = prj.library(lib)
             except KeyError:
                 raise ValueError(f"{what}: no library {lib}") from None
-            sym, sch = d / f"{cell}.sym", d / f"{cell}.sch"
+            if not cell:
+                raise ValueError(f"{what}: no cell {key} (neither a symbol nor a schematic)")
+            sym, sch = library.cell_path(cell, ".sym"), library.cell_path(cell, ".sch")
             if sym.is_file():
                 return sym, sch if sch.is_file() else None, [p.name for p in schematic.sym_pins(res.load(str(sym), None))]
             if sch.is_file():
@@ -391,9 +407,10 @@ class Server:
         for lb in prj.libraries().values():
             if lb.origin == "dep":                           # changes only through sync / update (deps.py)
                 fp.append((lb.name, _dep_hash(prj.path, lb.name)))
-            elif not lb.readonly and lb.path.is_dir():
-                fp += [(f.name, s.st_mtime_ns, s.st_size) for f in sorted(lb.path.iterdir())
-                       if f.suffix in (".sch", ".sym") and (s := f.stat())]
+            elif not lb.readonly and lb.path.is_dir():       # its cell folders' (FlatLayoutError: not migrated)
+                fp += [(f"{lb.name}/{f.parent.name}/{f.name}", s.st_mtime_ns, s.st_size)
+                       for views in lb.cell_files((".sch", ".sym")).values() for f in views.values()
+                       if (s := f.stat())]
         # every directory in .undine/deps/, declared or not: a leftover one (project.json no longer names it) still
         # resolves there, so sync removing it changes the netlist (Project.symbol_paths)
         dep_root = prj.path / deps.DEPS
@@ -548,7 +565,7 @@ class Server:
         ropts = parasitics.res_options(res_threshold_ohm, res_nets) if mode == "rc" else {}
         db = self.db(project, lib)
         design, ports, elements = [provenance.layout_entry(db, lib, cell)], None, None
-        sch = prj.library(lib).path / f"{cell}.sch"
+        sch = prj.library(lib).cell_path(cell, ".sch")
         if sch.is_file():
             res = xschem.SymbolResolver(prj.symbol_paths())
             ports = [p[0] for p in schematic.connectivity(sch, res, cell).ports]
@@ -585,7 +602,7 @@ class Server:
             raise ValueError(f"{lib}/{cell} has no finished parasitic extraction" + (f" of mode {mode}" if mode else "")
                              + (f": job {busy[0]} is still running (wait_for job:{busy[0]})" if busy else f": {run} first"))
         stale = None
-        has_sch = (prj.library(lib).path / f"{cell}.sch").is_file()
+        has_sch = prj.library(lib).cell_path(cell, ".sch").is_file()
         for st in done:
             fresh = provenance.freshness(self, project, st)
             if has_sch and not any(e.get("view") == "schematic-interface" for e in (st.get("inputs") or {}).get("design", [])):
@@ -712,7 +729,7 @@ class Server:
             subs = {}
             for key, st in views.items():
                 vlib, _, vcell = key.partition("/")
-                subs[key] = (prj.library(vlib).path / f"{vcell}.sch",
+                subs[key] = (prj.library(vlib).cell_path(vcell, ".sch"),
                              (self.jobs.get(prj.path, st["id"]).path / "extracted.spice").read_text())
                 # a job named stays this job: the entry is outdated with it, not when a newer extraction comes
                 ext_entries.append({"view": "extraction", "lib": vlib, "cell": vcell, "mode": st.get("mode"),
@@ -956,7 +973,7 @@ class Server:
                 add(f"KLayout {name}", lambda opts=opts: self.prepare_drc(project, lib, cell, d["drc"][0], opts))
         if d["magic"]:
             add("Magic DRC", lambda: self.prepare_magic_drc(project, lib, cell))
-        if (prj.library(lib).path / f"{cell}.sch").is_file():
+        if prj.library(lib).cell_path(cell, ".sch").is_file():
             if d["lvs"]:
                 add("KLayout LVS", lambda: self.prepare_lvs(project, lib, cell, options=lvs_opts))
             if d["magic"] and d["netgen"]:
@@ -1037,7 +1054,7 @@ class Server:
         if view == "readme":                              # the library's own (cell None), as a restore replays it
             return self.readme_editor(project, lib)
         prj = self.project(project)
-        p = prj.library(lib).path / f"{cell}.{'sch' if view == 'schematic' else 'sym'}"
+        p = prj.library(lib).cell_path(cell, ".sch" if view == "schematic" else ".sym")   # lib/<cell>/<cell>.sch
         with self.lock:
             if p not in self.editors:
                 self.editors[p] = SchEditor(p, xschem.SymbolResolver(prj.symbol_paths()), self.oplog(project, lib))
@@ -1054,7 +1071,7 @@ class Server:
     def netlist_editor(self, project: str, lib: str, cell: str) -> netlistmod.NetlistEditor:
         check_name(cell)
         prj = self.project(project)
-        sch = prj.library(lib).path / f"{cell}.sch"
+        sch = prj.library(lib).cell_path(cell, ".sch")
         key = netlistmod.path_of(sch)
         with self.lock:
             if key not in self.editors:
@@ -1083,8 +1100,9 @@ class Server:
 
     def rtl_editor(self, project: str, lib: str, cell: str) -> rtl.RtlEditor:
         check_name(cell)
-        lib_dir = self.project(project).library(lib).path
-        key = lib_dir / f"{cell}.rtl"                     # one editor per cell, whichever suffix its file has
+        library = self.project(project).library(lib)
+        lib_dir = library.path
+        key = library.cell_path(cell, ".rtl")             # one editor per cell, whichever suffix its file has
         with self.lock:
             if key not in self.editors:
                 self.editors[key] = rtl.RtlEditor(lib_dir, cell, self.oplog(project, lib))
@@ -1132,7 +1150,7 @@ class Server:
                 continue
             tlib, _, tcell = str(spec["testbench"]).rpartition("/")
             try:
-                f = prj.library(tlib or lib).path / f"{tcell}.sch"
+                f = prj.library(tlib or lib).cell_path(tcell, ".sch")
                 out[spec["testbench"]] = intentmod.testbench_measures(_code_text(f.read_text(errors="replace")))
             except (OSError, KeyError, ValueError):
                 out[spec["testbench"]] = {}
@@ -1141,7 +1159,7 @@ class Server:
     def _design_refs(self, project: str, lib: str, cell: str) -> dict | None:
         prj = self.project(project)
         library = prj.library(lib)
-        sch = library.path / f"{cell}.sch"
+        sch = library.cell_path(cell, ".sch")
         cells = [c["name"] for c in library.cells()]
         if not sch.is_file():
             src = rtl.find_file(library.path, cell)
@@ -1177,9 +1195,16 @@ class Server:
             if d in seen or not d.is_dir():
                 continue
             seen.add(d)
-            for f in sorted(d.glob("*.sym")):
-                if lib is None or not lib.internal(f.stem):
-                    out.append({"lib": name, "name": f.stem, "ref": f"{name}/{f.name}"})
+            if lib is None or lib.origin == "pdk":       # Xschem's devices, a PDK's symbols: flat, `lib/cell.sym`
+                for f in sorted(d.glob("*.sym")):
+                    if lib is None or not lib.internal(f.stem):
+                        out.append({"lib": name, "name": f.stem, "ref": f"{name}/{f.name}"})
+                continue
+            # a project's or a dependency's library: one folder per cell, placed as `lib/cell/cell.sym` (a library
+            # still in the flat layout raises cellpath.FlatLayoutError, saying to migrate or update it)
+            for cell in lib.cell_files((cellpath.SYMBOL,)):
+                if not lib.internal(cell):
+                    out.append({"lib": name, "name": cell, "ref": cellpath.sym_ref(name, cell)})
         return out
 
     def model_env(self, prj) -> dict[str, str]:
@@ -1406,6 +1431,11 @@ def _err(e: Exception) -> HTTPException:
         err = HTTPException(400, str(e))
         err.code = "unsupported_library"
         err.extra = {k: getattr(e, k, None) for k in ("library", "path", "kind", "target")}
+        return err
+    if isinstance(e, cellpath.FlatLayoutError):        # cells at a library's top: the project needs migrating (or a
+        err = HTTPException(409, str(e))               # dependency an update); never read as a library without cells
+        err.code = "flat_layout"
+        err.extra = {"library": str(e.lib_dir), "flat_files": e.files[:20]}
         return err
     if isinstance(e, StaleEdit):
         err = HTTPException(409, str(e))
@@ -1934,7 +1964,10 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
     def project(project: str):
         try:
             prj = srv.project(project)
-            return {**prj.public(), "libraries": [l.public() for l in prj.libraries().values()]}
+            # migration_refused: the project stays in the flat layout (format 3) while a changeset is open, and its
+            # libraries' cells cannot be read until it moves (cellpath.FlatLayoutError says so where they are read)
+            return {**prj.public(), "libraries": [l.public() for l in prj.libraries().values()],
+                    **({"migration_refused": prj.migration_refused} if getattr(prj, "migration_refused", None) else {})}
         except Exception as e:
             raise _err(e)
 
@@ -1960,7 +1993,8 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             if unknown or not req.views:
                 raise ValueError(f"views must be schematic, symbol, rtl and / or layout (got {sorted(req.views)})")
             views = [v for v in ("schematic", "symbol", "rtl", "layout") if v in req.views]
-            sch, sym = library.path / f"{name}.sch", library.path / f"{name}.sym"
+            agent_tools.check_cell_target(library, name)
+            sch, sym = library.cell_path(name, ".sch"), library.cell_path(name, ".sym")
             exists = {"schematic": sch.exists(), "symbol": sym.exists(), "rtl": rtl.find_file(library.path, name) is not None,
                       "layout": name in library.layout_cells()[0]}
             if taken := [v for v in views if exists[v]]:
@@ -1968,7 +2002,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             srv.oplog(project, lib).guard()
             # Resolve the ports before creating anything: malformed schematics must not leave half-created views.
             ports = schematic.connectivity(sch, xschem.SymbolResolver(prj.symbol_paths())).ports if "symbol" in views and sch.is_file() else []
-            library.path.mkdir(parents=True, exist_ok=True)
+            library.path.mkdir(parents=True, exist_ok=True)       # each view's writer makes the cell's folder
             if "schematic" in views:
                 ed = srv.editor(project, lib, name, "schematic")
                 with ed.recording("create_cell", {"view": "schematic"}, x_undine_actor, None, srv.changeset_of(project)):
@@ -1999,9 +2033,12 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             library = srv.project(project).library(lib)
             if library.readonly:
                 raise PermissionError("library is read-only")
-            p = library.path / f"{check_name(req.name)}.sch"
+            name = check_name(req.name)
+            agent_tools.check_cell_target(library, name)
+            p = library.cell_path(name, ".sch")
             if p.exists():
                 raise ValueError(f"schematic {req.name} exists")
+            p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(xschem.dump(xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")))
             netlistmod.sync(p, xschem.SymbolResolver(srv.project(project).symbol_paths()))     # and its netlist view
             return {"name": req.name}
@@ -2924,11 +2961,16 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                 model = xschem.parse(text)
                 if "xschem" not in model.version.lower() or "file_version=" not in model.version:
                     raise ValueError("Choose an Xschem .sch or .sym file")
+                agent_tools.check_cell_target(library, name)
+                # a file from outside places the project's cells flat (`lib/cell.sym`, a bare `cell.sym` beside it):
+                # those references become `lib/cell/cell.sym`, as the format 4 migration rewrites them
+                text, rewritten, unresolved = agent_tools.import_refs(srv.project(project), library, text)
                 ed = srv.editor(project, lib, name, req.view)
                 with ed.recording("import_cell", {"path": str(src), "view": req.view}, x_undine_actor,
                                   None, srv.changeset_of(project)):
                     ed.create_file(text)
-                return {"new_cells": [name], "view": req.view}
+                return {"new_cells": [name], "view": req.view, "refs_rewritten": rewritten,
+                        "unresolved": unresolved}
             # Import merges saved layout files. Do not discard a cached editor's
             # unsaved work or evict it when reading an invalid source fails.
             db = srv.db(project, lib)
@@ -3324,7 +3366,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         """SPICE netlist of a schematic. backend: undine | xschem | vlsirtools."""
         try:
             prj = srv.project(project)
-            path = prj.library(lib).path / f"{cell}.sch"
+            path = prj.library(lib).cell_path(cell, ".sch")
             if not path.is_file():
                 raise KeyError(f"no schematic {lib}/{cell}")
             res = xschem.SymbolResolver(prj.symbol_paths())
@@ -3895,7 +3937,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                 raise llm.LlmPolicyError("LLM use is disabled on this server (--llm-policy none)")
             ctx = req.context
             lib = srv.project(project).library(ctx.lib)
-            if not (lib.path / f"{ctx.cell}.sch").is_file() and ctx.cell not in lib.layout_cells()[0]:
+            if not lib.cell_path(ctx.cell, ".sch").is_file() and ctx.cell not in lib.layout_cells()[0]:
                 raise KeyError(f"no cell {ctx.lib}/{ctx.cell}")  # checked before anything is sent
             cur = llm_context.revision(srv, project, ctx.lib, ctx.cell)
             if ctx.revision and ctx.revision != cur:
@@ -4462,7 +4504,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
 
     def _sdl(project: str, lib: str, cell: str) -> sdl.Sdl:
         prj = srv.project(project)
-        path = prj.library(lib).path / f"{cell}.sch"
+        path = prj.library(lib).cell_path(cell, ".sch")
         if not path.is_file():
             raise KeyError(f"no schematic {lib}/{cell}")
         return sdl.Sdl(prj.pdk, srv.db(project, lib), path, xschem.SymbolResolver(prj.symbol_paths()))

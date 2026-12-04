@@ -2,11 +2,11 @@
 
 A cell is the unit. Its intent (intent.py) is meta information on top of it; under it are its views:
 
-    source views    edited by people and agents
-      schematic     <cell>.sch      the circuit (connectivity and drawing)
-      symbol        <cell>.sym      the cell as others place it
-      rtl           <cell>.sv / .v  the behaviour
-      layout        <cell>.oas      the geometry (its devices can be generated from the schematic)
+    source views    edited by people and agents; files of the cell's folder (store/cellpath.py)
+      schematic     <cell>/<cell>.sch      the circuit (connectivity and drawing)
+      symbol        <cell>/<cell>.sym      the cell as others place it (`C {<lib>/<cell>/<cell>.sym}`)
+      rtl           <cell>/<cell>.sv / .v  the behaviour
+      layout        <cell>/<cell>.oas      the geometry (its devices can be generated from the schematic)
       test          testbenches: schematics that place this cell and drive it (no ports of their own; sources or
                     simulation commands), testbenches a spec of its intent names, test views of its intent
     derived views   generated from source views; each records what it was generated from (provenance.py)
@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 
 from undine.design import intent
-from undine.store import provenance
+from undine.store import cellpath, provenance
 from undine.layouts import sdl
 from undine.schematics import symbolcheck, xschem
 
@@ -59,14 +59,14 @@ def users(prj, lib: str, cell: str, model: dict) -> tuple[list[dict], list[dict]
     for lname, l in prj.libraries().items():
         if l.origin != "project" or not l.path.is_dir():
             continue
-        ref = rf"(?:{re.escape(lib)}/)?" if lname == lib else rf"{re.escape(lib)}/"   # another library names the library
-        pat = re.compile(rf"^C \{{{ref}{re.escape(cell)}\.sym\}}", re.M)
-        for sch in sorted(l.path.glob("*.sch")):
-            if (lname, sch.stem) == (lib, cell):
+        # every schematic, the cell's own library's too, places it by its folder: `C {lib/cell/cell.sym}`
+        pat = re.compile(rf"^C \{{{re.escape(cellpath.sym_ref(lib, cell))}\}}", re.M)
+        for c, views in l.cell_files((".sch",)).items():
+            if (lname, c) == (lib, cell):
                 continue
-            text = sch.read_text(errors="replace")
+            text = views[".sch"].read_text(errors="replace")
             if pat.search(text):
-                (tests if is_testbench(text) else used).setdefault((lname, sch.stem), []).append(f"places {cell}")
+                (tests if is_testbench(text) else used).setdefault((lname, c), []).append(f"places {cell}")
     for view, it in intent.all_items(model):
         tb = (it.get("spec") or {}).get("testbench")
         if tb:
@@ -101,7 +101,7 @@ def overview(srv, project: str, lib: str, cell: str) -> dict:
         try:
             if v == "schematic" and v in present:
                 from undine.schematics import netlist
-                nl = netlist.current(library.path / f"{cell}.sch", xschem.SymbolResolver(prj.symbol_paths()),
+                nl = netlist.current(library.cell_path(cell, ".sch"), xschem.SymbolResolver(prj.symbol_paths()),
                                      write=not library.readonly)
                 if nl["pending"]:
                     row["notes"].append(f"{len(nl['pending'])} connections in the netlist not drawn yet")
@@ -111,7 +111,7 @@ def overview(srv, project: str, lib: str, cell: str) -> dict:
                 if not cmp["match"]:
                     row["notes"].append(f"differs from the schematic's ports ({cmp['total']})")
             if v == "layout" and v in present and "schematic" in present and prj.pdk:
-                st = sdl.Sdl(prj.pdk, srv.db(project, lib), library.path / f"{cell}.sch",
+                st = sdl.Sdl(prj.pdk, srv.db(project, lib), library.cell_path(cell, ".sch"),
                              xschem.SymbolResolver(prj.symbol_paths())).status()
                 row["fresh"] = not (st["stale"] or st["missing"])
                 if st["stale"]:
@@ -125,7 +125,8 @@ def overview(srv, project: str, lib: str, cell: str) -> dict:
     tbs, used_in = users(prj, lib, cell, model)
     tests = []
     for tb in tbs:
-        exists = (prj.library(tb["lib"]).path / f"{tb['cell']}.sch").is_file() if tb["lib"] in prj.libraries() else False
+        exists = (prj.library(tb["lib"]).cell_path(tb["cell"], ".sch").is_file() if tb["lib"] in prj.libraries()
+                  else False)
         run = _latest(jobs, kind="sim", lib=tb["lib"], cell=tb["cell"])
         sim = None
         if run:

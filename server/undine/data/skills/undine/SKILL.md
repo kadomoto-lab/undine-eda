@@ -77,6 +77,10 @@ writer's runs are. Do not `open_changeset id=...` a changeset you only verify.
   cell; the intent keeps the checkable data. After a design change, update the cell's section in the same changeset
   (`edit_readme(...)` / `set_readme(...)`; keep what is there), and say in your summary what you changed in it:
   [readme.md](references/readme.md).
+- **A cell is a folder.** A library holds one folder per cell, `libs/<lib>/<cell>/`, with the cell's views in it
+  (`<cell>.sch`, `.sym`, `.netlist.yaml`, `.intent.yaml`, `.sv`, `.oas`). A schematic places a library's cell by its
+  folder path, `<lib>/<cell>/<cell>.sym` (a PDK's or Xschem's own symbols keep theirs: `sky130_fd_pr/nfet_01v8.sym`,
+  `devices/ipin.sym`). Take a symbol's reference from `list_symbols` rather than writing it.
 - **The netlist is the truth for connectivity; the drawing shows it.** Read `get_netlist`. Tools that place devices
   without coordinates put them in free space and leave connections *pending* (a ratsnest) rather than redrawing what
   a person drew.

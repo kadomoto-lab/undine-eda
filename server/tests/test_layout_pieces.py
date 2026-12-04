@@ -268,7 +268,7 @@ def test_unused_generated_cells_are_left_out_of_the_checks_deleted_on_request_an
     assert out["deleted"] == unused and all(db.layout.cell(n) is None for n in unused)
     assert not sdl.unused_generated(db.layout) and {i["cell"] for i in db.instances("u")} == used
     db.save()
-    assert not any((db.lib.path / f"{n}.oas").exists() or any(db.lib.path.glob(f"{n}.*")) for n in unused)
+    assert not any((db.lib.path / n).exists() or any(db.lib.path.glob(f"{n}.*")) for n in unused)
     steps = _call(ctx, "get_changeset")["changes"]
     assert steps[-1]["op"] == "delete_unused_cells"
     said = [x for v in steps[-1]["cells"].values() for x in v]           # each cell one line, its content counted

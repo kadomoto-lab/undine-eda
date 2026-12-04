@@ -53,8 +53,10 @@ _COMMIT = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _HEXISH = re.compile(r"^[0-9a-fA-F]+$")
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 CELL_SUFFIXES = (".sch", ".sym", ".oas", ".sv", ".v")
-# the [files] include `pkg init` writes (the design's example)
-DEFAULT_INCLUDE = ("*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**", "README.md", "LICENSE")
+# the [files] include `pkg init` writes (the design's example): each cell's views in its folder (store/cellpath.py),
+# the library's README and LICENSE at its root
+DEFAULT_INCLUDE = ("*/*.sch", "*/*.sym", "*/*.oas", "*/*.netlist.yaml", "*/*.intent.yaml", "*/*.sv", "*/*.v",
+                   "README.md", "LICENSE")
 _EXPORT_SUFFIXES = (".sym", ".sch", ".oas")
 
 TABLES = ("package", "pdk", "dependencies", "exports", "files", "checks", "renames")
@@ -314,7 +316,7 @@ class _Parser:
             raise self.err(_kp(*path), f"{local!r} is not a local name", _NAME_FIX)
         if local == own:
             raise self.err(_kp(*path), "the package depends on itself",
-                           f"drop it: the package's own cells are placed as {own}/<cell>.sym already")
+                           f"drop it: the package's own cells are placed as {own}/<cell>/<cell>.sym already")
         if isinstance(v, str):
             return IndexDep(local, local, v)
         if not isinstance(v, dict):
@@ -383,7 +385,7 @@ class _Parser:
         self.known(t, _KEYS["files"], "files")
         pats = self.strings(t, "include", "files")
         if pats is None:
-            raise self.err("files.include", "missing", 'list the files, e.g. include = ["*.sch", "*.sym"]')
+            raise self.err("files.include", "missing", 'list the files, e.g. include = ["*/*.sch", "*/*.sym"]')
         for p in pats:
             if (problem := _pattern_problem(p)) is not None:
                 raise self.err("files.include", f"{p!r} {problem[0]}", problem[1])
@@ -522,22 +524,40 @@ def select(include, paths) -> set[str]:
 
 
 def check_files(m: Manifest, paths, where: str, strict: bool = False) -> None:
-    """Refuses a selection with no top-level cell and exported cells the selection does not have; with strict=True
-    (publishing) also a waiver for a cell that is not among the package's top-level cells."""
+    """Refuses a selection with no cell (a cell folder holding '<cell>/<cell>.sch', .sym, .oas, .sv or .v:
+    store/cellpath.py) and exported cells the selection does not have; with strict=True (publishing) also a waiver for
+    a cell that is not among the package's cells. A selection with cell files at its top and no cell folder is the
+    layout before cell folders, refused saying so; so is one with cell files at its top beside cell folders (of any
+    view, cellpath.VIEW_SUFFIXES: a consumer's reader refuses the whole library for one)."""
+    from undine.store import cellpath
     sel = select(m.include, paths)
-    top = {p for p in sel if "/" not in p}
-    if not any(p.endswith(CELL_SUFFIXES) for p in top):
+    cells = cellpath.cells_of(sel, CELL_SUFFIXES)
+    if not cells:
+        if cellpath.flat_of(sel, CELL_SUFFIXES):
+            raise _err(where, "", "its cells are files at the top of its directory (the layout before cell folders), "
+                       "which this Undine does not read",
+                       "each cell is a folder now, <cell>/<cell>.sch: open the project with this Undine (it moves "
+                       "them, project format 4), change [files] include to patterns such as \"*/*.sch\", and publish "
+                       "a new version")
         if m.include is None:
-            raise _err(where, "", "no top-level cell (.sch, .sym, .oas, .sv or .v)",
-                       "a package is a library: put its cells at the top of its directory")
-        raise _err(where, "files.include", "selects no top-level cell (.sch, .sym, .oas, .sv or .v)",
-                   'add patterns such as "*.sch" and "*.sym"; *.sch matches top-level cells only')
-    missing = [c for c in m.exports or () if not any(c + s in top for s in _EXPORT_SUFFIXES)]
+            raise _err(where, "", "no cell (a folder <cell>/ holding <cell>.sch, .sym, .oas, .sv or .v)",
+                       "a package is a library: one folder per cell, <cell>/<cell>.sch, at the top of its directory")
+        raise _err(where, "files.include", "selects no cell (<cell>/<cell>.sch, .sym, .oas, .sv or .v)",
+                   'add patterns such as "*/*.sch" and "*/*.sym"; each cell is a folder holding its views')
+    stray = cellpath.flat_of(sel, cellpath.VIEW_SUFFIXES)
+    if stray:                              # a consumer's every read of the library refuses it (cellpath.cells_in)
+        shown = ", ".join(stray[:5]) + (f" and {len(stray) - 5} more" if len(stray) > 5 else "")
+        raise _err(where, "files.include" if m.include is not None else "",
+                   f"selects {shown} at the top of the package, the layout before cell folders, beside its cell "
+                   "folders: a project installing it would refuse to read the library",
+                   "move each into its cell folder (<cell>/<cell>.sym; `python -m undine migrate PROJECT` does it in "
+                   "the project), or leave it out of [files] include")
+    missing = [c for c in m.exports or () if not any(s in cells.get(c, {}) for s in _EXPORT_SUFFIXES)]
     if missing:
         raise _err(where, "exports.cells", f"no .sym, .sch or .oas among the package's files for {', '.join(missing)}",
                    "add the cell's files to [files] include, or drop it from exports")
     for i, w in enumerate(m.checks.waive if m.checks and strict else ()):
-        if not any(w.cell + s in top for s in CELL_SUFFIXES):
+        if w.cell not in cells:
             raise _err(where, f"checks.waive[{i}].cell", f"{w.cell} is not a cell of the package",
                        "a waiver names a cell the package's files include (its own DRC run); fix the name or drop it")
 

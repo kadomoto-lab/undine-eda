@@ -25,6 +25,10 @@ Kinds (one row each) and their impact:
       netlist_changed                            file gone (netlisting reads the .sch again)
     pdk_variant_removed (cell "")              a variant of [pdk] variants dropped                    breaking
 
+A version whose tree is in the flat layout of an Undine before cell folders (cell files at the top, cellpath.flat_of)
+cannot be read here: compared with such a predecessor the new version is a baseline, one `layout_format` row
+(cell "") that is breaking (a major release; 0.x: a minor one), and no cell is compared.
+
 A cell renamed through [renames] is compared with its old self for every row below `renamed`. Internal cells get no
 row: their geometry reaches the exported cells through the layout's content and outline. Without [exports] every cell
 is exported but a generated PCell variant (Side.variants), as in the check report's cells.
@@ -37,7 +41,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from undine.store import cas
+from undine.store import cas, cellpath
 from undine.store import manifest as mf
 from undine.store import semver
 from undine.store.semver import Version
@@ -55,17 +59,25 @@ class Side:
 
     @property
     def cells(self) -> dict[str, list[str]]:
-        """{cell: views} of the tree's top-level cell files."""
+        """{cell: views} of the tree's cell folders (cellpath.cells_of)."""
         out: dict[str, list[str]] = {}
-        for p in self.files:
-            if "/" in p:
-                continue
+        for c, views in cellpath.cells_of(self.files, tuple(_CELL_SUFFIXES)).items():
             for suf, view in _CELL_SUFFIXES.items():
-                if p.endswith(suf):
-                    out.setdefault(p[: -len(suf)], [])
-                    if view not in out[p[: -len(suf)]]:
-                        out[p[: -len(suf)]].append(view)
+                if suf in views and view not in out.setdefault(c, []):
+                    out[c].append(view)
         return dict(sorted(out.items()))
+
+    def file(self, cell: str, suffix: str):
+        """The tree's entry (mode, hex) of `cell`'s view with `suffix`, None when it has none."""
+        return self.files.get(cellpath.cell_rel(cell, suffix))
+
+    def flat(self) -> bool:
+        """Whether the tree is in the layout before cell folders: cell files at its top and no cell folder."""
+        return bool(cellpath.flat_of(self.files, tuple(_CELL_SUFFIXES))) and not self.cells
+
+    def layout_files(self) -> dict:
+        """{path: entry} of the tree's layout files (each '<cell>/<cell>.oas')."""
+        return {cellpath.cell_rel(c, ".oas"): self.file(c, ".oas") for c, v in self.cells.items() if "layout" in v}
 
     _variants: set[str] | None = field(default=None, init=False, repr=False, compare=False)
 
@@ -78,18 +90,17 @@ class Side:
         return cells - self.variants() if ex is None else cells & set(ex)
 
     def variants(self) -> set[str]:
-        """The top-level cells taken as generated PCell variants when [exports] is absent (checkreport's rule,
+        """The cells taken as generated PCell variants when [exports] is absent (checkreport's rule,
         variant_candidate: a layout and nothing else, no intent file, and sdl.generated_cells says so); none when no
         cell is a layout only or the layouts cannot be read (the layout comparison then says why)."""
         if self._variants is None:
             from undine.store import checkreport
-            only = {c for c, v in self.cells.items() if v == ["layout"] and f"{c}.intent.yaml" not in self.files}
+            only = {c for c, v in self.cells.items() if v == ["layout"] and self.file(c, ".intent.yaml") is None}
             self._variants = set()
             if only:
                 tmp = Path(tempfile.mkdtemp(prefix="undine-semverdiff-"))
                 try:
-                    cas.install({k: v for k, v in self.files.items() if "/" not in k and k.endswith(".oas")},
-                                tmp / "lib")
+                    cas.install(self.layout_files(), tmp / "lib")
                     self._variants = only & (checkreport._generated(tmp / "lib") or set())
                 except (OSError, cas.StoreError):
                     pass
@@ -127,7 +138,7 @@ class Change:
 
 def _sym(side: Side, cell: str):
     from undine.schematics import xschem
-    text = side.text(f"{cell}.sym")
+    text = side.text(cellpath.cell_rel(cell, ".sym"))
     if text is None:
         return None
     try:
@@ -138,7 +149,7 @@ def _sym(side: Side, cell: str):
 
 def _symbol(cell: str, old: str, prev: Side, new: Side) -> list[Change]:
     from undine.schematics.schematic import sym_pins, sym_template
-    a, b = prev.files.get(f"{old}.sym"), new.files.get(f"{cell}.sym")
+    a, b = prev.file(old, ".sym"), new.file(cell, ".sym")
     if a is None and b is None or (a and b and a[1] == b[1]):
         return []
     if b is None:
@@ -201,7 +212,7 @@ class _Library:
 
         from undine.layouts import layoutstore
         if self.layout is None and self.error is None:
-            oas = {k: v for k, v in self.side.files.items() if "/" not in k and k.endswith(".oas")}
+            oas = self.side.layout_files()
             try:
                 cas.install(oas, self.dir / "lib")
                 ly = kdb.Layout()
@@ -282,7 +293,7 @@ def _text_views(cell: str, old: str, prev: Side, new: Side) -> list[Change]:
     reads the cell's subcircuit from it, so a consumer placing the cell can no longer netlist or simulate it)."""
     out = []
     for view, suf, kind in _TEXT_VIEWS:
-        a, b = prev.files.get(f"{old}{suf}"), new.files.get(f"{cell}{suf}")
+        a, b = prev.file(old, suf), new.file(cell, suf)
         if (a or b) and (a or (None, None))[1] != (b or (None, None))[1]:
             what = "added" if a is None else "removed" if b is None else "changed"
             if view == "schematic" and what == "removed":
@@ -319,6 +330,11 @@ def compare(prev: Side, new: Side) -> tuple[list[Change], list[str], list[str]]:
     """(changes, warnings, problems) between two versions, for every cell exported by either, ordered by cell; the
     renames are new's [renames] for the versions after prev's up to new's (manifest.renames_between). Problems: KLayout
     missing while an exported cell has a layout on either side, a layout that cannot be read."""
+    if prev.flat():
+        return [Change("", "layout_format", None, f"version {prev.version} keeps its cells at the top of the package "
+                       "(the layout before cell folders), which this Undine cannot read: this version is a new "
+                       "baseline with cell folders (<cell>/<cell>.sym), so it needs a major release (0.x: a minor "
+                       "one), and its cells are not compared", "breaking")], [], []
     renames = mf.renames_between(new.manifest, prev.version, new.version)
     warnings = _rename_warnings(prev, new)
     problems: list[str] = []
@@ -350,16 +366,16 @@ def compare(prev: Side, new: Side) -> tuple[list[Change], list[str], list[str]]:
             rows.append(Change(y, "added", None, f"exported cell {y} added", "addition"))
     for y, x in pairs:
         rows += _symbol(y, x, prev, new)
-        a, b = prev.files.get(f"{x}.oas"), new.files.get(f"{y}.oas")
+        a, b = prev.file(x, ".oas"), new.file(y, ".oas")
         if a and not b:
             rows.append(Change(y, "layout_removed", "layout", "the layout was removed", "breaking"))
         elif b and not a:
             rows.append(Change(y, "layout_added", "layout", "a layout was added", "addition"))
         rows += _text_views(y, x, prev, new)
     def oas(side: Side) -> dict:
-        return {k: v[1] for k, v in side.files.items() if "/" not in k and k.endswith(".oas")}
+        return {k: v[1] for k, v in side.layout_files().items()}
     # any cell file changed: an exported cell's layout may change through a cell it places, so all are compared
-    laid = [(y, x) for y, x in pairs if f"{x}.oas" in prev.files and f"{y}.oas" in new.files]
+    laid = [(y, x) for y, x in pairs if prev.file(x, ".oas") and new.file(y, ".oas")]
     if laid and (oas(prev) != oas(new) or any(x != y for y, x in laid)):
         rows += _layouts(laid, prev, new, warnings, problems)
     pv = set(prev.manifest.pdk.variants) if prev.manifest is not None and prev.manifest.pdk else set()

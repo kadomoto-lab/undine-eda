@@ -22,7 +22,7 @@ from undine.server.api import Server  # noqa: E402
 from undine.simulation import modellib, sim  # noqa: E402
 from undine.store import deps, provenance, trust  # noqa: E402
 from test_changeset import setup  # noqa: E402
-from test_netlist_sources import _cell, _code, _devices, _r, _sub  # noqa: E402
+from test_netlist_sources import _code, _devices, _fcell, _r, _sub  # noqa: E402
 from test_pkg_index import NOW, _commit  # noqa: E402
 from test_provenance import _fake_job  # noqa: E402
 
@@ -77,8 +77,8 @@ class Case:
     def release(self, version: str, b_value: str = "2k", model: str = "1k", readme: str = "analog_ip\n") -> None:
         """Version `version` of the package: invb's resistor `b_value`, the model file's parameter `model`."""
         d = self.repo
-        _cell(d, "inva", [*_r("devices/res.sym", "R1", "1k"), _code("s1", f".include {self.models}")])
-        _cell(d, "invb", _r("devices/res.sym", "R1", b_value))
+        _fcell(d, "inva", [*_r("devices/res.sym", "R1", "1k"), _code("s1", f".include {self.models}")])
+        _fcell(d, "invb", _r("devices/res.sym", "R1", b_value))
         _commit(d, {"models.spice": f"* analog_ip models\n.param rmodel={model}\n", "README.md": readme,
                     "undine-package.toml": MANIFEST.format(v=version)}, version, f"v{version}")
 
@@ -89,7 +89,7 @@ class Case:
         else:
             deps.add(self.prj, "analog_ip", str(self.repo), f"v{version}")
             for tb, cell in (("tb_a", "inva"), ("tb_b", "invb")):
-                _cell(self.prj.library("l").path, tb, _sub(f"analog_ip/{cell}.sym", "x1"), ports=False)
+                _fcell(self.prj.library("l").path, tb, _sub(f"analog_ip/{cell}/{cell}.sym", "x1"), ports=False)
         trust.set_trusted(self.prj, f"analog_ip@{version}", True)
 
     def run(self, tb: str, reuse: bool = False) -> sim.Job:
@@ -246,7 +246,7 @@ def test_evidence_manifest_lists_packages_and_pdk(tmp_path):
         meta = cs.create("p", "A note", "evidence", "agent:test")
         work = srv.project(meta["preview"])
         inp = {"design": [], "pdk": pdk.id, "deck": None, "tools": {}, "options": {}}
-        about = provenance.about(work, [deps.dep_dir(work.path, "analog_ip").resolve() / "cell.sym"])
+        about = provenance.about(work, [deps.dep_dir(work.path, "analog_ip").resolve() / "cell" / "cell.sym"])
         d = srv.jobs.runs_dir(work.path) / "sim-0000"
         d.mkdir(parents=True)
         sim.Job(d).set(id="sim-0000", kind="sim", state="done", **provenance.meta(inp, about))

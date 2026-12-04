@@ -201,19 +201,29 @@ def test_select_matches_whole_paths_segment_by_segment():
             select([bad], paths)
 
 
-def test_check_files_wants_a_top_level_cell_and_every_export():
+def test_check_files_wants_a_cell_folder_and_every_export():
     m = P(MINIMAL + '[files]\ninclude = ["cells/*.sch"]\n')
-    with pytest.raises(ManifestError, match=r"ip: undine-package.toml: files.include: selects no top-level cell.*"
-                                            r"\*\.sch matches top-level cells only"):
+    with pytest.raises(ManifestError, match=r"ip: undine-package.toml: files.include: selects no cell .*"
+                                            r"\*/\*\.sch.*each cell is a folder"):
         check_files(m, ["cells/inv.sch", MANIFEST], "ip")
-    with pytest.raises(ManifestError, match="no top-level cell"):
-        check_files(P(MINIMAL), ["README.md", MANIFEST], "ip")
-    m = P(MINIMAL + '[exports]\ncells = ["inv", "buf", "nand"]\n[files]\ninclude = ["*.sym", "*.oas"]\n')
+    with pytest.raises(ManifestError, match=r"no cell \(a folder <cell>/"):
+        check_files(P(MINIMAL), ["README.md", "inv/notes.sch", "sub/inv/inv.sch", MANIFEST], "ip")
+    with pytest.raises(ManifestError, match="its cells are files at the top of its directory.*publish a new version"):
+        check_files(P(MINIMAL), ["inv.sch", "inv.sym", MANIFEST], "ip")          # a version before cell folders
+    m = P(MINIMAL + '[exports]\ncells = ["inv", "buf", "nand"]\n[files]\ninclude = ["*/*.sym", "*/*.oas"]\n')
     with pytest.raises(ManifestError, match=r"exports.cells: no .sym, .sch or .oas among the package's files for "
                                             r"buf, nand: add the cell's files to \[files\] include"):
-        check_files(m, ["inv.sym", "buf.sch", "nand.v", MANIFEST], "ip")
-    check_files(m, ["inv.sym", "buf.oas", "nand.sym", MANIFEST], "ip")
-    check_files(P(MINIMAL + '[files]\ninclude = ["*.v"]\n'), ["top.v"], "ip")
+        check_files(m, ["inv/inv.sym", "buf/buf.sch", "nand/nand.v", MANIFEST], "ip")
+    check_files(m, ["inv/inv.sym", "buf/buf.oas", "nand/nand.sym", MANIFEST], "ip")
+    check_files(P(MINIMAL + '[files]\ninclude = ["*/*.v"]\n'), ["top/top.v"], "ip")
+
+
+def test_default_include_selects_cell_folders():
+    paths = ["inv/inv.sch", "inv/inv.sym", "inv/inv.oas", "inv/inv.netlist.yaml", "inv/inv.intent.yaml", "top/top.sv",
+             "README.md", "LICENSE", "inv/run/out.raw", "old.sch", MANIFEST]
+    assert select(manifest.DEFAULT_INCLUDE, paths) == set(paths) - {"inv/run/out.raw", "old.sch"}
+    check_files(P(MINIMAL + '[files]\ninclude = [' + ", ".join(f'"{x}"' for x in manifest.DEFAULT_INCLUDE) + ']\n'),
+                paths, "ip")
 
 
 def _stored(fresh_store, text: str) -> dict:
@@ -331,14 +341,14 @@ def test_checks_and_renames_that_parsed_before_phase_5_still_parse_for_a_consume
     assert m.name == "ip" and m.checks is None and m.renames == {}
     assert m.raw == {k: v for k, v in tomllib.loads(text).items() if k in ("checks", "renames")}
     refused(text, strict=True)
-    check_files(m, ["inv.sch", MANIFEST], "ip")                       # no waiver rule for a consumer either
+    check_files(m, ["inv/inv.sch", MANIFEST], "ip")                   # no waiver rule for a consumer either
 
 
 def test_a_valid_waiver_for_a_missing_cell_is_refused_only_when_publishing():
     m = P(MINIMAL + '[checks]\nwaive = [{ cell = "gone", rules = ["m1.2"], reason = "r" }]\n')
-    check_files(m, ["inv.sch", MANIFEST], "ip")
+    check_files(m, ["inv/inv.sch", MANIFEST], "ip")
     with pytest.raises(ManifestError, match=r"checks.waive\[0\].cell: gone is not a cell of the package"):
-        check_files(m, ["inv.sch", MANIFEST], "ip", strict=True)
+        check_files(m, ["inv/inv.sch", MANIFEST], "ip", strict=True)
 
 
 def test_checks_and_renames_parse_to_their_types():
@@ -360,12 +370,12 @@ waive = [{ cell = "unit_cap", rules = ["m1.2", "m1.2", "li.3"], reason = "abutme
 def test_a_waiver_without_a_reason_or_for_a_cell_not_in_the_package_is_refused():
     refused(MINIMAL + '[checks]\nwaive = [{ cell = "inv", rules = ["m1.2"] }]\n', "checks.waive[0].reason: missing",
             strict=True)
-    m = P(MINIMAL + '[files]\ninclude = ["*.sch", "*.oas"]\n'
+    m = P(MINIMAL + '[files]\ninclude = ["*/*.sch", "*/*.oas"]\n'
                     '[checks]\nwaive = [{ cell = "unit_cap", rules = ["m1.2"], reason = "abutment cell" }]\n')
     with pytest.raises(ManifestError, match=r"ip: undine-package.toml: checks.waive\[0\].cell: unit_cap is not a cell "
                                             r"of the package"):
-        check_files(m, ["inv.sch", "unit_cap.sym", MANIFEST], "ip", strict=True)      # its .sym is not included
-    check_files(m, ["inv.sch", "unit_cap.oas", MANIFEST], "ip", strict=True)
+        check_files(m, ["inv/inv.sch", "unit_cap/unit_cap.sym", MANIFEST], "ip", strict=True)   # .sym not included
+    check_files(m, ["inv/inv.sch", "unit_cap/unit_cap.oas", MANIFEST], "ip", strict=True)
 
 
 def test_render_round_trips_the_design_example():

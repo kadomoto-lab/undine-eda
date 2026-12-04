@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
 MET1 = (68, 20)
 HEADER = "v {xschem version=3.4.5 file_version=1.2\n}\nG {}\nK {}\nV {}\nS {}\nE {}\n"
-BUF = HEADER + "C {inv.sym} 0 0 0 0 {name=x1}\nC {inv.sym} 200 0 0 0 {name=x2}\n"     # above inv
+BUF = HEADER + "C {l/inv/inv.sym} 0 0 0 0 {name=x1}\nC {l/inv/inv.sym} 200 0 0 0 {name=x2}\n"     # above inv
 
 
 @pytest.fixture(autouse=True)
@@ -85,9 +85,9 @@ def api(tmp_path):
     prj = srv.store.create("p")
     prj.create_library("l")
     d = prj.path
-    write(d, "libs/l/inv.sch", INV)
-    write(d, "libs/l/inv.sym", INV_SYM)
-    write(d, "libs/l/buf.sch", BUF)
+    write(d, "libs/l/inv/inv.sch", INV)
+    write(d, "libs/l/inv/inv.sym", INV_SYM)
+    write(d, "libs/l/buf/buf.sch", BUF)
     layout(d / "libs/l")
     return SimpleNamespace(srv=srv, client=TestClient(create_app(srv, None)), d=d, root=root)
 
@@ -148,7 +148,7 @@ def test_setup_makes_a_repository_and_status_lists_the_cells(api):
                          ("l", "inv", "symbol"): "untracked", ("l", "inv", "layout"): "untracked",
                          ("l", "via1", "layout"): "untracked"}
     inv = next(c for c in st["cells"] if c["cell"] == "inv")
-    assert [v["path"] for v in inv["views"]] == ["libs/l/inv.sch", "libs/l/inv.sym", "libs/l/inv.oas"]
+    assert [v["path"] for v in inv["views"]] == ["libs/l/inv/inv.sch", "libs/l/inv/inv.sym", "libs/l/inv/inv.oas"]
     assert others(st) == {".gitattributes": "untracked", ".gitignore": "untracked", "project.json": "untracked",
                           "undine.lock": "untracked"}
     # no commit yet: no log, and the working tree against the empty tree
@@ -159,7 +159,7 @@ def test_setup_makes_a_repository_and_status_lists_the_cells(api):
     assert sch["diff"]["kind"] == "schematic" and any(c["id"] == "inst:M1" and c["do"] == "add"
                                                       for c in sch["diff"]["changes"])
     # staged files of the first commit are added
-    git(api.d, "add", "libs/l/inv.sch")
+    git(api.d, "add", "libs/l/inv/inv.sch")
     assert views(get(api, "/api/p/p/git"))[("l", "inv", "schematic")] == "added"
     assert setup(api)["setup"] == st["setup"]              # again: nothing changes
 
@@ -207,17 +207,17 @@ def test_setup_adds_the_gitignore_lines_a_project_set_up_before_lacks(api):
 def test_status_by_cell_against_head(api):
     setup(api)
     head = commit(api.d, "base")
-    write(api.d, "libs/l/inv.sch", edit(INV, "W=2", "W=4"))      # modified
-    (api.d / "libs/l/inv.sym").unlink()                           # deleted
-    write(api.d, "libs/l/nand.sch", HEADER)                       # untracked
-    write(api.d, "libs/l/nand.sym", INV_SYM)
-    git(api.d, "add", "libs/l/nand.sym")                          # added
-    write(api.d, "libs/l/nand.intent.yaml", "notes: ''\n")
-    write(api.d, "libs/l/nand.netlist.yaml", "ports: []\n")
-    write(api.d, "libs/l/nand.sv", "module nand; endmodule\n")
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "W=2", "W=4"))      # modified
+    (api.d / "libs/l/inv/inv.sym").unlink()                           # deleted
+    write(api.d, "libs/l/nand/nand.sch", HEADER)                       # untracked
+    write(api.d, "libs/l/nand/nand.sym", INV_SYM)
+    git(api.d, "add", "libs/l/nand/nand.sym")                          # added
+    write(api.d, "libs/l/nand/nand.intent.yaml", "notes: ''\n")
+    write(api.d, "libs/l/nand/nand.netlist.yaml", "ports: []\n")
+    write(api.d, "libs/l/nand/nand.sv", "module nand; endmodule\n")
     write(api.d, "libs/l/notes.txt", "x\n")                       # in a library, of no cell
     write(api.d, "libs/l/sub/x.sch", HEADER)                      # in a library's subdirectory
-    write(api.d, "libs/old/gone.sym", INV_SYM)                    # libs/<lib>/ that project.json does not name
+    write(api.d, "libs/old/gone/gone.sym", INV_SYM)                    # libs/<lib>/ that project.json does not name
     write(api.d, "history/l.jsonl", "{}\n")
     write(api.d, "runs/r1/out.log", "ignored\n")                  # .gitignore
     prj = json.loads((api.d / "project.json").read_text())
@@ -241,7 +241,8 @@ def test_detached_head_and_non_utf8_names(api):
     setup(api)
     head = commit(api.d, "base")
     git(api.d, "checkout", "-q", "--detach")
-    cafe = (api.d / "libs/l").joinpath(os.fsdecode(b"caf\xe9.sch"))
+    cafe = (api.d / "libs/l").joinpath(os.fsdecode(b"caf\xe9"), os.fsdecode(b"caf\xe9.sch"))   # its cell folder
+    cafe.parent.mkdir()
     cafe.write_text(HEADER)
     r = api.client.get("/api/p/p/git")
     assert r.status_code == 200, r.text
@@ -249,7 +250,7 @@ def test_detached_head_and_non_utf8_names(api):
     assert st["branch"] is None and st["head"]["sha"] == head
     assert views(st) == {("l", "caf\\xe9", "schematic"): "untracked"}
     d = get(api, "/api/p/p/git/diff?rev=worktree")
-    assert d["cells"][0]["views"][0]["path"] == "libs/l/caf\\xe9.sch"
+    assert d["cells"][0]["views"][0]["path"] == "libs/l/caf\\xe9/caf\\xe9.sch"
     diff = d["cells"][0]["views"][0]["diff"]                   # read from git's own bytes of the name
     assert diff["kind"] == "schematic" and "error" not in diff and {c["do"] for c in diff["changes"]} == {"add"}
 
@@ -265,7 +266,7 @@ def test_detached_head_and_non_utf8_names(api):
     assert (c["lib"], c["cell"], c["views"][0]["status"]) == ("l", "caf\\xe9", "modified")
     one = get(api, "/api/p/p/git/diff?rev=worktree&lib=l&cell=caf%5Cxe9")       # the name as status gave it
     [view] = [v for c in one["cells"] for v in c["views"]]
-    assert view["path"] == "libs/l/caf\\xe9.sch" and [x["id"] for x in view["diff"]["changes"]] == [
+    assert view["path"] == "libs/l/caf\\xe9/caf\\xe9.sch" and [x["id"] for x in view["diff"]["changes"]] == [
         "inst:x2:placement"]
     assert [x["sha"] for x in get(api, "/api/p/p/git/log?lib=l&cell=caf%5Cxe9")["commits"]] == [added]
     assert get(api, "/api/p/p/git/log?lib=l&cell=caf%C3%A9")["commits"] == []    # the cell of that UTF-8 name: none
@@ -273,7 +274,7 @@ def test_detached_head_and_non_utf8_names(api):
 
 def test_project_in_a_subdirectory_of_its_repository(api):
     other = api.srv.store.create("q")
-    write(other.path, "libs/q/x.sch", HEADER)
+    write(other.path, "libs/q/x/x.sch", HEADER)
     git(api.root, "init", "-q")
     st = get(api, "/api/p/p/git")
     assert st["repo"] is True and st["prefix"] == "p/" and st["setup"] == {"merge": False, "diff": False,
@@ -281,16 +282,16 @@ def test_project_in_a_subdirectory_of_its_repository(api):
     assert ("l", "inv", "schematic") in views(st) and "project.json" in others(st)
     assert all(not o["path"].startswith(("q/", "../")) for o in st["other"])
     first = commit(api.root, "both projects")
-    write(other.path, "libs/q/x.sch", HEADER + "T {q} 0 0 0 0 0.4 0.4 {}\n")
+    write(other.path, "libs/q/x/x.sch", HEADER + "T {q} 0 0 0 0 0.4 0.4 {}\n")
     commit(api.root, "q only")
-    write(api.d, "libs/l/inv.sch", edit(INV, "W=2", "W=4"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "W=2", "W=4"))
     second = commit(api.root, "p")
     log = get(api, "/api/p/p/git/log")
     assert [c["sha"] for c in log["commits"]] == [second, first] and log["more"] is False
     assert views(log["commits"][0]) == {("l", "inv", "schematic"): "modified"}
     d = get(api, f"/api/p/p/git/diff?rev={second}")
     assert [(c["lib"], c["cell"]) for c in d["cells"]] == [("l", "inv")]
-    assert d["cells"][0]["views"][0]["path"] == "libs/l/inv.sch"
+    assert d["cells"][0]["views"][0]["path"] == "libs/l/inv/inv.sch"
     setup(api, init=False)                                      # in the repository it is in: no git init here
     assert not (api.d / ".git").exists() and (api.d / ".gitattributes").is_file()
     assert get(api, "/api/p/p/git")["setup"] == {"merge": True, "diff": True, "hook": True, "gitignore": []}
@@ -321,7 +322,7 @@ def test_undine_output_is_never_listed(api, monkeypatch):
     assert not [o for o in others(d) if o.startswith(("runs/", "tapeout/", "llm/", ".undine/"))]
     write(api.d, "runs/sim-1/out.raw", "z\n")                  # tracked and modified: still not listed
     assert not [o for o in others(get(api, "/api/p/p/git")) if o.startswith("runs/")]
-    write(api.d, "libs/l/inv.sch", edit(INV, "W=2", "W=4"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "W=2", "W=4"))
     git(api.d, "commit", "-qam", "inv, and a job's output")
     [c, _] = get(api, "/api/p/p/git/log?lib=l&cell=inv")["commits"]    # all the commit changed: but the job's
     assert c["subject"] == "inv, and a job's output" and c["other"] == 0
@@ -350,7 +351,7 @@ def test_a_conflict_in_project_json_leaves_the_history_readable(api):
     commit(api.d, "side")
     git(api.d, "checkout", "-q", main)
     describe("main")
-    write(api.d, "libs/l/inv.sch", edit(INV, "W=2", "W=4"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "W=2", "W=4"))
     commit(api.d, "main")
     git(api.d, "merge", "-q", "--no-edit", "side", ok=False)
     merged = json.loads((api.d / "project.json").read_text())             # the driver's: ours, still JSON
@@ -376,10 +377,10 @@ def test_a_conflict_in_project_json_leaves_the_history_readable(api):
 def test_log_by_cell_with_pages(api):
     setup(api)
     c1 = commit(api.d, "base\n\nthe inverter and its buffer")
-    write(api.d, "libs/l/inv.sch", edit(INV, "W=2", "W=3"))
-    write(api.d, "libs/l/buf.sch", BUF + "T {buf} 0 0 0 0 0.4 0.4 {}\n")
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "W=2", "W=3"))
+    write(api.d, "libs/l/buf/buf.sch", BUF + "T {buf} 0 0 0 0 0.4 0.4 {}\n")
     c2 = commit(api.d, "inv and buf")
-    write(api.d, "libs/l/buf.sch", BUF)
+    write(api.d, "libs/l/buf/buf.sch", BUF)
     c3 = commit(api.d, "buf")
     git(api.d, "tag", "v1")
     layout(api.d / "libs/l", (1000, 0, 1500, 500))
@@ -423,9 +424,9 @@ def test_log_by_cell_with_pages(api):
 def test_diff_of_a_commit_and_of_the_working_tree(api):
     setup(api)
     c1 = commit(api.d, "base")
-    write(api.d, "libs/l/inv.sch", edit(INV, "W=2", "W=4"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "W=2", "W=4"))
     layout(api.d / "libs/l", (1000, 0, 1500, 500))
-    write(api.d, "libs/l/inv.sv", "module inv; endmodule\n")
+    write(api.d, "libs/l/inv/inv.sv", "module inv; endmodule\n")
     write(api.d, "history/l.jsonl", "{}\n")
     c2 = commit(api.d, "wider, and a box")
 
@@ -450,12 +451,12 @@ def test_diff_of_a_commit_and_of_the_working_tree(api):
     assert set(views(root).values()) == {"added"} and ("l", "via1", "layout") in views(root)
 
     # the working tree against HEAD, one cell
-    write(api.d, "libs/l/inv.sch", edit(edit(INV, "W=2", "W=4"), "L=0.15\nW=1", "L=0.3\nW=1"))
-    write(api.d, "libs/l/buf.sch", BUF + "T {buf} 0 0 0 0 0.4 0.4 {}\n")
+    write(api.d, "libs/l/inv/inv.sch", edit(edit(INV, "W=2", "W=4"), "L=0.15\nW=1", "L=0.3\nW=1"))
+    write(api.d, "libs/l/buf/buf.sch", BUF + "T {buf} 0 0 0 0 0.4 0.4 {}\n")
     wt = get(api, "/api/p/p/git/diff?rev=worktree&lib=l&cell=inv")
     assert wt["base"] == c2 and wt["rev"] is None and wt["other"] == []
     [sch] = [v for c in wt["cells"] for v in c["views"]]
-    assert sch["path"] == "libs/l/inv.sch" and sch["status"] == "modified"
+    assert sch["path"] == "libs/l/inv/inv.sch" and sch["status"] == "modified"
     assert [c["id"] for c in sch["diff"]["changes"]] == ["inst:M2:prop:L"]
     assert {c["cell"] for c in get(api, "/api/p/p/git/diff?rev=worktree")["cells"]} == {"inv", "buf"}
     assert get(api, "/api/p/p/git/diff?rev=nosuchrev", 400)["detail"]
@@ -470,10 +471,10 @@ def test_verify_a_merge_commit_and_a_merge_in_progress(api):
     commit(api.d, "base")
     main = git(api.d, "symbolic-ref", "--short", "HEAD")
     git(api.d, "checkout", "-qb", "side")
-    write(api.d, "libs/l/inv.sch", edit(INV, "L=0.15\nW=2", "L=0.15\nW=3"))     # M1
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "L=0.15\nW=2", "L=0.15\nW=3"))     # M1
     side = commit(api.d, "M1 wider")
     git(api.d, "checkout", "-q", main)
-    write(api.d, "libs/l/inv.sch", edit(INV, "L=0.15\nW=1", "L=0.15\nW=5"))     # M2
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "L=0.15\nW=1", "L=0.15\nW=5"))     # M2
     ours = commit(api.d, "M2 wider")
     git(api.d, "merge", "-q", "--no-edit", "side")
     merged = git(api.d, "rev-parse", "HEAD")
@@ -486,26 +487,26 @@ def test_verify_a_merge_commit_and_a_merge_in_progress(api):
     assert reasons == {"inv": {"kind": "merged"},
                        "buf": {"kind": "side", "side": "ours", "below": [{"lib": "l", "cell": "inv", "side": None}]}}
     assert v["notes"] == [] and v["note_codes"] == []
-    assert v["merged"] == ["libs/l/inv.sch"] and v["no_report"] == []
+    assert v["merged"] == ["libs/l/inv/inv.sch"] and v["no_report"] == []
     assert get(api, f"/api/p/p/git/verify?rev={ours}", 400)["detail"].endswith("is not a merge commit")
     d = get(api, f"/api/p/p/git/diff?rev={merged}")            # against the first parent: theirs' change
     assert [c["id"] for v in d["cells"][0]["views"] for c in v["diff"]["changes"]] == ["inst:M1:prop:W"]
 
     # both sides change the same property: the merge stops on a conflict
     git(api.d, "checkout", "-qb", "other", "side")
-    write(api.d, "libs/l/inv.sch", edit(INV, "L=0.15\nW=2", "L=0.15\nW=7"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "L=0.15\nW=2", "L=0.15\nW=7"))
     commit(api.d, "M1 at 7")
     git(api.d, "checkout", "-q", main)
-    write(api.d, "libs/l/inv.sch", edit((api.d / "libs/l/inv.sch").read_text(), "W=3", "W=9"))
+    write(api.d, "libs/l/inv/inv.sch", edit((api.d / "libs/l/inv/inv.sch").read_text(), "W=3", "W=9"))
     commit(api.d, "M1 at 9")
     git(api.d, "merge", "-q", "--no-edit", "other", ok=False)
     st = get(api, "/api/p/p/git")
-    assert st["operation"] == "merge" and st["conflicted"] == ["libs/l/inv.sch"]
+    assert st["operation"] == "merge" and st["conflicted"] == ["libs/l/inv/inv.sch"]
     assert views(st) == {("l", "inv", "schematic"): "conflicted"}
     now = get(api, "/api/p/p/git/verify")                       # the merge in progress: its open conflicts
     assert now["operation"] == "merge" and now["commit"] is None
     [u] = now["unmerged"]
-    assert u["path"] == "libs/l/inv.sch" and [(c["id"], c["ours"], c["theirs"]) for c in u["conflicts"]] == [
+    assert u["path"] == "libs/l/inv/inv.sch" and [(c["id"], c["ours"], c["theirs"]) for c in u["conflicts"]] == [
         ("inst:M1:prop:W", "9", "7")]
     git(api.d, "merge", "--abort")
     assert "no merge in progress" in get(api, "/api/p/p/git/verify", 400)["detail"]
@@ -516,21 +517,21 @@ def test_verify_with_names_that_are_not_utf8(api):
     """merge-check lists the whole repository's files: one name that is not UTF-8 anywhere must not make every check
     fail, and a conflicted file of such a name is shown escaped, as status shows it."""
     setup(api)
-    cafe = os.fsdecode(b"libs/l/caf\xe9.sch")
+    cafe = os.fsdecode(b"libs/l/caf\xe9/caf\xe9.sch")
     write(api.d, cafe, BUF)
     commit(api.d, "base")
     main = git(api.d, "symbolic-ref", "--short", "HEAD")
     git(api.d, "checkout", "-qb", "side")
-    write(api.d, "libs/l/inv.sch", edit(INV, "L=0.15\nW=2", "L=0.15\nW=3"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "L=0.15\nW=2", "L=0.15\nW=3"))
     write(api.d, cafe, BUF.replace("{name=x2}", "{name=x3}"))
     side = commit(api.d, "side")
     git(api.d, "checkout", "-q", main)
-    write(api.d, "libs/l/inv.sch", edit(INV, "L=0.15\nW=1", "L=0.15\nW=5"))
+    write(api.d, "libs/l/inv/inv.sch", edit(INV, "L=0.15\nW=1", "L=0.15\nW=5"))
     write(api.d, cafe, BUF.replace("200 0 0 0", "300 0 0 0"))
     commit(api.d, "main")
     git(api.d, "merge", "-q", "--no-edit", "side")
     v = get(api, "/api/p/p/git/verify?rev=HEAD")
-    assert v["merged"] == ["libs/l/caf\\xe9.sch", "libs/l/inv.sch"] and v["no_report"] == []
+    assert v["merged"] == ["libs/l/caf\\xe9/caf\\xe9.sch", "libs/l/inv/inv.sch"] and v["no_report"] == []
     assert {(x["lib"], x["cell"]) for x in v["verify"]} == {("l", "caf\\xe9"), ("l", "inv"), ("l", "buf")}
 
     git(api.d, "checkout", "-qb", "other", side)              # both sides rename x2 differently: a conflict
@@ -540,9 +541,9 @@ def test_verify_with_names_that_are_not_utf8(api):
     write(api.d, cafe, (api.d / cafe).read_text().replace("{name=x3}", "{name=x9}"))
     commit(api.d, "main again")
     git(api.d, "merge", "-q", "--no-edit", "other", ok=False)
-    assert get(api, "/api/p/p/git")["conflicted"] == ["libs/l/caf\\xe9.sch"]
+    assert get(api, "/api/p/p/git")["conflicted"] == ["libs/l/caf\\xe9/caf\\xe9.sch"]
     now = get(api, "/api/p/p/git/verify")
-    assert [u["path"] for u in now["unmerged"]] == ["libs/l/caf\\xe9.sch"] and now["unmerged"][0]["conflicts"]
+    assert [u["path"] for u in now["unmerged"]] == ["libs/l/caf\\xe9/caf\\xe9.sch"] and now["unmerged"][0]["conflicts"]
 
 
 # ---------------------------------------------------------------- previews and open layouts
@@ -663,22 +664,22 @@ def test_a_whole_text_saved_over_a_file_git_changed_is_refused(api):
     """The RTL editor and the intent's YAML view send back the whole text: loaded before a git merge, saving it would
     undo the merge without a word, so a save that names the text it was edited from is refused once the file moved on."""
     d = api.d
-    write(d, "libs/l/cnt.sv", "module cnt(input clk);\nendmodule\n")
+    write(d, "libs/l/cnt/cnt.sv", "module cnt(input clk);\nendmodule\n")
     r = get(api, "/api/p/p/l/l/c/cnt/rtl")
     base = r["sha"]
-    write(d, "libs/l/cnt.sv", "module cnt(input clk, input rst);\nendmodule\n")     # git merged a port in
+    write(d, "libs/l/cnt/cnt.sv", "module cnt(input clk, input rst);\nendmodule\n")     # git merged a port in
     mine = "module cnt(input clk);\n// mine\nendmodule\n"
     r = api.client.post("/api/p/p/l/l/c/cnt/rtl", json={"op": "save", "text": mine, "base": base})
     assert r.status_code == 409 and "changed since it was loaded" in r.json()["detail"]
-    assert "rst" in (d / "libs/l/cnt.sv").read_text()
+    assert "rst" in (d / "libs/l/cnt/cnt.sv").read_text()
     fresh = get(api, "/api/p/p/l/l/c/cnt/rtl")["sha"]
     r = api.client.post("/api/p/p/l/l/c/cnt/rtl", json={"op": "save", "text": mine, "base": fresh})
-    assert r.status_code == 200 and "// mine" in (d / "libs/l/cnt.sv").read_text()
+    assert r.status_code == 200 and "// mine" in (d / "libs/l/cnt/cnt.sv").read_text()
 
     v = get(api, "/api/p/p/l/l/c/inv/intent")
-    write(d, "libs/l/inv.intent.yaml", "version: 1\nnotes: merged in from another branch\n")
+    write(d, "libs/l/inv/inv.intent.yaml", "version: 1\nnotes: merged in from another branch\n")
     r = api.client.post("/api/p/p/l/l/c/inv/intent/edit", json={"op": "replace", "text": "notes: mine\n", "base": v["sha"]})
-    assert r.status_code == 409 and "merged in" in (d / "libs/l/inv.intent.yaml").read_text()
+    assert r.status_code == 409 and "merged in" in (d / "libs/l/inv/inv.intent.yaml").read_text()
     v = get(api, "/api/p/p/l/l/c/inv/intent")
     r = api.client.post("/api/p/p/l/l/c/inv/intent/edit", json={"op": "replace", "text": "notes: mine\n", "base": v["sha"]})
-    assert r.status_code == 200 and "mine" in (d / "libs/l/inv.intent.yaml").read_text()
+    assert r.status_code == 200 and "mine" in (d / "libs/l/inv/inv.intent.yaml").read_text()

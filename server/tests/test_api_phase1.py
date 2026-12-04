@@ -77,7 +77,8 @@ def _lock_is_free(srv: Server) -> bool:
 
 def _empty_schematic(prj, lib: str, cell: str) -> None:
     prj.create_library(lib)
-    (prj.path / "libs" / lib / f"{cell}.sch").write_text(
+    (prj.path / "libs" / lib / cell).mkdir()           # one folder per cell (cellpath): libs/<lib>/<cell>/<cell>.sch
+    (prj.path / "libs" / lib / cell / f"{cell}.sch").write_text(
         xschem.dump(xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")))
 
 

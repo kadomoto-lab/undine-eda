@@ -19,7 +19,7 @@ merged by git's line merge), a merge driver that GitHub's web merge runs (it run
 
 ## What makes it tractable
 
-Undine stores one file per cell and view (`libs/<lib>/<cell>.sch`, `.sym`, `.oas`, `.netlist.yaml`, `.intent.yaml`).
+Undine stores one file per cell and view (`libs/<lib>/<cell>/<cell>.sch`, `.sym`, `.oas`, `.netlist.yaml`, `.intent.yaml`: a folder per cell).
 Git compares and merges files, so two branches that change different cells never reach a merge driver: git takes each
 changed file from the side that changed it. A driver only runs for a file both sides changed.
 

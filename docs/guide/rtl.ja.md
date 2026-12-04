@@ -1,6 +1,6 @@
 # RTL とシミュレーション
 
-セルは **RTL** のビューを持てます。ライブラリの中の Verilog / SystemVerilog のファイル `<cell>.sv`(または `<cell>.v`)で、
+セルは **RTL** のビューを持てます。セルのフォルダの中の Verilog / SystemVerilog のファイル `<cell>/<cell>.sv`(または `.v`)で、
 セルと同じ名前のモジュールを定義します。**New cell**(*RTL* にチェック)で作るか、既存の `.sv` / `.v` ファイルのセルを、
 ライブラリブラウザ(`rtl` のチップ)から開きます。ファイルはモジュールのひな形から始まります。
 
@@ -48,7 +48,7 @@ DPI の import は C を呼び、`` `include ``、`$fopen`、`$dumpfile`、`$rea
 フォルダの中のものも含めてすべて読みます。拒否はファイルと行をそれぞれ示します:
 
 ```
-analog_ip/rtl/ctrl.sv (dependency analog_ip 1.2.0, not trusted): line 12: initial $c("init_model();"); a person can trust analog_ip@1.2.0 in this project (undine lib trust demo analog_ip, or Trust... in Undine); an agent cannot
+analog_ip/ctrl/ctrl.sv (dependency analog_ip 1.2.0, not trusted): line 12: initial $c("init_model();"); a person can trust analog_ip@1.2.0 in this project (undine lib trust demo analog_ip, or Trust... in Undine); an agent cannot
 ```
 
 パネルはこれを **信頼...** とともに表示し、信頼のダイアログが開きます。信頼すると RTL をそのまま実行するので、先にダイアログの

@@ -59,7 +59,7 @@ cd ~/undine-eda
 pixi run python examples/make_inverter.py demo agentlib  # schematic inv, its symbol, and the testbench tb_inv
 ```
 
-`wrote .../libs/agentlib/inv.sch`、`inv.sym`、`tb_inv.sch` の 3 行が表示されます。ライブラリがなければ、スクリプトが作ります。
+`wrote .../libs/agentlib/inv/inv.sch`、`inv/inv.sym`、`tb_inv/tb_inv.sch` の 3 行が表示されます。ライブラリがなければ、スクリプトが作ります。
 
 !!! note "なぜ `mylib/inv` を使わないのか"
     最初のプロジェクトのインバータには配線済みのレイアウトもあり、Tiny Tapeout のタイル `tt_um_undine_inv` がそれを置いています。

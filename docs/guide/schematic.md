@@ -2,9 +2,11 @@
 
 In each library row, **New Cell** is followed by **Import existing cell**. The import form lets you select
 Schematic (`.sch`), Symbol (`.sym`), or Layout (`.gds`, `.oas`, `.oasis`) and enter a file path on the server.
-Schematic and symbol files use Xschem format; their filename becomes the cell name. Existing views are not
+Schematic and symbol files use Xschem format; their filename becomes the cell name, and the file goes into the
+cell's folder (`libs/<lib>/<cell>/<cell>.sch`). Existing views are not
 overwritten. These two import types support Undo/Redo and can be applied from a proposal. Referenced symbols
-must be available in the project's symbol libraries. Save any pending layout edits before importing a layout.
+must be available in the project's symbol libraries; a cell of a project library or a dependency is referenced as
+`<lib>/<cell>/<cell>.sym` (a bare `cell.sym` no longer resolves). Save any pending layout edits before importing a layout.
 
 | Key | | Key | |
 |---|---|---|---|
@@ -69,7 +71,7 @@ stand-ins (a behavioural model in place of a slow cell) runs with them, and the 
 
 ## The schematic and its netlist
 
-A schematic is the drawing of a circuit; the circuit itself is the cell's **netlist** (`<cell>.netlist.yaml`), which
+A schematic is the drawing of a circuit; the circuit itself is the cell's **netlist** (`<cell>/<cell>.netlist.yaml`), which
 every edit of the drawing keeps up to date and which the netlisters, LVS and the agent read
 ([design](../design/netlist.md)). Two things show where the two differ:
 

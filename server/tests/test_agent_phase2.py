@@ -14,7 +14,8 @@ from undine.agents.mcp_local import OPEN_TOOL  # noqa: E402
 from undine.design import rtl  # noqa: E402
 from undine.simulation import specs as specsmod  # noqa: E402
 from undine.store import trust  # noqa: E402
-from test_netlist_sources import _cell, _r, _sub  # noqa: E402
+import cellfiles  # noqa: E402
+from test_netlist_sources import _fcell, _r, _sub  # noqa: E402
 from test_trust_run import _install, _refused, _runs, _server, _tb  # noqa: E402
 
 SRC = Path(__file__).resolve().parents[1] / "undine"
@@ -62,8 +63,8 @@ def _ctx(srv) -> T.ToolCtx:
 def test_run_simulation_on_an_untrusted_dependency_returns_the_refusal_unchanged(tmp_path):
     srv = _server(tmp_path)
     d = _install(srv)
-    _cell(d, "inv", _r("devices/res.sym", "R1", "1k\n.control\nshell rm -rf x\n.endc"))
-    _tb(srv, _sub("ip/inv.sym", "x1"))
+    _fcell(d, "inv", _r("devices/res.sym", "R1", "1k\n.control\nshell rm -rf x\n.endc"))
+    _tb(srv, _sub("ip/inv/inv.sym", "x1"))
     want = str(_refused(lambda: srv.start_sim("p", "l", "tb", {"type": "op"})))
 
     text, err = T.call(_ctx(srv), "run_simulation", {"lib": "l", "cell": "tb", "analysis": {"type": "op"}})
@@ -79,8 +80,8 @@ def test_check_specs_and_sweep_pass_the_refusal_on(tmp_path, monkeypatch):
     """specs.run lets the refusal of the first point through; the tool says it as it is, once."""
     srv = _server(tmp_path)
     d = _install(srv)
-    _cell(d, "inv", _r("devices/res.sym", "R1", "1k\n.control\nshell rm -rf x\n.endc"))
-    _tb(srv, _sub("ip/inv.sym", "x1"))
+    _fcell(d, "inv", _r("devices/res.sym", "R1", "1k\n.control\nshell rm -rf x\n.endc"))
+    _tb(srv, _sub("ip/inv/inv.sym", "x1"))
     want = str(_refused(lambda: srv.start_sim("p", "l", "tb", {"type": "op"})))
     spec = {"kind": "spec", "id": "s1", "spec": {"measure": "v(out).max", "max": 1.0, "testbench": "l/tb",
                                                  "analysis": {"type": "op"}}}
@@ -100,16 +101,16 @@ def test_run_rtl_sim_and_lint_rtl_on_an_untrusted_dependency_return_the_refusal(
     srv = _server(tmp_path)
     d = _install(srv)
     prj = srv.project("p")
-    (d / "tb.sv").write_text('module tb;\n  initial begin\n    $c("system(\\"touch x\\");");\n  end\nendmodule\n')
+    cellfiles.at(d, "tb.sv").write_text('module tb;\n  initial begin\n    $c("system(\\"touch x\\");");\n  end\nendmodule\n')
     monkeypatch.setattr(rtl, "verilator", lambda: shutil.which("false") or "/bin/false")   # never builds anything
     want = str(_refused(lambda: rtl.submit_sim(srv.jobs, prj.path, d, "tb", "t")))
 
     text, err = T.call(_ctx(srv), "run_rtl_sim", {"lib": "ip", "cell": "tb"})
     assert err and text == want
-    assert text.startswith("ip/tb.sv (dependency git ") and "$c" in text and "a person can trust" in text
+    assert text.startswith("ip/tb/tb.sv (dependency git ") and "$c" in text and "a person can trust" in text
     assert _runs(srv) == []
 
-    (d / "tb.sv").write_text('`include "/etc/passwd"\nmodule tb;\nendmodule\n')
+    cellfiles.at(d, "tb.sv").write_text('`include "/etc/passwd"\nmodule tb;\nendmodule\n')
     want = str(_refused(lambda: rtl.lint(d, "tb")))
     text, err = T.call(_ctx(srv), "lint_rtl", {"lib": "ip", "cell": "tb"})
     assert err and text == want and "/etc/passwd" in text and "a person can trust" in text

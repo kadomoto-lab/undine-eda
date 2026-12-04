@@ -102,7 +102,7 @@ describe("an RTL tab", () => {
     await settle();
     expect(document.querySelector(".tab .dirty")).toBeTruthy();
     const reads = vi.mocked(api.gitStatus).mock.calls.length;
-    await adopted(merge(["libs/l/top.sch", "history/l.jsonl"]));
+    await adopted(merge(["libs/l/top/top.sch", "history/l.jsonl"]));
     expect(code().value).toBe(`// my note\n${RTL}`);                    // not read again: its file is as it was
     expect(document.querySelector(".tab .dirty")).toBeTruthy();
     expect(notice()).toBeNull();
@@ -119,11 +119,11 @@ describe("an RTL tab", () => {
     await settle();
     vi.mocked(api.rtl).mockImplementation(async () => ({ text: "module ctr(input a);\nendmodule\n", sha: "def", file: "ctr.sv", modules: ["ctr"],
       ports: [], undo: { undo: false, redo: false }, readonly: false }));
-    await adopted(merge(["libs/l/ctr.sv"]), "revert");
+    await adopted(merge(["libs/l/ctr/ctr.sv"]), "revert");
     expect(code().value).toBe(`// my note\n${RTL}`);
     expect(document.querySelector(".tab .dirty")).toBeTruthy();
     expect(notice()?.textContent).toContain(t("app:merged.revert", { lib: "l", cell: "ctr" }));
-    expect(notice()?.getAttribute("title")).toBe("libs/l/ctr.sv");
+    expect(notice()?.getAttribute("title")).toBe("libs/l/ctr/ctr.sv");
     fireEvent.click(screen.getByRole("button", { name: t("app:merged.reload") }));
     await settle();
     expect(code().value).toBe("module ctr(input a);\nendmodule\n");
@@ -139,7 +139,7 @@ describe("an RTL tab", () => {
     const MERGED = "module ctr(input a);\nendmodule\n";
     vi.mocked(api.rtl).mockImplementation(async () => ({ text: MERGED, sha: "def", file: "ctr.sv", modules: ["ctr"],
       ports: [], undo: { undo: false, redo: false }, readonly: false }));
-    await adopted(merge(["libs/l/ctr.sv"]));
+    await adopted(merge(["libs/l/ctr/ctr.sv"]));
     expect(notice()).toBeTruthy();
     fireEvent.change(code(), { target: { value: RTL } });               // typed back to the text it loaded: clean again
     await settle();
@@ -152,7 +152,7 @@ describe("an RTL tab", () => {
   it("is read again when it has nothing unsaved and the merge wrote its file", async () => {
     render(<App />);
     await settle();
-    await adopted(merge(["libs/l/ctr.sv"]));
+    await adopted(merge(["libs/l/ctr/ctr.sv"]));
     expect(api.rtl).toHaveBeenCalledTimes(2);
     expect(notice()).toBeNull();
     expect(state.mounts["l/amp"]).toBe(1);
@@ -170,7 +170,7 @@ describe("a cell page's intent YAML", () => {
     fireEvent.change(yaml(), { target: { value: "notes: mine\n" } });
     vi.mocked(api.intent).mockImplementation(async () => intentView("notes: merged\n"));
     await setLocale("ja");
-    await adopted(merge(["libs/l/ctr.intent.yaml"]));
+    await adopted(merge(["libs/l/ctr/ctr.intent.yaml"]));
     expect(yaml().value).toBe("notes: mine\n");
     expect(notice()?.textContent).toContain(t("app:merged.apply", { lib: "l", cell: "ctr" }));
     expect(t("app:merged.apply", { lib: "l", cell: "ctr" })).toContain("未保存");
@@ -181,7 +181,7 @@ describe("a cell page's intent YAML", () => {
     await settle();
     fireEvent.click(screen.getByRole("button", { name: t("intent:yaml") }));
     vi.mocked(api.intent).mockImplementation(async () => intentView("notes: merged\n"));
-    await adopted(merge(["libs/l/ctr.netlist.yaml"]));
+    await adopted(merge(["libs/l/ctr/ctr.netlist.yaml"]));
     expect(yaml().value).toBe("notes: merged\n");
     expect(notice()).toBeNull();
   });

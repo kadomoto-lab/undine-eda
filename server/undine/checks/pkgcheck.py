@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from undine.store import cellpath
 from undine.store.pkgsource import PackageSourceError
 
 JOBS_ENV, TIMEOUT_ENV = "UNDINE_PKG_CHECK_JOBS", "UNDINE_PKG_CHECK_TIMEOUT"
@@ -480,7 +481,7 @@ class _Run:
         warnings = []
         d = self.sc.lib_path
         try:
-            have = symedit.pin_sides(xschem.parse((d / f"{cell}.sym").read_text(errors="replace")))
+            have = symedit.pin_sides(xschem.parse(cellpath.cell_file(d, cell, ".sym").read_text(errors="replace")))
             ports = intentmod.load(intentmod.path_of(d, cell)).get("ports") or {}
             for n, p in sorted(ports.items()):
                 want = p.get("side") if isinstance(p, dict) else None
@@ -501,9 +502,9 @@ class _Run:
         if e.get("testbench"):
             return _na("a testbench: its specs run it")
         lib = self.sc.lib
-        d = self.prj.library(lib).path
         try:
-            res = schematic.spice(d / f"{cell}.sch", xschem.SymbolResolver(self.prj.symbol_paths()),
+            res = schematic.spice(self.prj.library(lib).cell_path(cell, ".sch"),
+                                  xschem.SymbolResolver(self.prj.symbol_paths()),
                                   self.srv.model_env(self.prj), top_subckt=True, top_name=cell)
             more = self.srv.netlist_view(self.sc.name, lib, cell).get("warnings") or []
         except Exception as ex:
@@ -527,7 +528,7 @@ class _Run:
         with db.lock:
             inside = checkreport.checked_inside(
                 db.layout, {c: e["views"] for c, e in self.cells.items()}, self.m,
-                lambda c: (self.sc.lib_path / f"{c}{intentmod.SUFFIX}").is_file())
+                lambda c: intentmod.path_of(self.sc.lib_path, c).is_file())
             unused = sdl.unused_generated(db.layout)
             here = {c for c in cells if db.layout.cell(c) is not None}
         if unused:
@@ -864,7 +865,8 @@ class _Run:
         for cell, e in self.cells.items():
             o = self.out[cell]
             if "drc" not in o:                             # a .oas whose cell the library's layout does not have
-                why = f"the library's layout has no cell {cell} (its {cell}.oas holds another top cell?)"
+                why = (f"the library's layout has no cell {cell} (its {cellpath.cell_rel(cell, '.oas')} holds "
+                       "another top cell?)")
                 o["drc"] = {"state": "error", "applies": True, "passed": False, "deck": None, "job": None,
                             "checkers": [], "waived": [], "violations": [], "total": None, "counted": None,
                             "error": why}

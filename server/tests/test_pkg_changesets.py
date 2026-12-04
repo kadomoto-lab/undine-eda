@@ -62,8 +62,8 @@ def _repo(d: Path, cells: dict[str, str], tag: str = "v1") -> Path:
         d.mkdir(parents=True)
         _git(d, "init", "-q")
     for cell, text in cells.items():
-        (d / "lib").mkdir(exist_ok=True)
-        (d / "lib" / f"{cell}.sym").write_text(text)
+        (d / "lib" / cell).mkdir(parents=True, exist_ok=True)               # one folder per cell
+        (d / "lib" / cell / f"{cell}.sym").write_text(text)
     _git(d, "add", "-A")
     _git(d, "commit", "-qm", tag)
     _git(d, "tag", tag)
@@ -123,17 +123,17 @@ def test_add_in_a_changeset_adopt_restore(tmp_path):
     assert [lc["lib"] for lc in cs.get("p", cid)["changes"]] == [PROJECT_LOG]
     # a cell of it placed in the changeset
     ed = srv.editor(P, "l", "top", "schematic")
-    with ed.recording("add_instance", {"sym": "ip/buf.sym"}, "user", "place the buffer", cid):
-        ed.add_instance("ip/buf.sym", 200, 0)
+    with ed.recording("add_instance", {"sym": "ip/buf/buf.sym"}, "user", "place the buffer", cid):
+        ed.add_instance("ip/buf/buf.sym", 200, 0)
 
     applied = cs.apply("p", cid, "user")["applied"]
     prj = srv.project("p")
     assert [x["name"] for x in applied["deps"]] == ["ip"] and not applied.get("deps_warning")
-    assert (deps.dep_dir(prj.path, "ip") / "buf.sym").read_text() == SYM
+    assert (deps.dep_dir(prj.path, "ip") / "buf" / "buf.sym").read_text() == SYM
     row = next(x for x in deps.status(prj)["libraries"] if x["name"] == "ip")
     assert row["state"] == "ok", row
     assert applied["commit"] and branches.is_clean(prj.path)               # the merge committed, nothing left over
-    assert "ip/buf.sym" in (prj.library("l").path / "top.sch").read_text()
+    assert "ip/buf/buf.sym" in (prj.library("l").path / "top" / "top.sch").read_text()
     assert [r["op"] for r in _project_log(srv, "p")] == ["dep_add", "merge"]
 
     # a second changeset adds another dependency and is restored to before the add
@@ -164,16 +164,16 @@ def test_dep_op_never_writes_through_links(tmp_path):
     have = {f.relative_to(d).as_posix(): (f.stat().st_ino, f.read_bytes()) for f in d.rglob("*") if f.is_file()}
     meta = cs.create("p", "move ip", "", "user")
     W = srv.project(meta["preview"]).path
-    assert (deps.dep_dir(W, "ip") / "buf.sym").stat().st_ino == have["buf.sym"][0]     # linked
+    assert (deps.dep_dir(W, "ip") / "buf" / "buf.sym").stat().st_ino == have["buf/buf.sym"][0]     # linked
     _repo(ip, {"buf": SYM.replace("x1", "x2"), "inv": SYM}, "v2")
     r = cs.dep_op("p", meta["id"], "update", {"name": "ip", "rev": "v2"}, local_roots=[tmp_path.resolve()])
-    assert r["result"]["changed"]["added"] == ["inv.sym"] and r["result"]["changed"]["modified"] == ["buf.sym"]
+    assert r["result"]["changed"]["added"] == ["inv/inv.sym"] and r["result"]["changed"]["modified"] == ["buf/buf.sym"]
     _add(cs, meta["id"], "amp", _repo(tmp_path / "amp", {"amp": SYM}), tmp_path)
     cs.dep_op("p", meta["id"], "remove", {"name": "ip"})
     assert not deps.dep_dir(W, "ip").exists()
     now = {f.relative_to(d).as_posix(): (f.stat().st_ino, f.read_bytes()) for f in d.rglob("*") if f.is_file()}
     assert now == have                                                     # the project's files as they were
-    assert not stat.S_IMODE((d / "buf.sym").stat().st_mode) & 0o222
+    assert not stat.S_IMODE((d / "buf" / "buf.sym").stat().st_mode) & 0o222
     cs.discard("p", meta["id"])
     shutil.rmtree(root)
 
@@ -203,7 +203,7 @@ def test_update_remove_and_pdk_set_in_changeset(tmp_path):
     _repo(ip, {"inv": SYM}, "v2")
     up = cs.dep_op("p", cid, "update", {"name": "ip", "rev": "v2"}, "user", "newer", local_roots=[tmp_path.resolve()])
     assert up["result"]["from"] == v1 and up["result"]["to"] != v1
-    assert (deps.dep_dir(W, "ip") / "inv.sym").is_file()
+    assert (deps.dep_dir(W, "ip") / "inv" / "inv.sym").is_file()
     gone = cs.dep_op("p", cid, "remove", {"name": "ip"}, "user", "not needed")
     assert gone["result"]["ok"] and gone["result"]["name"] == "ip"
     assert "ip" not in json.loads((W / "project.json").read_text())["libraries"] and not deps.dep_dir(W, "ip").exists()
@@ -218,13 +218,13 @@ def test_update_remove_and_pdk_set_in_changeset(tmp_path):
     assert srv.project("p").meta.get("pdk") is None                        # the project untouched
     # restore to after the update: the remove and the PDK change taken back
     cs.restore("p", cid, up["op"]["gseq"], "user")
-    assert (deps.dep_dir(W, "ip") / "inv.sym").is_file()
+    assert (deps.dep_dir(W, "ip") / "inv" / "inv.sym").is_file()
     assert json.loads((W / "project.json").read_text()).get("pdk") is None
     # adopted: the project gets the dependency at v2, and no PDK change
     applied = cs.apply("p", cid, "user")["applied"]
     prj = srv.project("p")
     assert deps.read_lock(prj.path)["libraries"]["ip"]["commit"] == up["result"]["to"]
-    assert (deps.dep_dir(prj.path, "ip") / "inv.sym").is_file() and not applied.get("deps_warning")
+    assert (deps.dep_dir(prj.path, "ip") / "inv" / "inv.sym").is_file() and not applied.get("deps_warning")
     shutil.rmtree(root)
 
 
@@ -321,7 +321,7 @@ def test_adopt_install_recovered(tmp_path, monkeypatch):
     done = Changesets(srv2).finish_interrupted()
     assert done == [f"p/{meta['id']}"]
     got = Changesets(srv2).get("p", meta["id"])
-    assert (deps.dep_dir(prj.path, "ip") / "buf.sym").is_file()
+    assert (deps.dep_dir(prj.path, "ip") / "buf" / "buf.sym").is_file()
     assert got["status"] == "applied" and [x["name"] for x in got["applied"]["deps"]] == ["ip"]
     assert not got["applied"].get("deps_warning")
     shutil.rmtree(root)
@@ -340,7 +340,7 @@ def test_two_changesets_add_then_both_installed(tmp_path, first):
     assert {"amp", "bias"} <= set(prj.meta["libraries"])
     assert set(deps.read_lock(prj.path)["libraries"]) == {"amp", "bias"}
     for n in ("amp", "bias"):
-        assert (deps.dep_dir(prj.path, n) / f"{n}.sym").is_file()
+        assert (deps.dep_dir(prj.path, n) / n / f"{n}.sym").is_file()
     assert all(x["state"] == "ok" for x in deps.status(prj)["libraries"] if x["kind"] == "dependency")
     assert [r["op"] for r in _project_log(srv, "p")].count("dep_add") == 2
     shutil.rmtree(root)
@@ -357,8 +357,8 @@ def test_revert_uninstalls_added_dependency(tmp_path):
     prj = srv.project("p")
     assert deps.dep_dir(prj.path, "ip").is_dir()
     ed = srv.editor("p", "l", "top", "schematic")                          # placed in the project since
-    with ed.recording("add_instance", {"sym": "ip/buf.sym"}, "user", "use it", None):
-        ed.add_instance("ip/buf.sym", 200, 0)
+    with ed.recording("add_instance", {"sym": "ip/buf/buf.sym"}, "user", "use it", None):
+        ed.add_instance("ip/buf/buf.sym", 200, 0)
     reverted = cs.revert("p", meta["id"], "user")["reverted"]
     prj = srv.project("p")
     assert "ip" not in prj.meta["libraries"] and not deps.dep_dir(prj.path, "ip").exists()
@@ -457,7 +457,7 @@ def test_one_click_add_applied(tmp_path):
     body = r.json()
     assert body["status"] == "applied" and body["git_setup"] is True and body["result"]["cells"] == ["buf"]
     assert [x["name"] for x in body["deps"]] == ["ip"] and "deps_warning" not in body
-    assert (deps.dep_dir(prj.path, "ip") / "buf.sym").is_file()
+    assert (deps.dep_dir(prj.path, "ip") / "buf" / "buf.sym").is_file()
     got = cs.get("p", body["changeset"])
     assert got["status"] == "applied" and got["title"] == "Add ip"
     # remove, the same way
@@ -578,7 +578,7 @@ def test_install_never_waits_for_a_held_dependency_lock(tmp_path):
         holder.kill()
         holder.wait()
     deps.sync(srv.project("p"), offline=True)                              # the next sync installs it
-    assert (deps.dep_dir(prj.path, "ip") / "buf.sym").is_file()
+    assert (deps.dep_dir(prj.path, "ip") / "buf" / "buf.sym").is_file()
     shutil.rmtree(root)
 
 

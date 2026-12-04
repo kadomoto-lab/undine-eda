@@ -109,6 +109,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
 
+from undine.store import cellpath
 from undine.vcs import gitmerge, history, logmerge
 
 EMAIL = "undine@localhost"
@@ -1028,6 +1029,12 @@ def write_plan(project_dir: str | Path, plan: dict) -> list[str]:
         for _, old, _ in moved:
             if old is not None:
                 old.unlink(missing_ok=True)
+        for f, tmp in staged:                           # a cell folder whose last file the merge deleted (git keeps none)
+            if tmp is None and cellpath.cell_of(f"{f.parent.name}/{f.name}", cellpath.ALL_SUFFIXES) is not None:
+                try:
+                    f.parent.rmdir()
+                except OSError:                         # other files in it, or gone
+                    pass
     return [rel for rel, _ in writes]
 
 

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fastapi.testclient import TestClient  # noqa: E402
 import test_changeset as tc  # noqa: E402
+import cellfiles  # noqa: E402
 from test_pkg_index import World, _commit, _project  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.pdks import fetchjobs  # noqa: E402
@@ -226,7 +227,7 @@ def test_token_single_use_and_expires(tmp_path, remotes, monkeypatch):
     assert job["state"] == "done", job
     assert job["result"]["version"] == "1.0.0" and job["result"]["cells"] == ["amp_cell"]
     assert deps.read_lock(prj.path)["libraries"]["amp"]["tree"] == line["tree"]
-    assert (deps.dep_dir(prj.path, "amp") / "amp_cell.sym").is_file()
+    assert (deps.dep_dir(prj.path, "amp") / "amp_cell" / "amp_cell.sym").is_file()
     r = c.post("/api/p/p/deps/fetch", json={"token": tok})
     assert r.status_code == 403 and "used already" in r.json()["detail"], r.text
     # five minutes: a token past its time is refused (and gone)
@@ -360,7 +361,7 @@ def test_confirmed_url_outside_allowed_hosts(tmp_path, remotes):
     job = _fetch(c, plan)
     assert job["state"] == "done", job
     assert deps.read_lock(prj.path)["libraries"]["ip"]["commit"] == commit
-    assert (deps.dep_dir(prj.path, "ip") / "inv.sym").is_file()
+    assert (deps.dep_dir(prj.path, "ip") / "inv" / "inv.sym").is_file()
     # the confirmation passed only that URL: a lock that needs it again (another rev) asks again
     _commit(repo, {"buf.sym": SYM}, "v2", "v2")
     r = c.post("/api/p/p/deps/ip/update", json={"rev": "v2"})
@@ -396,7 +397,7 @@ def test_git_rev_needs_second_round(tmp_path, remotes):
     assert job["state"] == "done", job
     lock = deps.read_lock(prj.path)
     assert lock["libraries"]["a"]["commit"] == acommit and lock["packages"]["b"]["commit"] == bcommit
-    assert (deps.dep_dir(prj.path, "b") / "b_cell.sym").is_file()
+    assert (deps.dep_dir(prj.path, "b") / "b_cell" / "b_cell.sym").is_file()
 
 
 def test_a_rev_that_moved_since_it_was_confirmed_is_confirmed_again(tmp_path, remotes):
@@ -443,7 +444,7 @@ def test_sync_and_lock_over_http_need_the_token(tmp_path, remotes, monkeypatch):
         (line["git"], line["commit"], line["tree"], 4096, "MIT")
     job = _fetch(c, plan)
     assert job["state"] == "done" and job["result"]["libraries"][0]["action"] == "installed", job
-    assert (deps.dep_dir(prj.path, "amp") / "amp_cell.sym").is_file()
+    assert (deps.dep_dir(prj.path, "amp") / "amp_cell" / "amp_cell.sym").is_file()
     # lib lock of a requirement written by hand: the same
     repo, _ = _plain(tmp_path / "ip")
     url = remotes.add(f"https://{HOST}/ip.git", repo)
@@ -469,7 +470,7 @@ def test_changeset_and_one_click_operations_fetch_through_the_token(tmp_path, re
     assert job["state"] == "done" and job["result"]["status"] == "applied", job
     prj = srv.project("p")
     assert deps.read_lock(prj.path)["libraries"]["ip"]["commit"] == commit
-    assert (deps.dep_dir(prj.path, "ip") / "buf.sym").is_file()
+    assert (deps.dep_dir(prj.path, "ip") / "buf" / "buf.sym").is_file()
     # an operation in an open changeset: its plan names the changeset, and the job records it there
     _commit(repo, {"amp.sym": SYM}, "v2", "v2")
     cid = cs.create("p", "move ip", actor="user")["id"]
@@ -478,8 +479,8 @@ def test_changeset_and_one_click_operations_fetch_through_the_token(tmp_path, re
     job = _fetch(c, r.json()["plan"])
     assert job["state"] == "done" and job["result"]["op"] is not None, job
     work = srv.project(f"p~{cid}")
-    assert (deps.dep_dir(work.path, "ip") / "amp.sym").is_file()
-    assert not (deps.dep_dir(srv.project("p").path, "ip") / "amp.sym").exists()      # the project as it was
+    assert (deps.dep_dir(work.path, "ip") / "amp" / "amp.sym").is_file()
+    assert not (deps.dep_dir(srv.project("p").path, "ip") / "amp" / "amp.sym").exists()      # the project as it was
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -491,7 +492,7 @@ def test_cli_still_fetches(tmp_path, remotes):
     repo, commit = _plain(tmp_path / "ip")
     url = remotes.add(f"https://{OTHER}/ip.git", repo)       # any host, no token: the command line
     r = deps.add(prj, "ip", url, "v1")
-    assert r["commit"] == commit and (deps.dep_dir(prj.path, "ip") / "inv.sym").is_file()
+    assert r["commit"] == commit and (deps.dep_dir(prj.path, "ip") / "inv" / "inv.sym").is_file()
     w = World(tmp_path / "local")
     w.default()
     line = _remote_package(w, remotes, "amp", "1.0.0", f"https://{HOST}/amp.git")
@@ -519,7 +520,7 @@ def _no_network(monkeypatch) -> list:
 
 def _damage(prj, name: str) -> None:
     """Writes into an installed file through its hard link: the store's object no longer hashes to its name."""
-    f = next(p for p in sorted(deps.dep_dir(prj.path, name).iterdir()) if p.suffix == ".sym")
+    f = next(p for p in sorted(deps.dep_dir(prj.path, name).rglob("*.sym")))
     f.chmod(0o644)
     f.write_text("damaged\n")
 
@@ -542,7 +543,7 @@ def test_sync_with_a_damaged_store_object_needs_the_token(tmp_path, remotes, mon
     job = _fetch(c, r.json()["plan"])                          # confirmed: read again from the remote
     assert job["state"] == "done", job
     assert calls == [line["git"]]
-    assert (deps.dep_dir(prj.path, "amp") / "amp_cell.sym").read_text() == SYM
+    assert (deps.dep_dir(prj.path, "amp") / "amp_cell" / "amp_cell.sym").read_text() == SYM
 
 
 def test_a_commit_gone_between_check_and_read_is_a_need_not_a_fetch(tmp_path, remotes, monkeypatch):
@@ -587,7 +588,7 @@ def test_a_plan_with_rows_of_one_url_differing_by_a_missing_field_is_confirmed(t
     _, prj = _project(tmp_path)
     _, c = _server(tmp_path)
     repo = tmp_path / "mono"
-    _commit(repo, {"inv.sym": SYM, "sub/buf.sym": SYM}, "v1", "v1")
+    _commit(repo, {"inv.sym": SYM, "sub/buf/buf.sym": SYM}, "v1", "v1")
     url = remotes.add(f"https://{HOST}/mono.git", repo)
     prj.meta["libraries"] |= {"a": {"git": url, "rev": "v1"}, "b": {"git": url, "rev": "v1", "subdir": "sub"}}
     prj.save()
@@ -600,7 +601,7 @@ def test_a_plan_with_rows_of_one_url_differing_by_a_missing_field_is_confirmed(t
     assert job["state"] == "done", job
     lock = deps.read_lock(prj.path)["libraries"]
     assert lock["a"]["commit"] == lock["b"]["commit"]
-    assert (deps.dep_dir(prj.path, "b") / "buf.sym").is_file()
+    assert (deps.dep_dir(prj.path, "b") / "buf" / "buf.sym").is_file()
 
 
 def test_one_click_while_the_dependencies_are_busy_opens_nothing(tmp_path, remotes):
@@ -660,13 +661,13 @@ def test_a_damaged_locked_entry_is_said_the_same_by_the_route_and_the_plan(tmp_p
     assert deps.plan_fetch(srv.project("p"), "add", args, srv.dep_roots, srv.dep_hosts)["fetches"] == []
     r = c.post("/api/p/p/deps", json=args)
     assert r.status_code == 200, r.text                        # loc added; ip is left for sync, as when not stored
-    assert (deps.dep_dir(prj.path, "loc") / "buf.sym").is_file() and not deps.dep_dir(prj.path, "ip").exists()
+    assert (deps.dep_dir(prj.path, "loc") / "buf" / "buf.sym").is_file() and not deps.dep_dir(prj.path, "ip").exists()
     r = c.post("/api/p/p/deps/sync", json={})
     assert r.status_code == 409 and [(f["url"], f["commit"]) for f in r.json()["plan"]["fetches"]] == [(url, commit)]
     assert [u for u in calls if u.startswith("https://")] == []      # a local repository needs none
     job = _fetch(c, r.json()["plan"])                          # the confirmation is accepted, the job runs
     assert job["state"] == "done", job
-    assert (deps.dep_dir(prj.path, "ip") / "inv.sym").read_text() == SYM + "* ip's own\n"
+    assert (deps.dep_dir(prj.path, "ip") / "inv" / "inv.sym").read_text() == SYM + "* ip's own\n"
     # a package so damaged: not_synced from the first stage, as after it (never a fetch nor a plan to refuse)
     _, line = _index_world(tmp_path, remotes)
     deps.add(srv.project("p"), "amp", None, package="amp")
@@ -828,7 +829,7 @@ def test_a_confirmed_one_click_waits_behind_another_operation(tmp_path, remotes)
         assert r["state"] in ("queued", "running"), r        # waiting, not failed busy
     job = _wait(c, "p", job)
     assert job["state"] == "done" and job["result"]["status"] == "applied", job
-    assert (deps.dep_dir(srv.project("p").path, "amp") / "amp_cell.sym").is_file()
+    assert (deps.dep_dir(srv.project("p").path, "amp") / "amp_cell" / "amp_cell.sym").is_file()
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -845,8 +846,10 @@ def test_a_confirmed_one_click_update_rewrites_renamed_references(tmp_path, remo
     _, prj = _project(tmp_path)
     deps.add(prj, "ip", url, "v1.0.0")
     lib = prj.create_library("l")
-    (lib.path / "top.sch").write_text("v {xschem version=3.4.5 file_version=1.2}\nC {ip/comp.sym} 0 0 0 0 {name=x1}\n")
-    (repo / "comp.sym").rename(repo / "comparator.sym")
+    cellfiles.at(lib.path, "top.sch").write_text(
+        "v {xschem version=3.4.5 file_version=1.2}\nC {ip/comp/comp.sym} 0 0 0 0 {name=x1}\n")
+    cellfiles.at(repo, "comparator.sym").write_bytes((repo / "comp" / "comp.sym").read_bytes())   # the cell renamed
+    shutil.rmtree(repo / "comp")
     _commit(repo, {"undine-package.toml": man.format(v="1.1.0") + '\n[renames]\n"1.1.0" = { comp = "comparator" }\n'},
             "1.1.0", "v1.1.0")
     srv, c = _server(tmp_path)
@@ -858,4 +861,4 @@ def test_a_confirmed_one_click_update_rewrites_renamed_references(tmp_path, remo
     job = _fetch(c, plan)
     assert job["state"] == "done", job
     assert job["result"]["status"] == "applied" and [x["cell"] for x in job["result"]["rewritten"]] == ["top"]
-    assert "ip/comparator.sym" in (srv.project("p").library("l").path / "top.sch").read_text()
+    assert "ip/comparator/comparator.sym" in (srv.project("p").library("l").path / "top" / "top.sch").read_text()

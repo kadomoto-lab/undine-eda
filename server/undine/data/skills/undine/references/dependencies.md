@@ -2,7 +2,8 @@
 
 A **dependency** is a library of another repository that the project places cells from: a **package** of an index
 (a reusable cell library with a version, a licence and the PDKs it fits), or a plain git library. Its cells are placed
-as `<name>/<cell>` once it is installed. You can propose a dependency; you can never fetch one.
+as `<name>/<cell>` once it is installed (its symbol reference is `<name>/<cell>/<cell>.sym`). You can propose a
+dependency; you can never fetch one.
 
 ## Read
 

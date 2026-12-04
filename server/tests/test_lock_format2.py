@@ -71,8 +71,8 @@ def _git(d: Path, *a: str) -> str:
 
 def _repo(root: Path) -> Path:
     repo = root / "ip"
-    (repo / "lib").mkdir(parents=True)
-    (repo / "lib" / "inv.sym").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
+    (repo / "lib" / "inv").mkdir(parents=True)
+    (repo / "lib" / "inv" / "inv.sym").write_text("v {xschem version=3.4.5 file_version=1.2}\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "v1")
@@ -228,12 +228,13 @@ def test_status_checks_a_tree_entry_through_the_store(tmp_path):
     prj = _store_of(tmp_path).create("p")
     d = deps.dep_dir(prj.path, "ip")
     d.mkdir(parents=True)
-    (d / "inv.sym").write_text("v {}\n")
+    (d / "inv").mkdir()
+    (d / "inv" / "inv.sym").write_text("v {}\n")
     (d / "sub").mkdir()
     (d / "sub" / "x.sch").write_text("x\n")
     commit = "1" * 40
     (d / deps.MARKER).write_text(json.dumps({"git": "https://example.org/ip.git", "commit": commit}))
-    files = {"inv.sym": ("100644", cas.put_bytes(b"v {}\n")), "sub/x.sch": ("100644", cas.put_bytes(b"x\n"))}
+    files = {"inv/inv.sym": ("100644", cas.put_bytes(b"v {}\n")), "sub/x.sch": ("100644", cas.put_bytes(b"x\n"))}
     tree = cas.tree_hash(files)
     meta = json.loads((prj.path / "project.json").read_text())
     meta["libraries"]["ip"] = {"git": "https://example.org/ip.git"}

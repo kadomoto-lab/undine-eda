@@ -277,9 +277,9 @@ def test_create_cell_is_recorded_applied_and_the_symbol_waits_for_ports():
         assert err and msg in res, (bad, res)
     res, err = T.call(ctx, "create_cell", {"lib": "l", "cell": "ota", "views": ["schematic", "layout"], "reason": "a new amplifier"})
     assert not err, res
-    sch = srv.project(P).library("l").path / "ota.sch"
-    assert sch.is_file() and not (srv.project("p").library("l").path / "ota.sch").exists()     # the real project is untouched
-    T.call(ctx, "add_instance", {"lib": "l", "cell": "ota", "symbol": "r.sym", "x": 0, "y": 0, "params": {"name": "R1", "value": "5k"}, "reason": "load"})
+    sch = srv.project(P).library("l").path / "ota" / "ota.sch"                   # the cell's folder (cellpath)
+    assert sch.is_file() and not (srv.project("p").library("l").path / "ota").exists()     # the real project is untouched
+    T.call(ctx, "add_instance", {"lib": "l", "cell": "ota", "symbol": "l/r/r.sym", "x": 0, "y": 0, "params": {"name": "R1", "value": "5k"}, "reason": "load"})
     res, err = T.call(ctx, "create_cell", {"lib": "l", "cell": "ota", "views": ["symbol"], "reason": "its symbol"})
     assert not err, res
     g = cs.get("p", ctx.changeset)
@@ -288,15 +288,15 @@ def test_create_cell_is_recorded_applied_and_the_symbol_waits_for_ports():
                    ("symbol", "create_cell", ["v"])], ops
     cs.apply("p", ctx.changeset, "user")
     real = srv.project("p").library("l")
-    assert (real.path / "ota.sch").is_file() and (real.path / "ota.sym").is_file() and "ota" in real.layout_cells()[0]
+    assert (real.path / "ota/ota.sch").is_file() and (real.path / "ota/ota.sym").is_file() and "ota" in real.layout_cells()[0]
     assert srv.editor("p", "l", "ota", "schematic").instance("R1")["props"]["value"] == "5k"
     # taking it back keeps the cell: a revert merges the base back but keeps the files the changeset added as they are
     # now (docs/design/changeset-branches.md, Revert: a cell it made may be used elsewhere since), its instance too
     cs.revert("p", ctx.changeset, "user")
-    assert (real.path / "ota.sch").is_file() and (real.path / "ota.sym").is_file() and "ota" in real.layout_cells()[0]
+    assert (real.path / "ota/ota.sch").is_file() and (real.path / "ota/ota.sym").is_file() and "ota" in real.layout_cells()[0]
     assert srv.editor("p", "l", "ota", "schematic").instance("R1")["props"]["value"] == "5k"
-    assert cs.get("p", ctx.changeset)["reverted"]["kept"] == ["libs/l/ota.netlist.yaml", "libs/l/ota.oas",
-                                                               "libs/l/ota.sch", "libs/l/ota.sym"]
+    assert cs.get("p", ctx.changeset)["reverted"]["kept"] == ["libs/l/ota/ota.netlist.yaml", "libs/l/ota/ota.oas",
+                                                               "libs/l/ota/ota.sch", "libs/l/ota/ota.sym"]
     shutil.rmtree(root)
 
 
@@ -304,11 +304,13 @@ def test_list_symbols_searches_and_describes():
     root, srv, cs = tc.setup()
     ctx = T.ToolCtx(srv, "p", actor="agent:t")
     res, err = T.call(ctx, "list_symbols", {"query": "r.sym"})
-    assert not err and "l/r.sym" in res
-    res, err = T.call(ctx, "list_symbols", {"ref": "l/r.sym"})
+    assert not err and "l/r/r.sym" in res                     # a project cell's ref: its folder (cellpath.sym_ref)
+    res, err = T.call(ctx, "list_symbols", {"ref": "l/r/r.sym"})
     assert not err and '"pins"' in res and "P" in res
     res, err = T.call(ctx, "list_symbols", {"ref": "l/missing.sym"})
     assert err and "not found" in res
+    res, err = T.call(ctx, "list_symbols", {"ref": "l/r.sym"})    # the flat form: not found, and the hint says how
+    assert err and "not found" in res and "l/r/r.sym" in res
     shutil.rmtree(root)
 
 
@@ -320,7 +322,7 @@ def test_connect_pins_by_net_name_and_ports_join_by_label():
     ed = srv.editor(f"p~{ctx.changeset}", "l", "top", "schematic")
     if ed.resolver.load("devices/lab_pin.sym", ed.path.parent) is None:
         pytest.skip("Xschem's devices library is not installed")
-    T.call(ctx, "add_instance", {"lib": "l", "cell": "top", "symbol": "r.sym", "x": 200, "y": 0, "params": {"name": "R2"}, "reason": "x"})
+    T.call(ctx, "add_instance", {"lib": "l", "cell": "top", "symbol": "l/r/r.sym", "x": 200, "y": 0, "params": {"name": "R2"}, "reason": "x"})
     T.call(ctx, "add_instance", {"lib": "l", "cell": "top", "symbol": "devices/opin.sym", "x": -200, "y": 0, "params": {"lab": "out"}, "reason": "port"})
     res, err = T.call(ctx, "connect_pins", {"lib": "l", "cell": "top", "net": "out", "pins": ["R1:P", "R2:P"], "reason": "join"})
     assert not err, res
@@ -349,7 +351,7 @@ def test_batch_tools_place_and_connect_in_one_operation():
     if ed.resolver.load("devices/lab_pin.sym", ed.path.parent) is None:
         pytest.skip("Xschem's devices library is not installed")
     res, err = T.call(ctx, "add_instances", {"lib": "l", "cell": "top", "reason": "two more", "instances": [
-        {"symbol": "r.sym", "x": 100, "y": 0, "params": {"name": "R2"}}, {"symbol": "r.sym", "x": 200, "y": 0, "params": {"name": "R3"}}]})
+        {"symbol": "l/r/r.sym", "x": 100, "y": 0, "params": {"name": "R2"}}, {"symbol": "l/r/r.sym", "x": 200, "y": 0, "params": {"name": "R3"}}]})
     assert not err and '"R2","R3"' in res, res
     res, err = T.call(ctx, "connect_nets", {"lib": "l", "cell": "top", "reason": "chain",
                                             "nets": {"a": ["R1:M", "R2:P"], "b": ["R2:M", "R3:P"]}})

@@ -38,6 +38,7 @@ from pathlib import Path
 
 from undine.pdks.pdkprofile import PHYSICAL_CELLS
 from undine.schematics import netlist as netlistmod, schematic, xschem
+from undine.store import cellpath
 
 POWER_DEFINE = "USE_POWER_PINS"
 # the supply pins of a standard cell that carry the supply (1) or the ground (0)
@@ -229,7 +230,7 @@ def compare(drawn: dict[str, str], built: dict[str, str]) -> dict:
 def of_cell(prj, lib: str, cell: str, supplies: dict[str, str] | None = None) -> dict:
     """export() of a project cell's schematic with the project's PDK, or {"error": why not}."""
     try:
-        sch = prj.library(lib).path / f"{cell}.sch"
+        sch = prj.library(lib).cell_path(cell, ".sch")
     except KeyError as e:
         return {"error": str(e).strip("'\"")}
     if not sch.is_file():
@@ -265,14 +266,13 @@ def rtl_inputs(prj, lib: str, top: str) -> dict:
     defined = {m for t in texts for m in rtl.modules(t)}
     out: dict = {"generated": {}, "models": [], "defines": [], "cells": {}}
     wanted = [] if top in defined or rtl.find_file(lib_dir, top) else [top]
-    for sch in sorted(lib_dir.glob("*.sch")) if lib_dir.is_dir() else []:
-        cell = sch.stem
+    for cell in (c for c, views in cellpath.cells_in(lib_dir).items() if ".sch" in views):
         if cell in defined or cell in wanted:
             continue
         if any(re.search(rf"\b{re.escape(cell)}\s*(#\s*\(.*?\)\s*)?[A-Za-z_]\w*\s*\(", t, re.S) for t in texts):
             wanted.append(cell)
     for cell in wanted:
-        if not (lib_dir / f"{cell}.sch").is_file():
+        if not cellpath.cell_file(lib_dir, cell, ".sch").is_file():
             continue
         res = of_cell(prj, lib, cell, intent.load(intent.path_of(lib_dir, cell))["supplies"])
         if res.get("error") and cell == top:

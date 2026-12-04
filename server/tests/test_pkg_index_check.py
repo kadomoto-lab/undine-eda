@@ -282,7 +282,7 @@ def test_index_check_refuses_a_line_whose_tree_size_or_tag_is_not_the_commits(tm
     code, got = g.check()
     assert _messages(got, "size") == [f"the files at {line.commit[:12]} are {line.size} bytes, the line says "
                                       f"{line.size + 1}"]
-    (g.d / "inv.sym").write_text(SYM + "* later\n")              # the tag moved to another commit
+    (g.d / "inv" / "inv.sym").write_text(SYM + "* later\n")              # the tag moved to another commit
     moved = _release(g.prj)
     _git(g.prj.path, "tag", "-f", "v1.0.0", moved)
     g.propose({REL: _text(line)})
@@ -405,7 +405,7 @@ def test_index_check_name_and_path_rules(tmp_path, monkeypatch, capsys):
     found({REL: _text(_canonical(line, yanked=True))}, "a new version is listed not yanked: yank it in another pull "
           "request")
     g.land({REL: good})                                          # analog_ip listed, from the project's repository
-    other = _commit(tmp_path / "other", {"x.sym": SYM}, "other", "v1.0.0")
+    other = _commit(tmp_path / "other", {"x/x.sym": SYM}, "other", "v1.0.0")
     close = _canonical(line, name="analogip", git=str(tmp_path / "other"), commit=other, subdir=None)
     found({ix.rel_path("analogip"): _text(close)}, "analogip is too close to analog_ip, which the index lists from "
           "another repository")
@@ -497,7 +497,7 @@ def test_index_check_lists_code_blocks_and_rtl_and_flags_the_refused(tmp_path, m
     g = Ix(tmp_path, monkeypatch, capsys, cells)
     (g.d / "rtl").mkdir()
     (g.d / "rtl" / "a.v").write_text('module a; initial $system("ls"); endmodule\n')
-    more = _basic(repository=str(g.prj.path)).replace('include = ["*.sch", "*.sym"]', 'include = ["*.sch", "*.sym", '
+    more = _basic(repository=str(g.prj.path)).replace('include = ["*/*.sch", "*/*.sym"]', 'include = ["*/*.sch", "*/*.sym", '
                                                       '"rtl/**"]')
     line, data = g.release(manifest=more)
     g.propose({REL: _text(line)})
@@ -506,7 +506,7 @@ def test_index_check_lists_code_blocks_and_rtl_and_flags_the_refused(tmp_path, m
     c = got["lines"][0]["code"]
     assert (c["blocks"], c["rtl"], c["refused"]) == (3, 1, 2)                 # the PDK include passes here
     warned = _messages(got, "code", "warnings")
-    assert "tb.sch s1 value line 2 control: the trust rule refuses it in a consumer until trusted" in warned
+    assert "tb/tb.sch s1 value line 2 control: the trust rule refuses it in a consumer until trusted" in warned
     assert "rtl/a.v (rtl_system): the trust rule refuses it in a consumer until trusted" in warned
     assert "1 block(s) or RTL file(s) judged otherwise by the trust rule here than in the report (another PDK root)" \
         in warned                                                              # the publisher had no PDK installed
@@ -515,7 +515,7 @@ def test_index_check_lists_code_blocks_and_rtl_and_flags_the_refused(tmp_path, m
     g.propose({REL: _text(g.serve(line, lacking))})
     code, got = g.check()
     assert code == 1 and _messages(got, "code") == ["the report's code listing lacks 1 block(s) the tree has, the "
-                                                    "first: tb.sch s1 value line 2 control"]
+                                                    "first: tb/tb.sch s1 value line 2 control"]
     extra = {**rep, "code": {**rep["code"], "rtl": rep["code"]["rtl"] + [{"path": "rtl/b.v", "refused": False}]}}
     g.propose({REL: _text(g.serve(line, extra))})
     code, got = g.check()
@@ -550,7 +550,7 @@ def test_index_check_compares_the_line_with_the_manifest_at_its_commit(tmp_path,
     assert code == 1 and _messages(got, "manifest") == [
         f"{line.git} @ {line.commit[:12]}: undine-package.toml: undine-package.toml: exports.cells: no .sym, .sch or "
         ".oas among the package's files for ghost"]
-    assert seen and seen[0][1] is True and "inv.sym" in seen[0][0]
+    assert seen and seen[0][1] is True and "inv/inv.sym" in seen[0][0]
     monkeypatch.undo()
     monkeypatch.setattr(indexcheck, "fetch_report", g.fetch)
     g.propose({REL: _text(_canonical(line, pdk={**line.pdk, "built_with": "1" * 40}))})
@@ -572,7 +572,7 @@ def test_a_git_dependency_or_a_missing_manifest_at_the_commit_is_a_problem(tmp_p
     assert any("dependencies.sar: a git dependency: a published package depends only on packages from an index" in x
                for x in _messages(got, "manifest")), got
     bare = tmp_path / "bare_pkg"
-    commit = _commit(bare, {"analog_ip_cell.sym": SYM}, "no manifest", "v1.0.0")
+    commit = _commit(bare, {"analog_ip_cell/analog_ip_cell.sym": SYM}, "no manifest", "v1.0.0")
     t = pkgsource.tree(str(bare), commit, None, "v1.0.0")
     plain = ix.Line("analog_ip", ix.Version.parse("1.0.0"), str(bare), commit, t.hash, g.url, size=t.size)
     g.propose({REL: _text(plain)})
@@ -722,7 +722,7 @@ def test_fetch_report_takes_https_only_and_maps_nothing_there_to_a_refusal(monke
 
 
 def test_compare_listing_matches_a_scrubbed_path_with_a_warning():
-    block = {"file": "tb.sch", "cell": "tb", "where": "tb.sch s1 value", "kind": "include", "line": 1,
+    block = {"file": "tb/tb.sch", "cell": "tb", "where": "tb/tb.sch s1 value", "kind": "include", "line": 1,
              "path": "/home/me/pdks/sky130A/libs.tech/x.spice", "refused": False}
     ours = {"blocks": [block], "rtl": []}
     for path in ("<pdk>/libs.tech/x.spice", "~/pdks/sky130A/libs.tech/x.spice"):

@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import cellfiles  # noqa: E402
+
 from undine.schematics import schematic, symbolsync, xschem  # noqa: E402
 from undine.server.api import Server, create_app  # noqa: E402
 from undine.store.changeset import Changesets  # noqa: E402
@@ -31,13 +33,15 @@ def consumers(tmp_path):
     design = prj.create_library("design")
     other = prj.create_library("other")
     model = xschem.make_symbol([("A", "ipin"), ("Y", "opin")])
-    (design.path / "block.sym").write_text(xschem.dump(model))
-    (design.path / "top.sch").write_text(xschem.dump(_consumer("block.sym", "X1", model)))
-    (other.path / "top.sch").write_text(xschem.dump(_consumer("design/block.sym", "X2", model, 200, 100, 1, 1)))
-    # The same basename is deliberately a different resolved symbol.
-    (other.path / "block.sym").write_text(xschem.dump(model))
-    (other.path / "shadow.sch").write_text(xschem.dump(_consumer("block.sym", "SHADOW", model)))
-    (design.path / "embedded.sch").write_text(xschem.dump(_consumer("block.sym", "EMBEDDED", model, embedded=True)))
+    cellfiles.at(design.path, "block.sym").write_text(xschem.dump(model))
+    cellfiles.at(design.path, "top.sch").write_text(xschem.dump(_consumer("design/block/block.sym", "X1", model)))
+    cellfiles.at(other.path, "top.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "X2", model, 200, 100, 1, 1)))
+    # The same cell name in another library is deliberately a different resolved symbol.
+    cellfiles.at(other.path, "block.sym").write_text(xschem.dump(model))
+    cellfiles.at(other.path, "shadow.sch").write_text(xschem.dump(_consumer("other/block/block.sym", "SHADOW", model)))
+    cellfiles.at(design.path, "embedded.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "EMBEDDED", model, embedded=True)))
     client = TestClient(create_app(srv, None))
     return SimpleNamespace(root=tmp_path, srv=srv, prj=prj, design=design, other=other, model=model, client=client)
 
@@ -65,7 +69,7 @@ def _files(case, project="p"):
     sorted, so restoring a view restores its content, in that order."""
     prj = case.srv.project(project)
     return {(lib.name, path.name): (symbolsync.canonical(path.read_text()).encode() if path.suffix == ".sch" else path.read_bytes())
-            for lib in prj.libraries().values() for path in lib.path.iterdir() if path.suffix in (".sch", ".sym")}
+            for lib in prj.libraries().values() for path in lib.path.glob("*/*") if path.suffix in (".sch", ".sym")}
 
 
 def _logs(case, project="p"):
@@ -76,7 +80,7 @@ def _logs(case, project="p"):
 def _nets(case, project="p"):
     prj = case.srv.project(project)
     resolver = xschem.SymbolResolver(prj.symbol_paths())
-    return {(lib, cell): {d.name: d.nets for d in schematic.extract(prj.library(lib).path / f"{cell}.sch", resolver).devices}
+    return {(lib, cell): {d.name: d.nets for d in schematic.extract(prj.library(lib).cell_path(cell, ".sch"), resolver).devices}
             for lib, cell in (("design", "top"), ("other", "top"), ("other", "shadow"), ("design", "embedded"))}
 
 
@@ -104,7 +108,7 @@ def test_undo_redo_from_any_member_restores_the_complete_move(consumers, origin)
 
 
 def _split_input_wire(case):
-    path = case.design.path / "top.sch"
+    path = case.design.path / "top" / "top.sch"
     model = xschem.parse(path.read_text())
     model.wires = [(-60, 0, -80, 0, {"lab": "X1_A"}),
                    (-80, 0, -100, 0, {}), (-100, 0, -120, 0, {}), model.wires[1]]
@@ -272,7 +276,8 @@ def test_pin_move_refuses_a_consumer_that_needs_rewiring_in_readonly_library(con
     consumers.prj.save()
     locked = consumers.prj.library("locked")
     locked.path.mkdir(parents=True)
-    (locked.path / "locked.sch").write_text(xschem.dump(_consumer("design/block.sym", "LOCKED", consumers.model)))
+    cellfiles.at(locked.path, "locked.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "LOCKED", consumers.model)))
     before, logs = _files(consumers), _logs(consumers)
     pin = _pin(consumers)
     response = consumers.client.post("/api/p/p/l/design/c/block/symbol/edit", json={
@@ -296,7 +301,7 @@ def test_later_library_write_failure_rolls_back_files_and_logs(consumers, monkey
     meta = changesets.create("p", "Replay failure")
     _move(consumers, meta["preview"])
     before, logs = _files(consumers), _logs(consumers)
-    _fail_writing(monkeypatch, consumers.other.path / "top.sch")      # the merge writes files, it replays nothing
+    _fail_writing(monkeypatch, consumers.other.path / "top" / "top.sch")      # the merge writes files, it replays nothing
     with pytest.raises(ChangesetError, match="consumer write failed"):
         changesets.apply("p", meta["id"])
     assert _files(consumers) == before and _logs(consumers) == logs
@@ -320,7 +325,7 @@ def test_mixed_proposal_failure_preserves_existing_dirty_layout_memory(consumers
     expected, logs = provenance.layout_sha(db.layout, "layout"), _logs(consumers)
     layout_files = {p.name: p.read_bytes() for p in consumers.design.path.glob("*.oas")}
     # the apply saves the unsaved layout before it merges (recorded); the failed write puts the save back too
-    _fail_writing(monkeypatch, consumers.other.path / "top.sch")
+    _fail_writing(monkeypatch, consumers.other.path / "top" / "top.sch")
     with pytest.raises(ChangesetError, match="consumer write failed"):
         changesets.apply("p", meta["id"])
     assert db.dirty and provenance.layout_sha(db.layout, "layout") == expected
@@ -333,8 +338,9 @@ def test_new_consumer_after_group_blocks_history_change_atomically(consumers, op
     _move(consumers)
     if operation == "redo":
         _post(consumers, "p", "design", "block", "symbol", {"op": "undo"})
-    model = xschem.parse((consumers.design.path / "block.sym").read_text())
-    (consumers.other.path / "late.sch").write_text(xschem.dump(_consumer("design/block.sym", "LATE", model)))
+    model = xschem.parse((consumers.design.path / "block" / "block.sym").read_text())
+    cellfiles.at(consumers.other.path, "late.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "LATE", model)))
     before, logs = _files(consumers), _logs(consumers)
     response = consumers.client.post("/api/p/p/l/design/c/block/symbol/edit", json={"op": operation})
     assert response.status_code in (400, 409), response.text
@@ -349,8 +355,9 @@ def test_new_consumer_after_proposal_blocks_closure_atomically(consumers, operat
     _move(consumers, meta["preview"])
     if operation == "revert":
         changesets.apply("p", meta["id"])
-    model = xschem.parse((consumers.design.path / "block.sym").read_text())
-    (consumers.other.path / "late.sch").write_text(xschem.dump(_consumer("design/block.sym", "LATE", model)))
+    model = xschem.parse((consumers.design.path / "block" / "block.sym").read_text())
+    cellfiles.at(consumers.other.path, "late.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "LATE", model)))
     before, logs = _files(consumers), _logs(consumers)
     with pytest.raises(ChangesetError, match="late"):
         getattr(changesets, operation)("p", meta["id"])
@@ -358,7 +365,7 @@ def test_new_consumer_after_proposal_blocks_closure_atomically(consumers, operat
     # a merge of each file alone would leave LATE unconnected without a word: the merge conflicts on it (HTTP 409)
     r = consumers.client.post(f"/api/p/p/changesets/{meta['id']}/{operation}")
     assert r.status_code == 409 and r.json()["code"] == "merge_conflict", r.text
-    late = [f for f in r.json()["files"] if f["path"] == "libs/other/late.sch"]
+    late = [f for f in r.json()["files"] if f["path"] == "libs/other/late/late.sch"]
     assert late and late[0]["kind"] == "schematic" and "other/late" in late[0]["conflicts"][0]["what"]
     assert {"id", "what", "base", "ours", "theirs"} <= set(late[0]["conflicts"][0])
     assert _files(consumers) == before and _logs(consumers) == logs
@@ -396,7 +403,7 @@ def test_new_schematic_creation_waits_until_symbol_planning_commits(consumers, m
 
     monkeypatch.setattr(consumers.srv, "changeset_lock", ObservedLock())
     monkeypatch.setattr(symbolsync, "_plan_consumers", pause_plan)
-    path = consumers.srv.project(preview).library("design").path / "fresh.sch"
+    path = consumers.srv.project(preview).library("design").path / "fresh" / "fresh.sch"
 
     def create():
         if entrypoint == "api":
@@ -431,12 +438,12 @@ def test_a_schematic_the_changeset_drew_after_its_pin_move_is_not_a_consumer_to_
     old = _pin(consumers, preview)
     _move(consumers, preview)
     lib = consumers.srv.project(preview).library("design").path
-    model = xschem.parse((lib / "block.sym").read_text())
-    bench = _consumer("block.sym", "XNEW", model, 400, 0)
+    model = xschem.parse((lib / "block" / "block.sym").read_text())
+    bench = _consumer("design/block/block.sym", "XNEW", model, 400, 0)
     if stub:                                         # another net's wire ends where the old pin was: following moves it
         bench.wires.append((400 + old["x"] - 40, old["y"], 400 + old["x"], old["y"], {"lab": "other_net"}))
-    (lib / "bench.sch").write_text(xschem.dump(bench))
-    drawn = symbolsync.canonical((lib / "bench.sch").read_text()).encode()
+    cellfiles.at(lib, "bench.sch").write_text(xschem.dump(bench))
+    drawn = symbolsync.canonical((lib / "bench" / "bench.sch").read_text()).encode()
     changesets.apply("p", meta["id"])
     assert changesets.get("p", meta["id"])["status"] == "applied"
     assert _files(consumers)["design", "bench.sch"] == drawn       # taken as the changeset drew it
@@ -448,7 +455,8 @@ def test_a_consumer_placed_in_the_project_since_still_has_to_follow(consumers):
     changesets = Changesets(consumers.srv)
     meta = changesets.create("p", "Move a pin while the project places the block")
     _move(consumers, meta["preview"])
-    (consumers.design.path / "late.sch").write_text(xschem.dump(_consumer("block.sym", "XLATE", consumers.model, 600, 0)))
+    cellfiles.at(consumers.design.path, "late.sch").write_text(
+        xschem.dump(_consumer("design/block/block.sym", "XLATE", consumers.model, 600, 0)))
     with pytest.raises(ChangesetError, match="conflict"):
         changesets.apply("p", meta["id"])
     assert changesets.get("p", meta["id"])["status"] == "open"

@@ -39,7 +39,7 @@ def _refused(ctx, tool, **a) -> str:
 
 
 def _project():
-    """tc.setup's project (l: r.sym placed in top.sch, layout cell top) with a pilot layout cell of one box and a
+    """tc.setup's project (l: r/r.sym placed in top/top.sch, layout cell top) with a pilot layout cell of one box and a
     block blk (schematic and symbol) that top.sch places, everything committed."""
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l")
@@ -48,11 +48,12 @@ def _project():
     ly.create_cell("top")
     ly.create_cell("pilot").shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 1000, 500))
     layoutstore.write(lib.path, ly, {})
-    (lib.path / "blk.sch").write_text(xschem.dump(xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")))
-    (lib.path / "blk.sym").write_text(BLK_SYM)
-    top = xschem.parse((lib.path / "top.sch").read_text())
-    top.comps.append(xschem.XComp("blk.sym", 100, 0, 0, 0, {"name": "X1"}))
-    (lib.path / "top.sch").write_text(xschem.dump(top))
+    (lib.path / "blk").mkdir()                       # a cell's folder (cellpath): libs/l/blk/blk.sch
+    (lib.path / "blk/blk.sch").write_text(xschem.dump(xschem.XFile(version="xschem version=3.4.5 file_version=1.2\n")))
+    (lib.path / "blk/blk.sym").write_text(BLK_SYM)
+    top = xschem.parse((lib.path / "top/top.sch").read_text())
+    top.comps.append(xschem.XComp("l/blk/blk.sym", 100, 0, 0, 0, {"name": "X1"}))
+    (lib.path / "top/top.sch").write_text(xschem.dump(top))
     p = root / "p"
     from undine.__main__ import git_setup
     git_setup(p, say=None)
@@ -77,16 +78,16 @@ def test_delete_cell_refuses_what_is_placed_and_takes_the_rest_out_recorded():
     # a cell this changeset made, every view of it, and a baseline layout cell
     _call(ctx, "create_cell", lib="l", cell="tmp", views=["schematic", "layout"])
     _call(ctx, "create_cell", lib="l", cell="tmp", views=["symbol"])
-    texts = {v: (lib.path / f"tmp.{v}").read_text() for v in ("sch", "sym")}
+    texts = {v: (lib.path / f"tmp/tmp.{v}").read_text() for v in ("sch", "sym")}
     made = _call(ctx, "get_changeset")["new_cells"]
     assert made["l/tmp"] == ["layout", "schematic", "symbol"] and made["l/unit"] == ["layout"] and "l/pilot" not in made
     mark = _call(ctx, "get_changeset")["restore_point_now"]
     dry = _call(ctx, "delete_cell", lib="l", cell="tmp", dry_run=True)
-    assert dry["dry_run"] and dry["views"] == ["layout", "schematic", "symbol"] and (lib.path / "tmp.sch").is_file()
+    assert dry["dry_run"] and dry["views"] == ["layout", "schematic", "symbol"] and (lib.path / "tmp/tmp.sch").is_file()
     out = _call(ctx, "delete_cell", lib="l", cell="tmp")
     assert out["views"] == ["layout", "schematic", "symbol"] and out["made_by_this_changeset"] == out["views"]
-    assert not (lib.path / "tmp.sch").exists() and not (lib.path / "tmp.sym").exists()
-    assert not (lib.path / "tmp.netlist.yaml").exists()
+    assert not (lib.path / "tmp/tmp.sch").exists() and not (lib.path / "tmp/tmp.sym").exists()
+    assert not (lib.path / "tmp/tmp.netlist.yaml").exists()
     assert srv.db(work, "l").layout.cell("tmp") is None
     out = _call(ctx, "delete_cell", lib="l", cell="pilot")
     assert out["views"] == ["layout"] and out["made_by_this_changeset"] == []
@@ -98,12 +99,12 @@ def test_delete_cell_refuses_what_is_placed_and_takes_the_rest_out_recorded():
     # back with a restore, exactly as they were; forward again, gone again
     done = g["restore_point_now"]
     _call(ctx, "restore_changeset", to=mark)
-    assert {v: (lib.path / f"tmp.{v}").read_text() for v in ("sch", "sym")} == texts
+    assert {v: (lib.path / f"tmp/tmp.{v}").read_text() for v in ("sch", "sym")} == texts
     db = srv.db(work, "l")
     assert db.layout.cell("tmp") is not None and db.layout.cell("pilot").bbox() == kdb.Box(0, 0, 1000, 500)
     _call(ctx, "restore_changeset", to=done)
     db = srv.db(work, "l")
-    assert db.layout.cell("pilot") is None and db.layout.cell("tmp") is None and not (lib.path / "tmp.sch").exists()
+    assert db.layout.cell("pilot") is None and db.layout.cell("tmp") is None and not (lib.path / "tmp/tmp.sch").exists()
     # undo / redo of a deleted file in its editor
     _call(ctx, "delete_instances", lib="l", cell="top", child="unit")
     _call(ctx, "delete_cell", lib="l", cell="unit")
@@ -111,8 +112,8 @@ def test_delete_cell_refuses_what_is_placed_and_takes_the_rest_out_recorded():
     srv.db(work, "l").save()
     assert ctx.cs.apply("p", ctx.changeset, "user")["status"] == "applied"
     plib = srv.project("p").library("l").path
-    assert not (plib / "pilot.oas").exists() and not (plib / "tmp.sch").exists() and not (plib / "unit.oas").exists()
-    assert (plib / "blk.sym").is_file() and (plib / "top.sch").is_file() and (plib / "r.sym").is_file()
+    assert not (plib / "pilot/pilot.oas").exists() and not (plib / "tmp/tmp.sch").exists() and not (plib / "unit/unit.oas").exists()
+    assert (plib / "blk/blk.sym").is_file() and (plib / "top/top.sch").is_file() and (plib / "r/r.sym").is_file()
     shutil.rmtree(root)
 
 
@@ -120,11 +121,12 @@ def test_a_deleted_schematic_comes_back_with_undo_and_goes_again_with_redo():
     root, srv, ctx, p = _project()
     lib = srv.project(ctx.work).library("l")
     _call(ctx, "create_cell", lib="l", cell="note", views=["schematic"])
-    text = (lib.path / "note.sch").read_text()
+    text = (lib.path / "note/note.sch").read_text()
     _call(ctx, "delete_cell", lib="l", cell="note")
+    assert not (lib.path / "note").exists()          # its folder went with its last file (cellpath.remove_dir_if_empty)
     ed = srv.editor(ctx.work, "l", "note", "schematic")
-    assert ed.undo() and (lib.path / "note.sch").read_text() == text
-    assert ed.redo() and not (lib.path / "note.sch").exists()
+    assert ed.undo() and (lib.path / "note/note.sch").read_text() == text
+    assert ed.redo() and not (lib.path / "note/note.sch").exists()
     shutil.rmtree(root)
 
 
@@ -136,20 +138,20 @@ def test_a_point_before_a_deletion_is_reached_after_the_name_is_made_again():
     work, lib = ctx.work, srv.project(ctx.work).library("l")
     _call(ctx, "create_cell", lib="l", cell="tmp", views=["schematic"])
     _call(ctx, "add_wire", lib="l", cell="tmp", x1=0, y1=0, x2=100, y2=0, label="old")
-    old = (lib.path / "tmp.sch").read_text()
+    old = (lib.path / "tmp/tmp.sch").read_text()
     mark = _call(ctx, "get_changeset")["restore_point_now"]
     _call(ctx, "delete_cell", lib="l", cell="tmp")
     _call(ctx, "create_cell", lib="l", cell="tmp", views=["schematic"])
     _call(ctx, "add_wire", lib="l", cell="tmp", x1=0, y1=50, x2=100, y2=50, label="new")
-    new = (lib.path / "tmp.sch").read_text()
+    new = (lib.path / "tmp/tmp.sch").read_text()
     assert new != old
     after = _call(ctx, "get_changeset")["restore_point_now"]
     _call(ctx, "restore_changeset", to=mark)
-    assert (lib.path / "tmp.sch").read_text() == old
+    assert (lib.path / "tmp/tmp.sch").read_text() == old
     _call(ctx, "restore_changeset", to=after)
-    assert (lib.path / "tmp.sch").read_text() == new
+    assert (lib.path / "tmp/tmp.sch").read_text() == new
     _call(ctx, "restore_changeset", to=mark)
-    assert (lib.path / "tmp.sch").read_text() == old
+    assert (lib.path / "tmp/tmp.sch").read_text() == old
     # the layout: pilot (the baseline's, one box) deleted, the layout saved, pilot made again with another box
     mark = _call(ctx, "get_changeset")["restore_point_now"]
     _call(ctx, "delete_cell", lib="l", cell="pilot")
@@ -194,7 +196,7 @@ def test_a_delete_cell_that_fails_part_way_keeps_every_view(monkeypatch):
     _call(ctx, "create_cell", lib="l", cell="tmp", views=["schematic", "layout"])
     _call(ctx, "add_box", lib="l", cell="tmp", layer="68/20", box=[0, 0, 1, 1])
     _call(ctx, "create_cell", lib="l", cell="tmp", views=["symbol"])
-    texts = {v: (lib.path / f"tmp.{v}").read_text() for v in ("sch", "sym")}
+    texts = {v: (lib.path / f"tmp/tmp.{v}").read_text() for v in ("sch", "sym")}
     real = SchEditor.delete_file
 
     def failing(self):
@@ -204,7 +206,7 @@ def test_a_delete_cell_that_fails_part_way_keeps_every_view(monkeypatch):
     monkeypatch.setattr(SchEditor, "delete_file", failing)
     msg = _refused(ctx, "delete_cell", lib="l", cell="tmp")
     assert "tmp.sch is busy" in msg and "nothing was deleted" in msg, msg
-    assert {v: (lib.path / f"tmp.{v}").read_text() for v in ("sch", "sym")} == texts
+    assert {v: (lib.path / f"tmp/tmp.{v}").read_text() for v in ("sch", "sym")} == texts
     db = srv.db(work, "l")
     assert db.layout.cell("tmp") is not None and db.layout.cell("tmp").bbox() == kdb.Box(0, 0, 1000, 1000)
     shutil.rmtree(root)

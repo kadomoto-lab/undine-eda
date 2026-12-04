@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cellfiles  # noqa: E402
 from undine.store import cas, deps, gitsrc  # noqa: E402
 from undine.schematics import xschem
 from fastapi.testclient import TestClient  # noqa: E402
@@ -40,15 +41,15 @@ def _ip_repo(root: Path) -> Path:
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     repo = root / "ip"
-    (repo / "lib").mkdir(parents=True)
-    (repo / "lib" / "inv.sch").write_text(xschem.dump(m.inv()))
-    (repo / "lib" / "inv.sym").write_text(xschem.dump(m.inv_sym()))
+    (repo / "lib" / "inv").mkdir(parents=True)                            # one folder per cell
+    (repo / "lib" / "inv" / "inv.sch").write_text(xschem.dump(m.inv()))
+    (repo / "lib" / "inv" / "inv.sym").write_text(xschem.dump(m.inv_sym()))
     (repo / "README").write_text("not part of the library\n")
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "v1")
     _git(repo, "tag", "v1")
-    sch = repo / "lib" / "inv.sch"
+    sch = repo / "lib" / "inv" / "inv.sch"
     sch.write_text(sch.read_text().replace("W=1 ", "W=2 "))
     _git(repo, "commit", "-qam", "v2")
     _git(repo, "tag", "v2")
@@ -70,8 +71,8 @@ def test_dependency_life_cycle():
     r = deps.add(prj, "ip", str(repo), "v1", "lib")
     assert r["cells"] == ["inv"] and r["commit"] == _git(repo, "rev-parse", "v1")
     d = deps.dep_dir(prj.path, "ip")
-    assert sorted(f.name for f in d.iterdir()) == [".undine-dep.json", "inv.sch", "inv.sym"]   # subdir only, no README
-    assert not (d / "inv.sch").stat().st_mode & 0o222                        # read-only
+    assert sorted(f.name for f in d.iterdir()) == [".undine-dep.json", "inv"]   # subdir only, no README
+    assert not (d / "inv" / "inv.sch").stat().st_mode & 0o222                 # read-only
     prj = srv.project("p")
     lib = prj.libraries()["ip"]
     assert (lib.origin, lib.readonly, lib.version) == ("dep", True, f"v1 @ {r['commit'][:7]}")
@@ -80,14 +81,14 @@ def test_dependency_life_cycle():
     # a cell of the project places the dependency's symbol; its netlist comes from the dependency
     prj.create_library("mylib")
     top = XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    top.comps = [XComp("ip/inv.sym", 0, 0, 0, 0, {"name": "x1"})]
-    (prj.path / "libs/mylib/top.sch").write_text(xschem.dump(top))
+    top.comps = [XComp("ip/inv/inv.sym", 0, 0, 0, 0, {"name": "x1"})]
+    cellfiles.at(prj.path / "libs/mylib", "top.sch").write_text(xschem.dump(top))
     prj = srv.project("p")
     net1 = srv.netlist_sha("p", "mylib", "top", "top", "sim")
     lock_v1, project_v1 = (prj.path / deps.LOCK).read_text(), (prj.path / "project.json").read_text()
 
     rep = deps.update(prj, "ip", "v2")
-    assert rep["changed"] == {"added": [], "removed": [], "modified": ["inv.sch"]}
+    assert rep["changed"] == {"added": [], "removed": [], "modified": ["inv/inv.sch"]}
     assert rep["used_by"] == ["mylib/top (schematic) places inv"]
     assert deps.read_lock(prj.path)["libraries"]["ip"]["commit"] == _git(repo, "rev-parse", "v2")
     assert (srv.netlist_sha("p", "mylib", "top", "top", "sim") != net1) == bool(prj.pdk)   # results on it are outdated
@@ -102,20 +103,22 @@ def test_dependency_life_cycle():
 
     # a dependency edited in place is reported, and sync restores it. The file is a hard link into the store: the
     # edit damaged the store's object too, which sync removes and reads again from the kept repository
-    obj = cas.object_path(cas.read_archive_tree(deps.read_lock(prj.path)["libraries"]["ip"]["sha"])["inv.sym"][1])
-    assert (d / "inv.sym").stat().st_ino == obj.stat().st_ino
-    (d / "inv.sym").chmod(0o644)
-    (d / "inv.sym").write_text("v {}\n")
+    tree = cas.read_archive_tree(deps.read_lock(prj.path)["libraries"]["ip"]["sha"])
+    obj = cas.object_path(tree["inv/inv.sym"][1])
+    assert (d / "inv" / "inv.sym").stat().st_ino == obj.stat().st_ino
+    (d / "inv" / "inv.sym").chmod(0o644)
+    (d / "inv" / "inv.sym").write_text("v {}\n")
     assert not cas.check_object(obj.parent.name + obj.name)
     assert "library ip: modified" in deps.status(prj)["issues"]
     deps.sync(prj)
     assert deps.status(prj)["ok"]
-    assert cas.check_object(obj.parent.name + obj.name) and (d / "inv.sym").stat().st_ino == obj.stat().st_ino
+    assert cas.check_object(obj.parent.name + obj.name)
+    assert (d / "inv" / "inv.sym").stat().st_ino == obj.stat().st_ino
 
     # a changeset preview sees the dependency too
     meta = Changesets(srv).create("p", "t")
     assert "ip" in srv.project(meta["preview"]).libraries()
-    assert (srv.project(meta["preview"]).libraries()["ip"].path / "inv.sym").is_file()
+    assert (srv.project(meta["preview"]).libraries()["ip"].path / "inv" / "inv.sym").is_file()
 
     deps.remove(prj, "ip")
     prj = srv.project("p")
@@ -374,7 +377,7 @@ def test_status_lists_a_dependency_gone_from_project_json_and_sync_removes_its_f
     (prj.path / deps.DEPS / ".ip.new").mkdir()                              # staging is not a dependency
     _drop(prj, "ip")
     prj = srv.project("p")
-    assert xschem.SymbolResolver(prj.symbol_paths()).find("ip/inv.sym", None) is not None   # still resolves
+    assert xschem.SymbolResolver(prj.symbol_paths()).find("ip/inv/inv.sym", None) is not None   # still resolves
 
     st = deps.status(prj)
     assert not st["ok"]
@@ -398,7 +401,7 @@ def test_status_lists_a_dependency_gone_from_project_json_and_sync_removes_its_f
     assert not deps.dep_dir(prj.path, "ip").exists() and not deps.dep_dir(prj.path, "stray").exists()
     assert deps.status(prj)["ok"], deps.status(prj)["issues"]
     res = xschem.SymbolResolver(prj.symbol_paths())
-    assert res.find("ip/inv.sym", None) is None and res.find("keep/inv.sym", None) is not None
+    assert res.find("ip/inv/inv.sym", None) is None and res.find("keep/inv/inv.sym", None) is not None
     shutil.rmtree(root, ignore_errors=True)
 
 
@@ -890,8 +893,8 @@ def test_the_netlist_hash_changes_when_sync_removes_a_leftover_a_testbench_place
     deps.add(prj, "keep", str(repo), "v2", "lib")
     prj.create_library("mylib")
     top = XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    top.comps = [XComp("ip/inv.sym", 0, 0, 0, 0, {"name": "x1"})]
-    (prj.path / "libs/mylib/top.sch").write_text(xschem.dump(top))
+    top.comps = [XComp("ip/inv/inv.sym", 0, 0, 0, 0, {"name": "x1"})]
+    cellfiles.at(prj.path / "libs/mylib", "top.sch").write_text(xschem.dump(top))
     _drop(prj, "ip")
     before = srv.netlist_sha("p", "mylib", "top", "top", "sim")             # ip/inv still resolves here
     assert [x["action"] for x in deps.sync(srv.project("p"))] == ["ok", "removed"]

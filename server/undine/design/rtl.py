@@ -1,13 +1,14 @@
 """The RTL view of a cell (Verilog / SystemVerilog), Verilator lint and simulation.
 
-A cell's RTL is one file in its library, `<cell>.sv` or `<cell>.v`, holding at least the module of the same name. The
-other RTL files of the library are its sources too (submodules, packages), so a testbench cell simulates the design
-cells it instantiates.
+A cell's RTL is one file in its cell folder, `<cell>/<cell>.sv` or `<cell>/<cell>.v` (store/cellpath.py), holding at
+least the module of the same name. The other cells' RTL files of the library are its sources too (submodules,
+packages), so a testbench cell simulates the design cells it instantiates. Any other file in a cell folder (an include
+file) is no source; Verilator finds an `include` there through -I of every cell folder (lint).
 
 RtlEditor records each change in the library's operation log (view "rtl"), so RTL has undo / redo, changesets and
 review like the other views:
 
-    {"k": "v", "do": "add", "text": "<file text>", "file": "counter.sv"}     # the RTL file was created
+    {"k": "v", "do": "add", "text": "<file text>", "file": "counter.sv"}     # the RTL file was created (in the cell's folder)
     {"k": "r", "do": "mod", "changes": {"text": [before, after]}}            # its text changed
 
 Simulation runs a testbench cell with Verilator (`--binary --timing`): the sources are copied into the job, built,
@@ -25,7 +26,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from undine.store import oplog, provenance, trust
+from undine.store import cellpath, oplog, provenance, trust
 from undine import tools
 from undine.simulation.sim import Job, Jobs, new_run, stop
 
@@ -38,16 +39,24 @@ MAX_DISPLAY = 200
 
 
 def find_file(lib_dir: Path, cell: str) -> Path | None:
+    """The RTL file of `cell` in the library at `lib_dir` (<cell>/<cell>.sv, else .v), None when it has none."""
     for suffix in SUFFIXES:
-        p = lib_dir / f"{cell}{suffix}"
+        p = cellpath.cell_file(lib_dir, cell, suffix)
         if p.is_file():
             return p
     return None
 
 
 def sources(lib_dir: Path) -> list[Path]:
-    """The library's RTL files (every cell's), in a stable order."""
-    return sorted(p for p in lib_dir.iterdir() if p.suffix in SUFFIXES and p.is_file()) if lib_dir.is_dir() else []
+    """The library's RTL files (every cell's <cell>/<cell>.sv|.v), in a stable order (by cell). A library with cell
+    files at its top (before cell folders) is refused (cellpath.FlatLayoutError), never read as one without RTL."""
+    return [f for views in cellpath.cells_in(lib_dir, SUFFIXES).values() for s in SUFFIXES if (f := views.get(s))]
+
+
+def include_dirs(lib_dir: Path) -> list[Path]:
+    """Where Verilator looks for an `include of the library's RTL: the library's folder and every cell folder."""
+    lib_dir = Path(lib_dir)
+    return [lib_dir, *(cellpath.cell_dir(lib_dir, c) for c in cellpath.cells_in(lib_dir, SUFFIXES))]
 
 
 _COMMENTS = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -101,7 +110,7 @@ class RtlEditor:
 
     @property
     def path(self) -> Path:
-        return find_file(self.lib_dir, self.cell) or self.lib_dir / f"{self.cell}.sv"
+        return find_file(self.lib_dir, self.cell) or cellpath.cell_file(self.lib_dir, self.cell, ".sv")
 
     @contextmanager
     def recording(self, op: str, args: dict, actor: str = "user", reason: str | None = None,
@@ -130,8 +139,8 @@ class RtlEditor:
             if suffix not in SUFFIXES:
                 raise ValueError("RTL files end in .sv or .v")
             text = TEMPLATE.format(cell=self.cell) if text is None else text
-            p = self.lib_dir / f"{self.cell}{suffix}"
-            self.lib_dir.mkdir(parents=True, exist_ok=True)
+            cellpath.ensure_dir(self.lib_dir, self.cell)
+            p = cellpath.cell_file(self.lib_dir, self.cell, suffix)
             p.write_text(text)
             self._append(text, [{"k": "v", "do": "add", "text": text, "file": p.name}])
             return p
@@ -161,11 +170,14 @@ class RtlEditor:
                     if text != e["text"]:
                         raise ValueError("conflict: the RTL changed outside this operation")
                     p.unlink(missing_ok=True)
+                    cellpath.remove_dir_if_empty(self.lib_dir, self.cell)
                     text = ""
                 else:
                     if find_file(self.lib_dir, self.cell) and text != e["text"]:
                         raise ValueError(f"conflict: {self.cell} got RTL in the meantime")
-                    p = self.lib_dir / e.get("file", f"{self.cell}.sv")
+                    # the record names the file only (older records too): it is in the cell's folder
+                    p = cellpath.cell_dir(self.lib_dir, self.cell) / Path(
+                        e.get("file") or cellpath.encode(self.cell) + ".sv").name
                     text = e["text"]
             elif e["k"] == "r":
                 old, new = e["changes"]["text"]
@@ -275,7 +287,8 @@ def lint(lib_dir: Path, top: str, extra: dict | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix="undine-lint-") as tmp:
         more, names = _extra_args(extra, Path(tmp))
         cmd = [verilator(), "--lint-only", "-Wall", "-Wno-DECLFILENAME", "-Wno-UNUSEDSIGNAL", "-Wno-fatal",
-               "--timing", "--top-module", top, *[str(f) for f in files], *more]
+               "--timing", "--top-module", top, *[f"-I{d}" for d in include_dirs(lib_dir)],
+               *[str(f) for f in files], *more]
         p = subprocess.run(cmd, cwd=lib_dir, env=tools.env(), capture_output=True, text=True, timeout=LINT_TIMEOUT)
     msgs = parse_messages(p.stdout + p.stderr)
     models = {Path(m).name for m in (extra or {}).get("models") or []}

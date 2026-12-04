@@ -133,7 +133,7 @@ def test_rc_specs_checked_and_swept_without_editing():
     f3 = 1 / (2 * math.pi * 1e3 * 1e-9)                                       # 159 kHz
     by = {s["id"]: s for s in r["specs"]}
     assert r["met"] == "3/3" and by["s1"]["worst"] == pytest.approx(f3, rel=0.02) and by["s1"]["margin"] > 0
-    sch = (srv.project(ctx.work).library("l").path / "rc.sch").read_text()
+    sch = (srv.project(ctx.work).library("l").cell_path("rc", ".sch")).read_text()
     res, err = T.call(ctx, "sweep", {"lib": "l", "cell": "rc", "vary": {"C1.value": ["0.4n", "1n", "2n"]}})
     assert not err, res
     s = json.loads(res)
@@ -142,7 +142,7 @@ def test_rc_specs_checked_and_swept_without_editing():
     assert pts[0]["not_met"] == ["s2"] and pts[2]["not_met"] == ["s1"] and pts[1]["all_pass"]   # too wide, too narrow
     assert s["best"][0]["point"]["rc/C1.value"] == "1n" and pts[2]["values"]["s1"] == pytest.approx(f3 / 2, rel=0.03)
     assert {w["id"]: w["status"] for w in s["worst_case"]} == {"s1": "not met", "s2": "not met", "s3": "met"}
-    assert (srv.project(ctx.work).library("l").path / "rc.sch").read_text() == sch        # nothing was written
+    assert (srv.project(ctx.work).library("l").cell_path("rc", ".sch")).read_text() == sch        # nothing was written
     # the resistor's tolerance as a condition: each capacitor value is judged at its worse end
     res, err = T.call(ctx, "sweep", {"lib": "l", "cell": "rc", "vary": {"C1.value": ["1n"]},
                                      "conditions": {"rc/R1.value": ["0.9k", "1.1k"]}})
@@ -261,7 +261,7 @@ def test_delays_measured_by_the_specs_own_meas_without_changing_the_testbench():
         res, err = T.call(ctx, "add_intent", {"lib": "l", "cell": "rcd", "kind": "spec", "text": text, "reason": "r",
                                               "spec": {**spec, "testbench": "rcd", "analysis": tran}})
         assert not err, res
-    sch = srv.project(ctx.work).library("l").path / "rcd.sch"
+    sch = srv.project(ctx.work).library("l").cell_path("rcd", ".sch")
     before = sch.read_text()
     res, err = T.call(ctx, "check_specs", {"lib": "l", "cell": "rcd"})
     assert not err, res

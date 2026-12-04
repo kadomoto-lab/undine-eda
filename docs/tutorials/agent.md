@@ -59,7 +59,7 @@ cd ~/undine-eda
 pixi run python examples/make_inverter.py demo agentlib  # schematic inv, its symbol, and the testbench tb_inv
 ```
 
-You should see three lines, `wrote .../libs/agentlib/inv.sch`, `inv.sym` and `tb_inv.sch`. The script creates the
+You should see three lines, `wrote .../libs/agentlib/inv/inv.sch`, `inv/inv.sym` and `tb_inv/tb_inv.sch`. The script creates the
 library when it does not exist.
 
 !!! note "Why not `mylib/inv`?"

@@ -831,7 +831,7 @@ package.version: '1.2' is not semver: MAJOR.MINOR.PATCH, e.g. 1.2.0`。続いて
 **原因。** パッケージのマニフェストが Undine の読める形ではありません: 正しい TOML や UTF-8 でない、256 KiB より大きい、
 シンボリックリンク、Undine の知らないキーやテーブル(`unknown key (made for a newer Undine?)`。`revision =` のような書き間違いも
 これで分かります)、種類の違う値、`[a-z][a-z0-9_]*` でない名前、前方だけのコミット、パッケージの外に出る `subdir` や include の
-パターン、最上位のセルを 1 つも選ばない `[files] include`、ファイルの中にない公開セル。
+パターン、セルのフォルダを 1 つも選ばない(またはライブラリの直下のセルのファイルを選ぶ。セルのフォルダより前の公開)`[files] include`、ファイルの中にない公開セル。
 
 **対処。** 自分のパッケージなら、メッセージが示す行を直してコミットし、`rev` をそのコミットに向けます。ほかの人のものなら、
 Undine が読めるマニフェストのバージョンを使うか、作者に頼みます。すべてのキーは[マニフェスト](guide/libraries.ja.md#the-manifest)
@@ -850,7 +850,7 @@ project.json; use bias; nothing was changed`。
 **原因。** `project.json` が別のローカル名ですでに指定しているパッケージへの `lib add` です。パッケージは `undine.lock` に 1 つの
 エントリを持つので、`project.json` での名前も 1 つです。自身の名前や、パッケージが与える名前の下には、いずれにせよ一緒に入ります。
 
-**対処。** 今ある名前でセルを配置する(`bias/<cell>.sym`)か、その名前を `lib remove` して新しい名前で追加します。
+**対処。** 今ある名前でセルを配置する(`bias/<cell>/<cell>.sym`)か、その名前を `lib remove` して新しい名前で追加します。
 
 ### `library IP exists (as ip)`、または `IP and ip: one local name spelled two ways`
 
@@ -869,7 +869,7 @@ lock: ...`。
 
 **原因。** 古い Undine が固定した依存関係(エントリに `package` がない)で、そのマニフェストがエントリの入れるもの以上を求めて
 います。固定したとおりに動き続け、ほかの `lib` コマンドはそれを変えも確かめもしません。パッケージ自身の名前
-(`analog_ip/<cell>.sym`)や、それが指定する依存関係を配置する回路図は、解決するまで解決できません。format 2 の lock では、
+(`analog_ip/<cell>/<cell>.sym`)や、それが指定する依存関係を配置する回路図は、解決するまで解決できません。format 2 の lock では、
 固定していない依存関係は注記ではなく問題です。
 
 **対処。** 準備ができたら解決します: `lib update PROJECT NAME`、または `lib lock PROJECT`(format 1 の lock では
@@ -944,6 +944,51 @@ pixi run python -m undine lib trust PROJECT NAME
 サインオフの状態の表示や、結果の再利用は拒否しません。
 
 **対処。** (上と同じように)依存関係を信頼し、もう一度実行を始めます。実行を待ち行列に入れた後に与えた信頼も数えます。
+
+<a id="cell-folders"></a>
+## セルのフォルダ
+
+プロジェクトの形式 4 からは、各セルがフォルダです: `libs/<lib>/<cell>/<cell>.sch`([セルのフォルダ](reference/data.ja.md#cell-folders))。
+
+<a id="is-at-the-top-of-the-library-where-this-undine-no-longer-reads-cells"></a>
+### `… is at the top of the library, where this Undine no longer reads cells`
+
+メッセージ全体: `.../libs/mylib: inv.sch, inv.sym are at the top of the library, where this Undine no longer reads
+cells: each cell is a folder, <cell>/<cell>.sch. ...`。依存関係なら `... Dependency ip was published before cell folders: update it (lib update)`。
+
+**原因。** ライブラリの直下にセルのファイルがあります(セルのフォルダより前の配置)。プロジェクトのライブラリなら、プロジェクトが変換されていない
+(changeset が開いている間は形式 3 のまま開きます。下記)か、スクリプトやコピーが変換済みのライブラリにフラットなファイルを書きました。
+依存関係なら、インストールしたバージョンがセルのフォルダより前に公開されたものです。
+
+**対処。** プロジェクト: 開いている changeset を採用か破棄してから、プロジェクトを開き直すか `python -m undine migrate PROJECT` を実行します。
+ファイルを移し、移したものを表示します。スクリプトがフラットに書いたファイルは、そのフォルダへ移します(`inv.sch` -> `inv/inv.sch`、参照は
+`mylib/inv/inv.sym`)。依存関係: `lib update PROJECT NAME`(または `pkg update`)で、セルのフォルダで公開したバージョンに更新します。
+まだなければ、公開した人に公開を頼んでください。
+
+<a id="cannot-move-its-cells-into-cell-folders-project-format-4-while-changesets-are-open"></a>
+### `cannot move its cells into cell folders (project format 4) while changesets are open`
+
+**原因。** changeset のブランチはフラットな配置のままなので、移した後に採用すると、すべてのセルを消して追加し直すことになります。
+その間、プロジェクトは形式 3 のまま開き、ライブラリは読めません(上のエラー)。
+
+**対処。** 挙げられた changeset を採用か破棄してから、プロジェクトを開き直すか、`python -m undine migrate PROJECT` を実行します。
+
+<a id="cannot-move-these-files-into-their-cell-folders"></a>
+### `cannot move these files into their cell folders: …`
+
+**原因。** 移す先のセルのフォルダに、同じ名前で中身の違うファイルがすでにあります(`inv.sch (and inv/inv.sch is there, different)`)。
+何も移していません。
+
+**対処。** 挙げられた組のどちらかを残し(もう一方を消すか名前を変える)、プロジェクトを開き直します。
+
+<a id="resolves-to-nothing-here-left-as-written-from-the-migration"></a>
+### `… resolve(s) to nothing here; left as written`(変換の報告)
+
+**原因。** プロジェクトのライブラリの回路図かシンボルが、変換がどこにも見つけられなかったシンボルを配置しています: プロジェクトのライブラリ、
+インストールした(または宣言した)依存関係、PDK、Xschem のライブラリのどこにもありません。その参照は書かれたまま残しました。
+
+**対処。** 回路図を開くと、そのインスタンスはシンボルが見つからないと表示されます。シンボルの一覧からセルを置き直す(参照は
+`<lib>/<cell>/<cell>.sym`)か、元のライブラリをインストールします。
 
 <a id="server-ports-and-restarts"></a>
 ## サーバー、ポート、再起動

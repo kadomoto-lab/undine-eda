@@ -14,7 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 from undine.checks import tapeout  # noqa: E402
-from undine.schematics import xschem
+from undine.schematics import xschem  # noqa: E402
+from undine.store import cellpath  # noqa: E402
 from undine.__main__ import DEFAULT_ROOT  # noqa: E402
 from undine.schematics.xschem import XComp, XFile  # noqa: E402
 
@@ -40,7 +41,7 @@ def C(sym, x, y, **p):
 
 def wrapper_schematic():
     f = XFile(version="xschem version=3.4.5 file_version=1.2\n")
-    f.comps = [C("inv.sym", 0, 0, name="x1"),
+    f.comps = [C(cellpath.sym_ref(LIB, "inv"), 0, 0, name="x1"),
                C("devices/ipin.sym", -120, 0, name="p1", lab="ua[0]"), C("devices/opin.sym", 120, 0, name="p2", lab="ua[1]"),
                C("devices/iopin.sym", 0, -100, name="p3", lab="VDPWR"), C("devices/iopin.sym", 0, 100, name="p4", lab="VGND")]
     f.wires = [(-120, 0, -40, 0, {}), (40, 0, 120, 0, {}), (0, -100, 0, -40, {}), (0, 40, 0, 100, {})]
@@ -48,7 +49,9 @@ def wrapper_schematic():
 
 
 def main():
-    (DEFAULT_ROOT / PROJECT / "libs" / LIB / f"{TOP}.sch").write_text(xschem.dump(wrapper_schematic()))
+    lib_dir = DEFAULT_ROOT / PROJECT / "libs" / LIB
+    cellpath.ensure_dir(lib_dir, TOP)
+    cellpath.cell_file(lib_dir, TOP, ".sch").write_text(xschem.dump(wrapper_schematic()))
     tpl = tapeout.tt_template("1x2")
     lay = f"/l/{LIB}/layout/{TOP}"
     if not any(c["name"] == TOP and "layout" in c["views"] for c in call(f"/l/{LIB}/cells")):

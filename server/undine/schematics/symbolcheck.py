@@ -59,6 +59,16 @@ def _semantic(view: dict) -> dict:
             for k, value in view.items() if k != "source"}
 
 
+def _view(library, cell: str, suffix: str) -> Path:
+    """The file of `cell`'s view in `library` (Library.cell_path: <lib>/<cell>/<cell><suffix>). A missing one in a
+    library still in the layout before cell folders is that library's error (cellpath.FlatLayoutError), not an absent
+    view: the check would pass or fail on nothing."""
+    path = library.cell_path(cell, suffix)
+    if not path.is_file() and library.origin != "pdk":
+        library.cell_files((suffix,))                  # raises for cell files at the library's top
+    return path
+
+
 def _entry(view: str, lib: str, cell: str, data: dict) -> dict:
     return {"view": view, "lib": lib, "cell": cell,
             "sha": provenance.text_sha(json.dumps(_semantic(data), sort_keys=True, separators=(",", ":")))}
@@ -67,11 +77,11 @@ def _entry(view: str, lib: str, cell: str, data: dict) -> dict:
 def design_entry(prj, lib: str, cell: str, view: str) -> dict:
     """Current semantic interface, including absent views and unresolved port definitions."""
     check_name(cell)
-    directory = prj.library(lib).path
+    library = prj.library(lib)
     if view == "schematic-interface":
-        data, _ = _schematic(directory / f"{cell}.sch", xschem.SymbolResolver(prj.symbol_paths()))
+        data, _ = _schematic(_view(library, cell, ".sch"), xschem.SymbolResolver(prj.symbol_paths()))
     elif view == "symbol-interface":
-        data = _symbol(directory / f"{cell}.sym")
+        data = _symbol(_view(library, cell, ".sym"))
     else:
         raise ValueError(f"unknown interface view {view}")
     return _entry(view, lib, cell, data)
@@ -80,9 +90,9 @@ def design_entry(prj, lib: str, cell: str, view: str) -> dict:
 def capture(prj, lib: str, cell: str) -> dict:
     """Capture both views. Callers may hold their editor locks to serialize local edits."""
     check_name(cell)
-    directory = prj.library(lib).path
-    sch, definitions = _schematic(directory / f"{cell}.sch", xschem.SymbolResolver(prj.symbol_paths()))
-    sym = _symbol(directory / f"{cell}.sym")
+    library = prj.library(lib)
+    sch, definitions = _schematic(_view(library, cell, ".sch"), xschem.SymbolResolver(prj.symbol_paths()))
+    sym = _symbol(_view(library, cell, ".sym"))
     inputs = provenance.inputs([_entry("schematic-interface", lib, cell, sch),
                                 _entry("symbol-interface", lib, cell, sym)], prj.pdk, [],
                                options={"check": "symbol-interface", "version": VERSION})

@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import klayout.db as kdb  # noqa: E402
 import pytest  # noqa: E402
 
+import cellfiles  # noqa: E402
 from undine import tools  # noqa: E402
 from undine.agents import agent_tools as T  # noqa: E402
 from undine.layouts import connectivity, drawing  # noqa: E402
@@ -791,10 +792,10 @@ def test_get_netlist_leaves_a_long_code_block_out_on_request():
 
     root, srv, cs = tc.setup()
     lib = srv.project("p").library("l")
-    sch = xschem.parse((lib.path / "top.sch").read_text())
+    sch = xschem.parse((lib.path / "top" / "top.sch").read_text())
     sch.comps.append(xschem.XComp("devices/code_shown.sym", 0, 200, 0, 0, {"name": "s1", "only_toplevel": "false",
                                                                            "value": ".control\n" + "* x\n" * 5000 + ".endc"}))
-    (lib.path / "top.sch").write_text(xschem.dump(sch))
+    cellfiles.at(lib.path, "top.sch").write_text(xschem.dump(sch))
     ctx = T.ToolCtx(srv, "p", actor="agent:t")
     full = _call(ctx, "get_netlist", lib="l", cell="top", limit=1)            # the code fills the answer: shortened
     assert "_truncated" in full

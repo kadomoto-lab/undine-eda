@@ -43,7 +43,7 @@ schematic renames the reference, the same way the layout follows the schematic t
 
 ## 2. Where intent lives
 
-**Cell intent**, one file per cell in its library: `<cell>.intent.yaml`, next to `<cell>.sch` and `<cell>.sym`.
+**Cell intent**, one file per cell in its library: `<cell>/<cell>.intent.yaml`, next to `<cell>.sch` and `<cell>.sym` in the cell's folder.
 Xschem and KLayout ignore it. It travels with the cell when the library is reused as a dependency. It holds:
 
 - **ports**: kind (signal in / out, inout, bias, clock, supply, ground) and side on the cell outline (or `auto`);

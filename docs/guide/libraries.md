@@ -61,8 +61,11 @@ conflict with a change made meanwhile), the change stays in that changeset, open
 open it. The `lib` commands and the `/deps` routes of the [HTTP API](../reference/api.md) still change the project
 directly.
 
-- A dependency's library is a directory of cells (`<cell>.sch`, `<cell>.sym`, `<cell>.oas`) at the top of the
-  repository or in `subdir`. Schematics of the project place its symbols as `<lib>/<cell>.sym`.
+- A dependency's library is a directory of cell folders (`<cell>/<cell>.sch`, `<cell>/<cell>.sym`, `<cell>/<cell>.oas`,
+  as in a project library: [cell folders](../reference/data.md#cell-folders)) at the top of the repository or in
+  `subdir`. Schematics of the project place its symbols as `<lib>/<cell>/<cell>.sym`. A dependency whose cells are
+  files at the top of its directory was published before cell folders: reading it is an error that says to update it
+  (`lib update`) to a version published with them.
 - A SPICE netlist has one subcircuit per cell name. When a testbench reaches two cells of one name from different
   libraries (your `inv` and a dependency's `inv`) that netlist to other lines, netlisting is refused, naming both;
   rename yours, or place the same cell in both places. Two that netlist to the same lines are written once
@@ -337,13 +340,13 @@ common = { subdir = "common" }     # a sibling: this repository at this commit, 
 cells = ["bandgap", "ldo", "comparator"]
 
 [files]
-include = ["*.sch", "*.sym", "*.oas", "*.netlist.yaml", "*.intent.yaml", "rtl/**", "README.md", "LICENSE"]
+include = ["*/*.sch", "*/*.sym", "*/*.oas", "*/*.netlist.yaml", "*/*.intent.yaml", "*/*.sv", "*/*.v", "README.md", "LICENSE"]
 ```
 
 - **`[package]`**: `name` and `version` are required. The version is a label the package's author gives; what is
   installed is the commit `rev` names, pinned by its files.
 - **`[dependencies]`**: each key is the **local name** this package's schematics place that dependency's symbols by
-  (`bias/ref.sym`). A table with `git` and `rev` (both required: a tag, branch or commit), and optionally `subdir`,
+  (`bias/ref/ref.sym`). A table with `git` and `rev` (both required: a tag, branch or commit), and optionally `subdir`,
   `package` (the [package] name it must have; default: the key) and `version`. `{ subdir = "..." }` alone is a
   **sibling**: another package in the same repository at the same commit, its `subdir` counted from the repository's
   top. Or a package from an [index](#packages-from-an-index): a version string (`sar_common = "^1.2"`) or a table with
@@ -408,14 +411,14 @@ every other locked package stays as it is locked (a `rev` such as `main` that mo
 
 ### Local names and aliases
 
-A **local name** is the name a library's symbols are placed by: `C {bias/ref.sym}` places cell `ref` of whatever is
+A **local name** is the name a library's symbols are placed by: `C {bias/ref/ref.sym}` places cell `ref` of whatever is
 installed as `bias`. Local names are **project-wide**: each package is installed under every local name that places
 it, as `.undine/deps/<local name>/` (hard links to the same files, so a second name costs no disk), and the symbol
 path stays one list of directories. That is what lets Xschem's own netlister, and Xschem opened on the project, find a
 package's dependencies.
 
 - **The package's own name.** A package is also installed under its [package] name, since its own schematics place
-  its cells as `<name>/<cell>.sym`. Added as `bias` with `--package bias_gen`, it is installed as `bias` and
+  its cells as `<name>/<cell>/<cell>.sym`. Added as `bias` with `--package bias_gen`, it is installed as `bias` and
   `bias_gen` (`installed as bias and bias_gen`); the browser shows `→ bias_gen` on the `bias` row and `= bias` on
   `bias_gen`'s.
 - **One package per name.** Two libraries that give one local name to different packages are refused, naming both
@@ -539,10 +542,11 @@ the included files only, the same on every machine. A file outside `include` (te
 characterisation run) is never fetched into the store nor installed.
 
 - A pattern matches the whole path below the package's directory, with `/`: `*`, `?` and `[...]` stay within one
-  part, so `*.sch` matches top-level files only; `**` stands alone between slashes and matches any number of parts
-  (`rtl/**`). No leading `/`, no `..`, no empty part (write a directory as `dir/**`).
-- The selection must hold at least one top-level cell (`.sch`, `.sym`, `.oas`, `.sv` or `.v`), and every exported
-  cell.
+  part, so `*/*.sch` matches the schematics of the cell folders and `*.sch` top-level files only (no cell's); `**`
+  stands alone between slashes and matches any number of parts (`docs/**`). No leading `/`, no `..`, no empty part (write a directory as `dir/**`).
+- The selection must hold at least one cell (a cell folder with a `.sch`, `.sym`, `.oas`, `.sv` or `.v` view), and
+  every exported cell. A selection of cell files at the top of the library (the layout before cell folders) is refused
+  with a message: open the package's project once (it moves the cells into folders), then publish a new version.
 - A dependency locked before (an entry with no `files` key) keeps every file of its directory until `lib update` or
   `lib lock` writes it again; `lib sync` never changes an entry. In a format 1 lock every file is installed.
 
@@ -651,7 +655,10 @@ The library is named as `PROJECT/LIBRARY` (under `--root`) or by its directory.
   0.y the minor part, at 0.0.z the patch part). A new exported cell, layout pin or view, and a cell renamed through
   `[renames]`, need a minor version (a patch before 1.0); other edits a patch. A version raised too little fails the
   check, and the problem names the version to use (`semver.next`): `1.0.1 after 1.0.0 (index) raises the patch part,
-  but the changes need a major version (2.0.0): inv: symbol pin y removed: ...`. To rename a cell, say so in the new
+  but the changes need a major version (2.0.0): inv: symbol pin y removed: ...`. A previous version published before
+  cell folders (its cell files at the top of the library) is not compared cell by cell: the report lists one breaking
+  change, `layout_format`, so the first version published with cell folders needs a major version (a minor one before
+  1.0) and is the baseline later versions are compared with. To rename a cell, say so in the new
   version's manifest, and consumers' updates show it as renamed:
 
   ```toml

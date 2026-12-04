@@ -45,7 +45,9 @@ pub fn load_file(p: &Path) -> Option<Arc<XFile>> {
 }
 
 /// The SymbolResolver of xschem.py: absolute name, next to the schematic, then each search path; a name
-/// without .sym / .sch is also tried with .sym appended.
+/// without .sym / .sch is also tried with .sym appended. A project's or a dependency's cell is referenced as
+/// `lib/cell/cell.sym` (cell folders, store/cellpath.py) and found under the libraries' parent on the search
+/// path, like Xschem finds it; there is no other mapping. Keep it identical to the Python one (tests compare them).
 pub struct Resolver {
     paths: Vec<PathBuf>,
     memo: HashMap<(Option<PathBuf>, String), Option<Arc<XFile>>>,

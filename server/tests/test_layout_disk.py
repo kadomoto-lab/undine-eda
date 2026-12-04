@@ -129,11 +129,11 @@ def test_unsaved_edits_over_changed_files_refuse_to_save_until_reload(repo):
     due(db).poll_disk()
     assert db.disk_conflict and db.disk_cells == ["sub"]
     assert boxes(db, "sub") == [] and db.dirty           # the edits stay; the files are not read under them
-    merged = {p.name: p.read_bytes() for p in repo.lib.iterdir()}
+    merged = {p.relative_to(repo.lib).as_posix(): p.read_bytes() for p in repo.lib.rglob("*") if p.is_file()}
     with pytest.raises(DiskConflict, match=r"the layout files of t changed on disk \(git\?\) while edits were unsaved: "
                                            r"reload to take the files, which drops the unsaved edits"):
         db.save()
-    assert {p.name: p.read_bytes() for p in repo.lib.iterdir()} == merged
+    assert {p.relative_to(repo.lib).as_posix(): p.read_bytes() for p in repo.lib.rglob("*") if p.is_file()} == merged
     assert git(repo.d, "status", "--porcelain") == ""                # the merge was not undone
     add(db, "top", (0, 600, 10, 610))                    # editing goes on
     assert db.disk_conflict
@@ -156,7 +156,7 @@ def test_a_file_touched_with_the_same_content_is_no_conflict(repo):
     """git stash and pop, a copy: the file is written again, its cells are what the layout read."""
     db = open_db(repo)
     add(db, "top", (0, 500, 10, 510))
-    p = repo.lib / "sub.oas"
+    p = repo.lib / "sub" / "sub.oas"
     data = p.read_bytes()
     p.unlink()
     p.write_bytes(data)
@@ -235,7 +235,7 @@ def test_undo_never_reaches_behind_files_read_again(repo):
     with db.recording("delete", {"cell": "top"}):
         db._commit("top", [("del", db.layout.layer(68, 20), kdb.Box(0, 0, 100, 100))])
     db.save()
-    git(repo.d, "checkout", "--", "libs/t/top.oas")    # the saved delete is thrown away on disk
+    git(repo.d, "checkout", "--", "libs/t/top/top.oas")    # the saved delete is thrown away on disk
     reads = db.reads
     due(db).poll_disk()
     assert db.reads == reads + 1 and boxes(db, "top") == [A, C]

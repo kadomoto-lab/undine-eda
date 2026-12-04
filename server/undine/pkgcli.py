@@ -46,6 +46,8 @@ from __future__ import annotations
 import argparse
 import re
 
+from undine.store.cellpath import sym_ref
+
 
 def add_parser(sub) -> None:
     pk = sub.add_parser("pkg", help="packages from an index: search, add, update, tree").add_subparsers(
@@ -590,14 +592,14 @@ def _say_refs(prj, p, rows: list[dict], dry: bool, rewrite: bool, downgraded: di
     The package's text (cell names, pins) through depreview.data, as the review keeps it."""
     from undine.store.renamerefs import _clean
     files = sorted({f"{r.lib}/{r.cell}" for r in p.refs})
-    pairs = ", ".join(sorted({f"{r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym" for r in p.refs}))
+    pairs = ", ".join(sorted({f"{sym_ref(r.dep, r.old)} -> {sym_ref(r.dep, r.new)}" for r in p.refs}))
     if rows:
         print(_clean(f"rewrote {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})"))
     elif p.refs and (dry or rewrite):
         print(_clean(f"would rewrite {len(p.refs)} reference(s) in {', '.join(files)} ({pairs})"))
     elif p.refs:
         deps_ = sorted({r.dep for r in p.refs})
-        now = ", ".join(sorted({f"{r.dep}/{r.old}.sym is now {r.dep}/{r.new}.sym" for r in p.refs}))
+        now = ", ".join(sorted({f"{sym_ref(r.dep, r.old)} is now {sym_ref(r.dep, r.new)}" for r in p.refs}))
         down = {d: (downgraded or {}).get(d) for d in deps_}
         cmds = [f"python -m undine pkg renames {prj.name} {d} --from {v} --rewrite" for d, v in down.items() if v]
         if any(v is None for v in down.values()):
@@ -609,7 +611,7 @@ def _say_refs(prj, p, rows: list[dict], dry: bool, rewrite: bool, downgraded: di
             print(f"~ {r.lib}/{r.cell} {r.instance}: its pins differ from {_clean(r.old)}'s: {_clean(r.pins)}; "
                   "check the wiring")
     for u in _clean(p.unknown):
-        print(f"~ {u['dep']}/{u['from']}.sym is placed, but {u['dep']} renamed it to {u['to']}, which it lacks: "
+        print(f"~ {sym_ref(u['dep'], u['from'])} is placed, but {u['dep']} renamed it to {u['to']}, which it lacks: "
               "not rewritten")
     for o in _clean(p.other):
         print(f"~ {o['lib']}/{o['cell']} ({o['where']}): {o['text']}")
@@ -672,7 +674,7 @@ def _renames(prj, args) -> int:
         return 0
     from undine.store.renamerefs import _clean
     for r in p.refs:
-        print(_clean(f"{r.lib}/{r.cell} {r.instance}: {r.dep}/{r.old}.sym -> {r.dep}/{r.new}.sym "
+        print(_clean(f"{r.lib}/{r.cell} {r.instance}: {sym_ref(r.dep, r.old)} -> {sym_ref(r.dep, r.new)} "
                      f"(version {r.version})"))
     if rows:
         print(f"rewrote {len(p.refs)} reference(s) in {', '.join(sorted({f'{r.lib}/{r.cell}' for r in p.refs}))}")
@@ -681,7 +683,7 @@ def _renames(prj, args) -> int:
         print(f"`python -m undine pkg renames {prj.name}{' ' + args.name if args.name else ''}{frm} --rewrite` "
               "rewrites them")
     for u in _clean(p.unknown):
-        print(f"~ {u['dep']}/{u['from']}.sym: renamed to {u['to']}, which {u['dep']} lacks: not rewritten")
+        print(f"~ {sym_ref(u['dep'], u['from'])}: renamed to {u['to']}, which {u['dep']} lacks: not rewritten")
     for o in _clean(p.other):
         print(f"~ {o['lib']}/{o['cell']} ({o['where']}): {o['text']}")
     return 1 if p.refs and not rows else 0

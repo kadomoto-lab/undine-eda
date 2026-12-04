@@ -96,7 +96,7 @@ The first two arguments are the project and the library. The library `mylib` is 
 
 | Script | What it builds | What you should see |
 |---|---|---|
-| `make_inverter.py` | the cell `inv` (schematic and symbol: a PMOS and an NMOS, ports `A`, `Y`, `VDD`, `VSS`) and the testbench `tb_inv` | three lines `wrote .../libs/mylib/inv.sch`, `inv.sym`, `tb_inv.sch` |
+| `make_inverter.py` | the cell `inv` (schematic and symbol: a PMOS and an NMOS, ports `A`, `Y`, `VDD`, `VSS`) and the testbench `tb_inv` | three lines `wrote .../libs/mylib/inv/inv.sch`, `inv/inv.sym`, `tb_inv/tb_inv.sch` |
 | `route_inverter.py` | the layout of `inv`: its transistors generated from the schematic as PDK PCells, then routed by hand through the Design API; then it runs LVS | after about 30 seconds, `done {"match": true, ...}` and the devices, pins and nets of the comparison, each `Match` |
 | `make_tt_inverter.py` | `tt_um_undine_inv`, a 1x2 Tiny Tapeout analog tile with the inverter wired from `ua[0]` to `ua[1]` | nothing; it returns after about 40 seconds |
 
@@ -248,16 +248,18 @@ Everything Undine knows about the project is in its directory, as ordinary files
     project.json          the project: its name, the pinned PDK, its libraries
     undine.lock           the PDK and tool versions the project is locked to
     libs/mylib/
-        inv.sch, inv.sym  the schematic and the symbol, in Xschem format
-        inv.netlist.yaml  the schematic's netlist view (its connectivity)
-        inv.oas           the inverter's layout (OASIS), one file per cell
-        tb_inv.sch, tt_um_undine_inv.sch, tt_um_undine_inv.oas, ...
+        inv/              one folder per cell:
+          inv.sch, inv.sym    the schematic and the symbol, in Xschem format
+          inv.netlist.yaml    the schematic's netlist view (its connectivity)
+          inv.oas             the inverter's layout (OASIS)
+        tb_inv/tb_inv.sch, tt_um_undine_inv/tt_um_undine_inv.sch, tt_um_undine_inv/tt_um_undine_inv.oas, ...
     history/mylib.jsonl   the operation log: who changed what, and why
     runs/<job>/           each simulation, DRC and LVS run: inputs, netlists, logs, results
     changesets/           the changesets and what they leave behind
 ```
 
-Xschem can open `libs/mylib` as it is. KLayout can read the `.oas` files too, but each file holds one cell and names
+Xschem opens the cells as they are, with `libs` (the libraries' parent) on `XSCHEM_LIBRARY_PATH`: a schematic places
+another cell as `mylib/inv/inv.sym` ([cell folders](../reference/data.md#cell-folders)). KLayout can read the `.oas` files too, but each file holds one cell and names
 the cells it places without their contents: load all of a library's files into one layout to see the whole hierarchy
 ([Layout cell files](../reference/data.md#layout-cell-files)). The full layout, with the files of changesets, tapeout
 bundles and the agent, is in [Data layout](../reference/data.md#data-layout-server-side).

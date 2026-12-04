@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cellfiles  # noqa: E402
 from undine.agents import agent_tools as T  # noqa: E402
 from undine.schematics import netlist, schematic, schroute, symbolsync, symedit, xschem  # noqa: E402
 from undine.schematics.xschem import SymbolResolver, XComp, XFile  # noqa: E402
@@ -48,7 +49,7 @@ def proj(tmp_path, monkeypatch):
     prj.meta["symbol_paths"] = [str(syms)]
     prj.save()
     lib = prj.create_library("l")
-    (lib.path / "top.sch").write_text(xschem.dump(XFile(version="xschem version=3.4.5 file_version=1.2\n")))
+    cellfiles.at(lib.path, "top.sch").write_text(xschem.dump(XFile(version="xschem version=3.4.5 file_version=1.2\n")))
     return SimpleNamespace(srv=srv, prj=prj, lib=lib, syms=syms, ed=lambda cell="top", project="p": srv.editor(project, "l", cell, "schematic"))
 
 
@@ -334,7 +335,7 @@ def write_amp(proj, ports):
     """Cell amp's schematic, as changed outside Undine: its ports as ipin / opin / iopin instances in this order."""
     f = XFile(version="xschem version=3.4.5 file_version=1.2\n")
     f.comps = [XComp(f"devices/{t}.sym", 0, 40 * i, 0, 0, {"name": f"p{i}", "lab": n}) for i, (n, t) in enumerate(ports)]
-    (proj.lib.path / "amp.sch").write_text(xschem.dump(f))
+    cellfiles.at(proj.lib.path, "amp.sch").write_text(xschem.dump(f))
 
 
 def test_sync_symbol_follows_the_ports_and_the_testbench_keeps_its_connections(proj):
@@ -343,7 +344,7 @@ def test_sync_symbol_follows_the_ports_and_the_testbench_keeps_its_connections(p
     assert symbolsync.from_schematic(srv, "p", "l", "amp")["created"]
     tb = proj.ed("tb")
     tb.create_file(xschem.dump(XFile(version="xschem version=3.4.5 file_version=1.2\n")))
-    tb.add_instance("amp.sym", 0, 0, props={"name": "x1"})
+    tb.add_instance("l/amp/amp.sym", 0, 0, props={"name": "x1"})
     pins = {(d.name, pn): (x, y) for d in schematic.extract(tb.path, tb.resolver).devices for pn, x, y in d.pins}
     for (inst, pn), (x, y) in pins.items():
         tb.add_wire(x, y, x + (-60 if x < 0 else 60), y, f"n_{pn}")
@@ -357,7 +358,7 @@ def test_sync_symbol_follows_the_ports_and_the_testbench_keeps_its_connections(p
     assert rep["affected"] == ["l/tb"] and nets(proj.ed("tb")) == connected        # its wiring followed the pin
     moved = proj.ed("tb").path.read_text()
     out = symbolsync.edit(srv, "p", "l", "amp", "symbol", "undo", {})             # symbol and wiring undo together
-    assert out["result"] and symedit.pin_sides(xschem.parse((proj.lib.path / "amp.sym").read_text()))["vdd"] == "E"
+    assert out["result"] and symedit.pin_sides(xschem.parse((proj.lib.path / "amp" / "amp.sym").read_text()))["vdd"] == "E"
     assert proj.ed("tb").path.read_text() != moved and nets(proj.ed("tb")) == connected
     write_amp(proj, [("vdd", "iopin"), ("in", "ipin")])                              # out is wired in tb: refused
     with pytest.raises(ValueError, match="pin out of x1 is connected"):
@@ -367,10 +368,10 @@ def test_sync_symbol_follows_the_ports_and_the_testbench_keeps_its_connections(p
 def placed_amp(proj, ports):
     """amp (schematic with `ports`, the hand-drawn symbol) placed as x1 in tb, pins a and z wired."""
     write_amp(proj, ports)
-    (proj.lib.path / "amp.sym").write_text(xschem.dump(hand_drawn()))
+    cellfiles.at(proj.lib.path, "amp.sym").write_text(xschem.dump(hand_drawn()))
     tb = proj.ed("tb")
     tb.create_file(xschem.dump(XFile(version="xschem version=3.4.5 file_version=1.2\n")))
-    tb.add_instance("amp.sym", 0, 0, props={"name": "x1"})
+    tb.add_instance("l/amp/amp.sym", 0, 0, props={"name": "x1"})
     tb.add_wire(-60, -20, -120, -20, "n_a")
     tb.add_wire(60, 0, 120, 0, "n_z")
     return tb
@@ -404,7 +405,7 @@ def test_a_pin_with_a_pending_connection_is_not_taken_out(proj):
     symbolsync.from_schematic(proj.srv, "p", "l", "amp")
     tb = proj.ed("tb")
     tb.create_file(xschem.dump(XFile(version="xschem version=3.4.5 file_version=1.2\n")))
-    tb.add_instance("amp.sym", 0, 0, props={"name": "x1"})
+    tb.add_instance("l/amp/amp.sym", 0, 0, props={"name": "x1"})
     tb.add_instance("res.sym", 300, 0, props={"name": "R1"})
     nl = proj.srv.netlist_editor("p", "l", "tb")
     nl.connect("x1", "out", "o")                                        # in the netlist, not drawn
@@ -413,7 +414,7 @@ def test_a_pin_with_a_pending_connection_is_not_taken_out(proj):
     with pytest.raises(ValueError, match="pin out of x1 is connected to o .a pending connection"):
         symbolsync.from_schematic(proj.srv, "p", "l", "amp")
     assert netlist.current(tb.path, tb.resolver)["pending"] == {"R1.P": "o", "x1.out": "o"}
-    assert [p.name for p in schematic.sym_pins(xschem.parse((proj.lib.path / "amp.sym").read_text()))] == ["in", "out"]
+    assert [p.name for p in schematic.sym_pins(xschem.parse((proj.lib.path / "amp" / "amp.sym").read_text()))] == ["in", "out"]
 
 
 # ------------------------------------------------------------------ standard-cell supplies
@@ -568,11 +569,11 @@ def test_set_port_order_reorders_the_symbol_only_and_says_what_else_differs(agen
         call("add_instance", cell="amp", symbol=f"devices/{t}.sym", x=200, y=40 * i, params={"lab": lab}, reason="port")
     call("create_cell", cell="amp", views=["symbol"], reason="symbol")
     call("create_cell", cell="tb", views=["schematic"], reason="tb")
-    call("add_instances", cell="tb", reason="r", instances=[{"symbol": "amp.sym", "x": 0, "y": 0, "params": {"name": "x1"}},
+    call("add_instances", cell="tb", reason="r", instances=[{"symbol": "l/amp/amp.sym", "x": 0, "y": 0, "params": {"name": "x1"}},
                                                              {"symbol": "res.sym", "x": 300, "y": 0, "params": {"name": "R1"}}])
     call("connect_nets", cell="tb", nets={"o": ["x1:out", "R1:P"]}, style="wire", reason="load")
     work = agent.proj.srv.project(agent.ctx.work).library("l").path
-    sym, tb = (work / "amp.sym").read_text(), (work / "tb.sch").read_text()
+    sym, tb = (work / "amp" / "amp.sym").read_text(), (work / "tb" / "tb.sch").read_text()
     port = next(k for k, v in call("get_drawing", cell="amp")["instances"].items() if v.get("port") == "out")
     call("delete_objects", cell="amp", objects=[{"kind": "instance", "id": port}], reason="rename out")
     call("add_instance", cell="amp", symbol="devices/opin.sym", x=200, y=200, params={"lab": "vout"}, reason="as vout")
@@ -580,9 +581,9 @@ def test_set_port_order_reorders_the_symbol_only_and_says_what_else_differs(agen
     res = call("set_port_order", cell="amp", order=["vout", "in", "vdd"], reason="output first")
     assert res["order"] == ["vout", "in", "vdd"] and res["symbol"]["order"] == ["in", "vdd", "out"]
     assert res["symbol"]["not_in_symbol"] == ["vout"] and "sync_symbol" in res["symbol"]["note"]
-    after = xschem.parse((work / "amp.sym").read_text())
+    after = xschem.parse((work / "amp" / "amp.sym").read_text())
     assert {p.name: (p.x, p.y) for p in schematic.sym_pins(after)} == {p.name: (p.x, p.y) for p in schematic.sym_pins(xschem.parse(sym))}
-    assert (work / "tb.sch").read_text() == tb
+    assert (work / "tb" / "tb.sch").read_text() == tb
     # the symbol step failing leaves the schematic's order set, and says so
     monkeypatch.setattr(symbolsync, "from_schematic", lambda *a, **k: (_ for _ in ()).throw(ValueError("refused")))
     res = call("set_port_order", cell="amp", order=["in", "vout", "vdd"], reason="back")
@@ -596,7 +597,7 @@ def test_a_large_drawing_and_netlist_put_overlaps_and_warnings_first(agent):
     f = XFile(version="xschem version=3.4.5 file_version=1.2\n")
     f.comps = [XComp("sc_inv.sym", 200 * (i % 12), 160 * (i // 12), 0, 0, {"name": f"x{i}"}) for i in range(120)]
     f.comps.append(XComp("res.sym", 100, 0, 0, 0, {"name": "R1", "value": "PWL(" + " 1u 1.8" * 40 + ")"}))
-    (work / "logic.sch").write_text(xschem.dump(f))
+    cellfiles.at(work, "logic.sch").write_text(xschem.dump(f))
     agent.proj.syms.joinpath("res.sym").write_text(SYMBOLS["res.sym"] + "T {@value} 15 -5 0 0 0.2 0.2 {}\n")
     res, err = T.call(agent.ctx, "get_drawing", {"lib": "l", "cell": "logic"})
     assert not err and len(res) <= T.RESULT_CHARS
@@ -634,16 +635,16 @@ def test_yes_no_arguments_sent_as_text_are_not_all_true(agent):
     call("create_cell", cell="amp", views=["symbol"], reason="symbol")
     res = call("set_port_order", cell="amp", order=["vdd", "in", "out"], symbol="false", reason="supply first")
     assert res["order"] == ["vdd", "in", "out"] and "symbol" not in res
-    assert [p.name for p in schematic.sym_pins(xschem.parse((work / "amp.sym").read_text()))] == ["in", "out", "vdd"]
+    assert [p.name for p in schematic.sym_pins(xschem.parse((work / "amp" / "amp.sym").read_text()))] == ["in", "out", "vdd"]
     # sync_symbol with regenerate=false keeps a hand-drawn symbol's drawing (only the order changes)
     f = XFile(version="xschem version=3.4.5 file_version=1.2\n")
     f.comps = [XComp(f"devices/{t}.sym", 0, 40 * i, 0, 0, {"name": f"p{i}", "lab": n})
                for i, (n, t) in enumerate((("a", "ipin"), ("b", "ipin"), ("z", "opin")))]
-    (work / "tri.sch").write_text(xschem.dump(f))
-    (work / "tri.sym").write_text(xschem.dump(hand_drawn()))
+    cellfiles.at(work, "tri.sch").write_text(xschem.dump(f))
+    cellfiles.at(work, "tri.sym").write_text(xschem.dump(hand_drawn()))
     res = call("sync_symbol", cell="tri", regenerate="false", reason="follow the order")
     assert res["order"] == ["a", "b", "z"] and not res.get("regenerated")
-    assert xschem.parse((work / "tri.sym").read_text()).lines == hand_drawn().lines            # the triangle stays
+    assert xschem.parse((work / "tri" / "tri.sym").read_text()).lines == hand_drawn().lines            # the triangle stays
 
 
 def test_supplies_given_as_parameters_are_on_their_nets_for_the_readers(agent):
@@ -675,7 +676,7 @@ def test_a_restore_reads_the_users_of_a_symbol_again(agent):
         call("add_instance", cell="amp", symbol=f"devices/{t}.sym", x=200, y=40 * i, params={"lab": lab}, reason="port")
     call("create_cell", cell="amp", views=["symbol"], reason="symbol")
     call("create_cell", cell="tb", views=["schematic"], reason="tb")
-    call("add_instance", cell="tb", symbol="amp.sym", x=0, y=0, params={"name": "x1"}, reason="dut")
+    call("add_instance", cell="tb", symbol="l/amp/amp.sym", x=0, y=0, params={"name": "x1"}, reason="dut")
     point = agent.cs.timeline("p", agent.ctx.changeset)["ops"][-1]["last"]
     port = next(k for k, v in call("get_drawing", cell="amp")["instances"].items() if v.get("port") == "b")
     call("delete_objects", cell="amp", objects=[{"kind": "instance", "id": port}], reason="no b")
@@ -692,13 +693,13 @@ def test_an_apply_reads_the_projects_users_of_a_symbol_again(proj):
     cs = Changesets(proj.srv)
     meta = cs.create("p", "enable")
     work = proj.srv.project(meta["preview"]).library("l").path
-    f = xschem.parse((work / "amp.sch").read_text())
+    f = xschem.parse((work / "amp" / "amp.sch").read_text())
     f.comps.append(XComp("devices/ipin.sym", 0, 200, 0, 0, {"name": "p9", "lab": "en"}))
-    (work / "amp.sch").write_text(xschem.dump(f))
+    cellfiles.at(work, "amp.sch").write_text(xschem.dump(f))
     assert symbolsync.from_schematic(proj.srv, meta["preview"], "l", "amp", actor="agent:t", reason="en")["added"] == ["en"]
     tb = proj.ed("tb")
     tb.create_file(xschem.dump(XFile(version="xschem version=3.4.5 file_version=1.2\n")))
-    tb.add_instance("amp.sym", 0, 0, props={"name": "x1"})
+    tb.add_instance("l/amp/amp.sym", 0, 0, props={"name": "x1"})
     cs.apply("p", meta["id"], "user")
     got = netlist.load(netlist.path_of(tb.path))["instances"]["x1"]["pins"]
     assert set(got) == {"a", "z", "en"} and got["en"] not in ("0", got["a"], got["z"])

@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import cellfiles  # noqa: E402
 from undine.agents import agent_tools as T  # noqa: E402
 from undine.simulation import sim  # noqa: E402
 from test_simresults import _need, _project  # noqa: E402
@@ -22,13 +23,13 @@ def _setup():
     _devices()
     root, srv = _project()
     lib = srv.project("p").library("l").path
-    (lib / "div3.sym").write_text(_sym(["in", "out", "vss"]))
-    (lib / "div3.sch").write_text(_sch([("devices/res.sym", {"name": "R1", "value": "1k"}, {"P": "in", "M": "m"}),
+    cellfiles.at(lib, "div3.sym").write_text(_sym(["in", "out", "vss"]))
+    cellfiles.at(lib, "div3.sch").write_text(_sch([("devices/res.sym", {"name": "R1", "value": "1k"}, {"P": "in", "M": "m"}),
                                         ("devices/res.sym", {"name": "R2", "value": "1k"}, {"P": "m", "M": "out"}),
                                         ("devices/res.sym", {"name": "R3", "value": "1k"}, {"P": "out", "M": "vss"})],
                                        ("in", "out", "vss")))
-    (lib / "tb.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
-                                      ("div3.sym", {"name": "x1"}, {"in": "in", "out": "o", "vss": "0"})]))
+    cellfiles.at(lib, "tb.sch").write_text(_sch([("devices/vsource.sym", {"name": "V1", "value": "1"}, {"p": "in", "m": "0"}),
+                                      ("l/div3/div3.sym", {"name": "x1"}, {"in": "in", "out": "o", "vss": "0"})]))
     return root, srv, T.ToolCtx(srv, "p", actor="agent:t")
 
 

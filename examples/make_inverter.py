@@ -2,7 +2,9 @@
 
     python examples/make_inverter.py PROJECT LIB
 
-Writes the files directly into the project under $UNDINE_ROOT (default ~/undine-projects), creating the library if needed.
+Writes the files directly into the project under $UNDINE_ROOT (default ~/undine-projects), creating the library if needed:
+each cell in its own folder (libs/LIB/inv/inv.sch, inv/inv.sym, tb_inv/tb_inv.sch), the testbench placing the inverter
+by its folder reference LIB/inv/inv.sym.
 """
 import sys
 from pathlib import Path
@@ -11,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 from undine.schematics import xschem  # noqa: E402
 from undine.__main__ import DEFAULT_ROOT  # noqa: E402
 from undine.pdks.pdk import default_pdk_roots, discover  # noqa: E402
+from undine.store import cellpath  # noqa: E402
 from undine.store.project import ProjectStore  # noqa: E402
 from undine.schematics.xschem import XComp, XFile, XText  # noqa: E402
 
@@ -52,10 +55,10 @@ def inv_sym() -> XFile:
     return f
 
 
-def tb() -> XFile:
+def tb(lib: str) -> XFile:
     f = XFile(version="xschem version=3.4.5 file_version=1.2\n")
     f.comps = [
-        C("inv.sym", 0, 0, name="x1"),
+        C(cellpath.sym_ref(lib, "inv"), 0, 0, name="x1"),     # LIB/inv/inv.sym
         C("devices/vsource.sym", -200, -100, name="Vdd", value="1.8"),
         C("devices/vsource.sym", -200, 60, name="Vin", value="pulse(0 1.8 1n 100p 100p 5n 10n)"),
         C("devices/capa.sym", 160, 40, name="CL", value="20f"),
@@ -80,6 +83,8 @@ if __name__ == "__main__":
     project, lib = sys.argv[1:3]
     prj = ProjectStore(DEFAULT_ROOT, discover(default_pdk_roots())).get(project)
     d = (prj.libraries().get(lib) or prj.create_library(lib)).path
-    for name, f in (("inv.sch", inv()), ("inv.sym", inv_sym()), ("tb_inv.sch", tb())):
-        (d / name).write_text(xschem.dump(f))
-        print("wrote", d / name)
+    for cell, suffix, f in (("inv", ".sch", inv()), ("inv", ".sym", inv_sym()), ("tb_inv", ".sch", tb(lib))):
+        cellpath.ensure_dir(d, cell)
+        path = cellpath.cell_file(d, cell, suffix)
+        path.write_text(xschem.dump(f))
+        print("wrote", path)

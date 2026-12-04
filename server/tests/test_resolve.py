@@ -362,12 +362,14 @@ def test_a_direct_package_requirement_is_checked():
 # ------------------------------------------------------------------ cells
 
 
-def test_cell_names_are_top_level_logic_and_layout_only_cells():
-    logic, layout = rs.cell_names(["comparator.sch", "comparator.sym", "comparator.oas", "unit.oas", "top.sv",
-                                   "sub/inner.sch", "nfet_01v8_3a4b5c.oas", "layout.oas", "README.md",
-                                   "Gate%2B.oas", "undine-package.toml"])
+def test_cell_names_are_cell_folders_logic_and_layout_only_cells():
+    logic, layout = rs.cell_names(["comparator/comparator.sch", "comparator/comparator.sym",
+                                   "comparator/comparator.oas", "unit/unit.oas", "top/top.sv", "sub/inner.sch",
+                                   "sub/x/x.sch", "nfet_01v8_3a4b5c/nfet_01v8_3a4b5c.oas", "layout.oas", "README.md",
+                                   "Gate%2Fx/Gate%2Fx.oas", "Gate%2B/Gate%2B.oas", "undine-package.toml",
+                                   "flat.sch", "flat.oas"])
     assert logic == {"comparator": "comparator", "top": "top"}
-    assert layout == {"unit": "unit", "gate+": "Gate+"}
+    assert layout == {"unit": "unit", "gate/x": "Gate/x"}         # Gate%2B is not how Gate+ is spelled: no cell
 
 
 def _pkg(logic=(), layout=(), closure=(), manifest=True):

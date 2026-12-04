@@ -238,7 +238,7 @@ def resolve(lib_dir: Path, top: str, deps: dict[str, Path], *, own: list[Path] |
     own = sources(lib_dir) if own is None else own
     own_defs, texts = _defs(own)
     first = own_defs.get(top) or find_file(lib_dir, top)
-    if first is None:
+    if first is None or not first.resolve().is_relative_to(lib_dir.resolve()):    # a `top` naming a path outside
         return DepRtl()
     if first not in texts:
         texts[first] = _bare(first.read_text(errors="replace"))

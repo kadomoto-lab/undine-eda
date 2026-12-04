@@ -1217,21 +1217,25 @@ class LayoutDB:
     def place(self, cell_name: str, child: str, x: float, y: float, rot: int = 0, mirror: bool = False,
               inst_name: str | None = None, columns: int = 1, rows: int = 1, pitch: tuple[float, float] = (0, 0),
               layout: dict | None = None, turned: bool = False, own: str | None = None) -> list[dict]:
-        """One instance of `child` (rot in 90 degree steps, mirrored at the x axis first); with columns / rows, one
+        """One instance of `child` (rot: quarter turns counter-clockwise, 0 to 3, as the HTTP API takes it and
+        kdb.Trans counts them; anything else, degrees among them, is refused; mirrored at the x axis first); with columns / rows, one
         regular array instance, `pitch` (dbu) apart along x and y, or with `turned` along the instance's own turned
         axes (the array as one block in that orientation, as retransform keeps one). `inst_name` binds it to a
         schematic instance; `layout`: the device's own layout parameters, kept with it (LAYOUT_PROP, schematic-driven
         layout); `own`: the tool a designer placed a bound piece with (OWN_PROP)."""
         if self.lib.readonly:
             raise PermissionError("library is read-only")
+        if isinstance(rot, bool) or not isinstance(rot, int) or not 0 <= rot <= 3:
+            hint = f" (for {rot} degrees give {rot // 90})" if rot in (90, 180, 270) else ""
+            raise ValueError(f"rot is a number of quarter turns counter-clockwise, 0 to 3, not {rot!r}{hint}")
         with self.lock:
             ch = self.cell(child)
             if ch.cell_index() == self.cell(cell_name).cell_index() or \
                     self.cell(cell_name).cell_index() in set(ch.each_child_cell()) | _all_children(self.layout, ch):
                 raise ValueError("recursive placement")
-            tr = kdb.Trans(rot & 3, mirror, int(round(x)), int(round(y)))
+            tr = kdb.Trans(rot, mirror, int(round(x)), int(round(y)))
             if columns > 1 or rows > 1:
-                axes = kdb.Trans(rot & 3, mirror, 0, 0) if turned else kdb.Trans()
+                axes = kdb.Trans(rot, mirror, 0, 0) if turned else kdb.Trans()
                 ci = kdb.CellInstArray(ch.cell_index(), tr, axes.trans(kdb.Vector(int(round(pitch[0])), 0)),
                                        axes.trans(kdb.Vector(0, int(round(pitch[1])))), columns, rows)
             else:

@@ -251,3 +251,87 @@ def test_import_refuses_a_cell_named_like_a_library_file(api):
     response = import_file(api, path, "symbol")
     assert response.status_code == 400, response.text
     assert "README.md" in response.json()["detail"] and snapshot(api) == before
+
+
+def test_a_layout_cell_the_library_has_with_other_content_is_refused_never_merged(api):
+    """POST /import refuses, as import_cells does, a cell the library has with other content (409 cell_clash, nothing
+    written), where KLayout's own read would add the file's shapes to it; the same file again changes nothing, and
+    `replace` makes the cell the file's (not the two layouts on top of each other)."""
+    first = layout_source(api, ".gds", "first")
+    assert import_file(api, first).status_code == 200
+    again = import_file(api, first)                                   # the same content: nothing to refuse or add
+    assert again.status_code == 200 and again.json()["new_cells"] == [], again.text
+    db = api.srv.db("p", "l")
+    assert [s.bbox() for s in db.cell("top").shapes(db.layout.layer(1, 0)).each()] == [kdb.Box(0, 0, 1000, 2000)]
+    ly = kdb.Layout()
+    ly.dbu = .001
+    top = ly.create_cell("top")
+    top.shapes(ly.layer(1, 0)).insert(kdb.Box(5000, 0, 6000, 500))
+    top.insert(kdb.CellInstArray(ly.create_cell("leaf").cell_index(), kdb.Trans()))
+    ly.cell("leaf").shapes(ly.layer(2, 0)).insert(kdb.Box(0, 0, 100, 100))
+    other = api.imports / "other.gds"
+    ly.write(str(other))
+    before = snapshot(api)
+    r = import_file(api, other)
+    assert r.status_code == 409, r.text
+    body = r.json()
+    assert body["code"] == "cell_clash" and body["cells"] == ["top"] and "nothing was imported" in body["detail"]
+    assert snapshot(api) == before                                    # not even the new leaf
+    r = api.client.post("/api/p/p/l/l/import", json={"path": str(other), "replace": ["top"]})
+    assert r.status_code == 200 and r.json()["new_cells"] == ["leaf"], r.text
+    db = api.srv.db("p", "l")
+    assert [s.bbox() for s in db.cell("top").shapes(db.layout.layer(1, 0)).each()] == [kdb.Box(5000, 0, 6000, 500)]
+    assert [db.layout.cell(i.cell_index).name for i in db.cell("top").each_inst()] == ["leaf"]
+
+
+def test_replacing_a_layout_cell_keeps_the_cells_its_old_version_placed(api):
+    """`replace` changes the named cell only: a cell its old version placed and the file's no longer does stays in the
+    library with its file (KLayout's OverwriteCell would delete it, a library cell nobody named), and a cell both
+    have with the same content is neither doubled nor changed."""
+    def gds(name, children, box):
+        ly = kdb.Layout()
+        ly.dbu = .001
+        top = ly.create_cell("top")
+        top.shapes(ly.layer(1, 0)).insert(box)
+        for child in children:
+            c = ly.create_cell(child)
+            c.shapes(ly.layer(2, 0)).insert(kdb.Box(0, 0, 100, 100))
+            top.insert(kdb.CellInstArray(c.cell_index(), kdb.Trans()))
+        path = api.imports / f"{name}.gds"
+        ly.write(str(path))
+        return path
+    r = import_file(api, gds("old", ["used", "shared"], kdb.Box(0, 0, 1000, 2000)))
+    assert r.status_code == 200 and r.json()["new_cells"] == ["shared", "top", "used"], r.text
+    used_files = {k: v for k, v in snapshot(api).items() if "/used/" in k}
+    assert used_files
+    r = api.client.post("/api/p/p/l/l/import", json={"path": str(gds("new", ["shared"], kdb.Box(0, 0, 500, 500))),
+                                                     "replace": ["top"]})
+    assert r.status_code == 200 and r.json()["new_cells"] == [], r.text
+    db = api.srv.db("p", "l")
+    assert {"top", "used", "shared"} <= {c.name for c in db.layout.each_cell()}
+    assert [s.bbox() for s in db.cell("used").shapes(db.layout.layer(2, 0)).each()] == [kdb.Box(0, 0, 100, 100)]
+    assert [s.bbox() for s in db.cell("shared").shapes(db.layout.layer(2, 0)).each()] == [kdb.Box(0, 0, 100, 100)]
+    assert [s.bbox() for s in db.cell("top").shapes(db.layout.layer(1, 0)).each()] == [kdb.Box(0, 0, 500, 500)]
+    assert [db.layout.cell(i.cell_index).name for i in db.cell("top").each_inst()] == ["shared"]
+    assert {k: v for k, v in snapshot(api).items() if "/used/" in k} == used_files
+
+
+def test_layout_placement_rot_is_quarter_turns_and_degrees_are_refused(api):
+    """rot of the layout placement routes counts quarter turns (0-3); 90 (degrees) is a 422 rather than read as
+    90 & 3 = 2 (180 degrees), and LayoutDB.place refuses it too."""
+    assert import_file(api, layout_source(api, ".gds", "leaf", cell="leaf")).status_code == 200
+    db = api.srv.db("p", "l")
+    db.new_cell("top")
+    for rot in (90, 4, -1):
+        r = api.client.post("/api/p/p/l/l/layout/top/place", json={"child": "leaf", "x": 0, "y": 0, "rot": rot})
+        assert r.status_code == 422, r.text
+    r = api.client.post("/api/p/p/l/l/layout/top/place-from", json={"lib": "l", "cell": "leaf", "rot": 180})
+    assert r.status_code == 422, r.text
+    assert list(db.cell("top").each_inst()) == []
+    r = api.client.post("/api/p/p/l/l/layout/top/place", json={"child": "leaf", "x": 0, "y": 0, "rot": 1})
+    assert r.status_code == 200, r.text
+    assert [i.trans.angle for i in db.cell("top").each_inst()] == [1]
+    with pytest.raises(ValueError, match=r"quarter turns.*not 90 \(for 90 degrees give 1\)"):
+        db.place("top", "leaf", 0, 0, 90)
+    with pytest.raises(ValueError, match="quarter turns"):
+        db.place("top", "leaf", 0, 0, True)

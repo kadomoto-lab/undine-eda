@@ -22,6 +22,13 @@ UI が行うことはすべて Design API への HTTP 呼び出しです。ス�
   `"base"` を受け取ります。編集のもとにしたテキストと一緒に `GET` が返した `"sha"` です。その後にファイルが変わっていれば(git の merge、checkout、pull)、
   その変更を元に戻してしまう代わりに 409 になります。`base` がなければ、これまでどおり保存します。
 - `GET /api/projects` は、`project.json` を読めないプロジェクト(git のマージが衝突の印を残した)を `{"name", "error"}` として一覧に入れます。開くと、その理由を示す 400 になります。
+- レイアウトの配置の `rot`(`POST .../layout/{cell}/place`、`/pcell`、`/place-from`)は、KLayout と同じく反時計回りの 4 分の 1 回転の数で、
+  0 から 3 です。それ以外(90 のような度数)は 422 で、4 で割った余りとして読むことはありません。エージェントのツール
+  (`place_cell`、`place_pcell` など)は度数で 0、90、180、270 を取ります。
+- レイアウトの `POST .../l/{lib}/import` と、LibreLane の実行の GDS の `POST .../jobs/{job}/import-gds` は、ライブラリにファイルと別の内容で
+  既にあるセルを、`replace` で名指ししなければ拒否します(409 `cell_clash`、`cells` 付き。何も取り込みません)。`true` はすべてを
+  名指しします。同じ内容のセルはそのまま残ります。置き換えたセルはファイルのものになり、その以前の版が配置していたセルは、ファイルの版が
+  もう配置していないものも含めてライブラリに残ります。
 - エージェントは [MCP エンドポイント](../guide/assistant.md#mcp-external-llm-clients)も使えます。
 
 <a id="projects-pdks-and-library-dependencies"></a>

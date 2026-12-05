@@ -473,6 +473,10 @@ def track_pitch(profile, layer: str) -> float:
     return round(max([c.width, *pads]) + c.space, 3)
 
 
+TT_TOP, TT_BOTTOM = "tt:top", "tt:bottom"      # the template pins of a floorplan's links, per edge
+TT_EDGES = (TT_TOP, TT_BOTTOM)
+
+
 def floorplan(tpl: Template, blocks: list[dict], links: list[dict], stripes: dict[str, list[kdb.Box]],
               profile, min_gap_um: float = 2.0, max_util: float = 0.8, layers: tuple[str, ...] = ("met2", "met3"),
               row_gap_ok: tuple[str, ...] = ()) -> dict:
@@ -483,8 +487,8 @@ def floorplan(tpl: Template, blocks: list[dict], links: list[dict], stripes: dic
     - area: the blocks' area against the die (utilisation over max_util warns, over 1 fails);
     - gaps: two blocks that face each other with a gap narrower than min_gap (a routing lane), unless they abut;
     - pin sides: each link leaves its block through the edge that faces its other end;
-    - pitch: the links between two blocks (or a block and the template pins) whose pins do not line up need a jog
-      each, in the channel between them; each such group, with the two pitches;
+    - pitch: the links between two blocks (or a block and the template pins of one edge: tt:top, tt:bottom) whose
+      pins do not line up need a jog each, in the channel between them; each such group, with the two pitches;
     - channels: per channel, the jogs it needs against the tracks it has (its depth / track pitch, on each of `layers`).
     Returns {ok, errors, warnings, area, placement, pin_sides, groups, channels}."""
     dbu = tpl.dbu
@@ -548,7 +552,7 @@ def floorplan(tpl: Template, blocks: list[dict], links: list[dict], stripes: dic
         if spec in tpl.pins:
             b = tpl.pins[spec]
             return {"kind": "tt", "name": spec, "box": b, "pt": b.center(), "side": "S" if tpl.top(spec) else "N",
-                    "block": "tt"}
+                    "block": TT_TOP if tpl.top(spec) else TT_BOTTOM}
         if "." not in spec:
             raise AssemblyError(f"a link end is block.pin or a template pin, not {spec!r}")
         bn, pn = spec.rsplit(".", 1)
@@ -587,10 +591,10 @@ def floorplan(tpl: Template, blocks: list[dict], links: list[dict], stripes: dic
     out_groups = []
     channels: list[dict] = []
     for (ba, bc), pairs in groups.items():
-        if ba == bc:
+        if ba == bc or (ba in TT_EDGES and bc in TT_EDGES):
             continue
-        boxa = B[ba]["box"] if ba != "tt" else None
-        boxc = B[bc]["box"] if bc != "tt" else None
+        boxa = B[ba]["box"] if ba not in TT_EDGES else None
+        boxc = B[bc]["box"] if bc not in TT_EDGES else None
         # the axis the links cross: between the two boxes (a template pin: the tile's edge)
         if boxa is None or boxc is None:
             blk = boxc if boxa is None else boxa
@@ -692,16 +696,22 @@ def _metal_extract(layout: kdb.Layout, cell: kdb.Cell, profile):
 
 
 def connectivity(layout: kdb.Layout, cell: kdb.Cell, profile, expect: dict[str, list[tuple[str, kdb.Point, str]]] | None = None,
-                 ground: tuple[str, ...] = GROUND, power: tuple[str, ...] = POWER, limit: int = 40) -> dict:
+                 ground: tuple[str, ...] = GROUND, power: tuple[str, ...] = POWER, limit: int = 40,
+                 tied: tuple[str, ...] = (), strict: bool = True) -> dict:
     """The tile's metal-only connectivity (_metal_extract), checked:
     - every ground label (`ground`, any case) anywhere in the hierarchy is on a VGND stripe's net, every power label on
       a VDPWR stripe's, and the two stripes are different nets;
-    - no other label below the top (a standard cell's A / Y, a macro's pin) is on a stripe's net: a bus or strap that
-      crosses a cell's own route shows up here;
+    - no other label below the top (a macro's pin) is on a stripe's net: a bus or strap that crosses a cell's own
+      route shows up here. Labels inside the PDK's standard cells (profile.stdcell) are left out: metal alone puts
+      their pins on a rail where a tie or a diode joins them, which is right;
     - differently named labels of the top cell are on different nets (no two pins shorted);
     - `expect` {net: [(metal, point, what)]} (the schematic's nets at the placed cells' pins): the points of a net
       are one metal net, the top label's of that name when there is one, and two nets are not one.
-    Returns {ok, errors, labels, ground_labels, power_labels, top_nets, expected}."""
+    `tied`: the labels tied to a supply or to each other by design, "pin" (a top label, or that label in any cell),
+    "cell.pin" or "instance.pin" (a placed cell by the schematic instance it is bound to): left out of the two rules
+    above. strict=False (the tt_metal check of the target, which has no `tied`): those two rules give warnings, and
+    only what is always wrong fails (a supply label off its stripe, VGND and VDPWR shorted, a top label on no metal).
+    Returns {ok, errors, warnings, labels, ground_labels, power_labels, top_nets, expected}."""
     l2n, R, metals = _metal_extract(layout, cell, profile)
     dbu = layout.dbu
     gset, pset = {g.upper() for g in ground}, {p.upper() for p in power}
@@ -732,6 +742,21 @@ def connectivity(layout: kdb.Layout, cell: kdb.Cell, profile, expect: dict[str, 
     labels = list(dict.fromkeys(labels))
     labels = [(*lb, probe(lb[1], lb[2])) for lb in labels]
     errors: list[str] = []
+    warnings: list[str] = []
+    soft = errors if strict else warnings
+    cells_of: dict[str, str] = {}
+    for inst in cell.each_inst():
+        if (iname := inst.property("undine_inst")):
+            cells_of[str(iname)] = layout.cell(inst.cell_index).name
+    tie_any, tie_in = set(), set()
+    for t in tied:
+        t = str(t).strip()
+        if "." in t and not t.endswith("."):
+            c, _, pn = t.rpartition(".")
+            tie_in.add((cells_of.get(c, c), pn))
+        else:
+            tie_any.add(t)
+    is_tied = lambda name, where: name in tie_any or (where, name) in tie_in    # noqa: E731
     at = lambda p: f"{p.x * dbu:.3f},{p.y * dbu:.3f}"
     top = [lb for lb in labels if lb[3] == "top"]
     vg = {lb[4] for lb in top if lb[0] == "VGND" and lb[4] is not None}
@@ -750,15 +775,16 @@ def connectivity(layout: kdb.Layout, cell: kdb.Cell, profile, expect: dict[str, 
             errors.append(f"ground label {name} of {where} at {at(p)} is not on a VGND stripe's metal net")
         elif up in pset and net not in vp:
             errors.append(f"power label {name} of {where} at {at(p)} is not on a VDPWR stripe's metal net")
-        elif up not in gset | pset and where != "top" and net in vg | vp:
-            errors.append(f"signal label {name} of {where} at {at(p)} is on the {'VGND' if net in vg else 'VDPWR'} net")
+        elif up not in gset | pset and where != "top" and net in vg | vp and profile.stdcell(where) is None \
+                and not is_tied(name, where):
+            soft.append(f"signal label {name} of {where} at {at(p)} is on the {'VGND' if net in vg else 'VDPWR'} net")
     top_nets: dict = {}
     for name, metal, p, where, net in top:
         if net is not None:
             top_nets.setdefault(net, set()).add(name)
     for net, names in top_nets.items():
-        if len(names) > 1:
-            errors.append(f"top labels {sorted(names)} are one metal net (short)")
+        if len({n for n in names if not is_tied(n, "top")}) > 1:
+            soft.append(f"top labels {sorted(names)} are one metal net (short)")
     net_of = {n: net for net, names in top_nets.items() for n in names}
     checked = 0
     group_of: dict = {}
@@ -781,7 +807,8 @@ def connectivity(layout: kdb.Layout, cell: kdb.Cell, profile, expect: dict[str, 
         if ref in group_of and group_of[ref] != name:
             errors.append(f"nets {group_of[ref]} and {name} are one metal net (short)")
         group_of.setdefault(ref, name)
-    return {"ok": not errors, "errors": errors[:limit], "error_count": len(errors), "labels": len(labels),
+    return {"ok": not errors, "errors": errors[:limit], "error_count": len(errors), "warnings": warnings[:limit],
+            "warning_count": len(warnings), "labels": len(labels),
             "ground_labels": sum(1 for lb in labels if lb[0].upper() in gset),
             "power_labels": sum(1 for lb in labels if lb[0].upper() in pset), "top_nets": len(top_nets),
             "expected": checked}

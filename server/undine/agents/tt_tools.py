@@ -41,7 +41,8 @@ def _um_box(b: kdb.Box, dbu: float) -> list[float]:
 
 
 def tiles_of(layout: kdb.Layout, cell: kdb.Cell | None, asked: str | None) -> str:
-    """The tile size of a framed cell (its prBoundary), else the one asked for (default 1x2)."""
+    """The tile size of a framed cell (its prBoundary), else the one asked for (default 1x2). A prBoundary of neither
+    size is refused: the cell is not a TT tile as framed."""
     if cell is not None:
         li = layout.find_layer(235, 4)
         boxes = [s.bbox() for s in cell.shapes(li).each()] if li is not None else []
@@ -51,6 +52,10 @@ def tiles_of(layout: kdb.Layout, cell: kdb.Cell | None, asked: str | None) -> st
                 if asked and asked != tiles:
                     raise ValueError(f"the cell is a {tiles} tile (its prBoundary), not {asked}")
                 return tiles
+        if boxes:
+            b = boxes[0]
+            raise ValueError(f"{cell.name}'s prBoundary {_um_box(b, layout.dbu)} is not a 1x2 or 2x2 TT die: frame the "
+                             "tile with tt_frame (in an empty cell)")
     return asked or "1x2"
 
 
@@ -203,7 +208,12 @@ def _schematic_add(c, a: dict, op: str, items: list[tuple[str, dict, dict[str, s
         if nets:
             ed.connect_nets(list(nets.items()), "label", LABEL_SYMBOL, False)
         return {"instances": names, "ports_added": added}
-    return {"schematic": T._write(c, {"lib": lib, "cell": cell, "reason": a["reason"]}, op, fn)}
+    try:
+        return {"schematic": T._write(c, {"lib": lib, "cell": cell, "reason": a["reason"]}, op, fn)}
+    except T.ToolError as e:
+        # the layout is drawn already (its own operation): say so instead of failing the call as if nothing happened
+        return {"schematic": f"not changed: {e}", "note": "the layout part is drawn (its own operation in the "
+                "changeset): add these cells to the schematic yourself, or undo that operation"}
 
 
 def _supplies() -> dict[str, str]:
@@ -242,7 +252,10 @@ def tt_frame(c, a: dict):
         out = {"tiles": tiles, "die_um": [round(tpl.die.width() * tpl.dbu, 3), round(tpl.die.height() * tpl.dbu, 3)],
                "stripes": {n: [_um_box(b, tpl.dbu) for b in bs] for n, bs in made.items()}, "template_pins": len(tpl.pins),
                "labelled": labels, **({"note": note} if note else {})}
-        return {"shapes": shapes, "texts": texts, "out": out, "ends": None}
+        # a cell with something drawn in it already: the frame may touch none of it (ends [], checked by _draw)
+        busy = top is not None and not top.is_empty()
+        return {"shapes": shapes, "texts": texts, "out": out, "ends": [] if busy else None,
+                "what": "the frame", "hint": "start from an empty cell, or move what is drawn off the stripes and pins"}
     return _draw(c, a, "tt_frame", plan, create=True)
 
 
@@ -538,8 +551,9 @@ def floorplan_report(srv, work: str, lib: str, cell: str, a: dict) -> dict:
             links = _schematic_links(srv, work, lib, cell, blocks, tpl)
             derived = bool(links)
         try:
-            out = tt.floorplan(tpl, blocks, links, stripes, prof, float(a.get("min_gap") or 2.0),
-                               float(a.get("max_utilisation") or 0.8), tuple(a.get("layers") or ("met2", "met3")))
+            num = lambda k, d: d if a.get(k) is None else float(a[k])     # noqa: E731
+            out = tt.floorplan(tpl, blocks, links, stripes, prof, num("min_gap", 2.0), num("max_utilisation", 0.8),
+                               tuple(a.get("layers") or ("met2", "met3")))
         except tt.AssemblyError as e:
             raise ValueError(str(e)) from e
     out["tiles"] = tiles
@@ -614,7 +628,10 @@ def connectivity_report(srv, work: str, lib: str, cell: str, a: dict) -> dict:
                     expect.setdefault(net, []).append((p.metal, pt, f"{name}.{pin}"))
         g = tuple(tt.GROUND) + tuple(a.get("ground") or ())
         pw = tuple(tt.POWER) + tuple(a.get("power") or ())
-        out = tt.connectivity(ly, top, prof, expect, g, pw)
+        tied = a.get("tied") or ()
+        if isinstance(tied, str) or not all(isinstance(x, str) for x in tied):
+            raise ValueError('tied is a list of labels tied by design: ["uo_out[0]", "xsar.VREFN", "ana_cdac8.VREFN"]')
+        out = tt.connectivity(ly, top, prof, expect, g, pw, tied=tuple(tied))
     out["schematic"] = bool(conns)
     if unbound:
         out["not_in_schematic"] = unbound
@@ -694,8 +711,9 @@ def specs(T) -> list[dict]:
                         "tap in every slot and fill between, its rails strapped to the stripes. pins: 'unused' (default: "
                         "every uo_out / uio_out / uio_oe without a label: connect the used ones first) or a list. With "
                         "schematic (default true) the tie cells and their output ports go into the cell's schematic too "
-                        "(LO on the pin's net, supplies VDPWR / VGND), so LVS compares the same devices. dry_run: what "
-                        "it would draw.",
+                        "(LO on the pin's net, supplies VDPWR / VGND), so LVS compares the same devices; that is a second "
+                        "operation after the layout's, and when it fails the answer says so and the row stays drawn. "
+                        "dry_run: what it would draw.",
          "input_schema": _obj({**LIBCELL, "pins": {"anyOf": [S, {"type": "array", "items": S}]}, "y": NUM,
                                "schematic": {"type": "boolean"}, **TILES, **DRY, **REASON}, ["lib", "cell", "reason"])},
         {"name": "tt_antenna_diode", "write": True, "fn": tt_antenna_diode,
@@ -704,7 +722,8 @@ def specs(T) -> list[dict]:
                         "[x, y] (the row's left end and its VGND rail; flip: mirrored, VPWR rail 2.72 um below), its rails "
                         "strapped to the stripes, and a via stack from the diode's li1 up to up_to (default met2). The "
                         "answer gives that point (diode_um): join the net there (route, tt_connect_pin). With net and "
-                        "schematic (default true) the diode goes into the cell's schematic on that net. Then check with "
+                        "schematic (default true) the diode goes into the cell's schematic on that net (a second operation "
+                        "after the layout's: when it fails the answer says so and the row stays drawn). Then check with "
                         "run_checks (Magic antenna). dry_run: what it would draw.",
          "input_schema": _obj({**LIBCELL, "at": PT, "flip": {"type": "boolean"}, "up_to": S, "net": S,
                                "schematic": {"type": "boolean"}, **DRY, **REASON}, ["lib", "cell", "at", "reason"])},
@@ -728,8 +747,12 @@ def specs(T) -> list[dict]:
                         "(VGND, VSS, vssd1 ..., any case; ground adds names) anywhere in the hierarchy on a VGND stripe's "
                         "net and every power label (VPWR, VDD, vccd1 ...; power) on VDPWR's, no other label of a placed "
                         "cell on a stripe's net (a strap across a cell's own route), no two top labels on one net, and per "
-                        "schematic net its bound cells' pins on one metal net, the top label's of that name. Also the "
-                        "tt_metal check of the tt-sky130-analog target (without the schematic's nets).",
-         "input_schema": _obj({**LIBCELL, "ground": {"type": "array", "items": S}, "power": {"type": "array", "items": S}},
-                              ["lib", "cell"])},
+                        "schematic net its bound cells' pins on one metal net, the top label's of that name. Labels "
+                        "inside the PDK's standard cells are not checked against the stripes. tied: labels tied to a "
+                        "supply or to each other by design ('uo_out[0]' a top label, 'xsar.VREFN' a placed cell's by "
+                        "its instance or cell name), left out of the stripe and top-short rules. The tt_metal check of "
+                        "the tt-sky130-analog target runs the same without the schematic's nets, and only warns on those "
+                        "two rules.",
+         "input_schema": _obj({**LIBCELL, "ground": {"type": "array", "items": S}, "power": {"type": "array", "items": S},
+                               "tied": {"type": "array", "items": S}}, ["lib", "cell"])},
     ]

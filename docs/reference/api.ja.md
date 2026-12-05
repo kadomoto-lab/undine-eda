@@ -519,11 +519,12 @@ POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan
       "channels": [{"between", "box_um", "depth_um", "jogs", "tracks", "capacity"}],
       "stripes", "tiles", "links", "links_from"?, "standard_cells_left_out"?}
 POST /api/p/{project}/l/{lib}/tapeout/{cell}/connectivity
-     {"ground"?: [name], "power"?: [name]}
-  -> {"ok", "errors"(最初の 40 件), "error_count", "labels", "ground_labels", "power_labels", "top_nets",
+     {"ground"?: [name], "power"?: [name], "tied"?: ["pin" | "instance.pin" | "cell.pin"]}
+  -> {"ok", "errors"(最初の 40 件), "error_count", "warnings", "warning_count", "labels", "ground_labels", "power_labels", "top_nets",
       "expected", "schematic", "not_in_schematic"?}
 ```
 
 `blocks` がなければ、フロアプランはセルに置いたセル(スタンダードセルは除く)で、`links` がなければ、リンクはそれらとテンプレートの
-ピンの間の回路図のネットです。箱の座標は um です。`ground` と `power` は、組み込みの名前にラベルの名前を加えます。changeset の
+ピンの間の回路図のネットです。箱の座標は um です。`ground` と `power` は、組み込みの名前にラベルの名前を加えます。`tied` は、設計として電源につないだラベルや互いにつないだラベルを
+挙げます。ブロックとテンプレートのピンの間のフロアプランのグループやチャネルは、辺を名前にします(`tt:top`、`tt:bottom`)。changeset の
 作業コピーはプロジェクト `{project}~{changeset}` です。

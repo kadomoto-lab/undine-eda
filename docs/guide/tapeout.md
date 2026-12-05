@@ -100,7 +100,8 @@ touch another net or break a spacing, saying what and where:
 
 The standard cells come from the PDK's GDS. With `schematic` (the default), `tt_tie_row` and `tt_antenna_diode` also
 add their cells to the tile's schematic (`LO` on the pin's net, the diode on `net`, supplies `VDPWR` / `VGND`) and the
-output ports the ties drive, so that LVS compares the same devices. The rest of the schematic (the blocks, the ports
+output ports the ties drive, so that LVS compares the same devices. That is a second operation after the layout's:
+when it fails, the answer says so and the row stays drawn (add the cells by hand, or undo the operation). The rest of the schematic (the blocks, the ports
 they use) is drawn as usual.
 
 Two checks read a tile, before and after drawing:
@@ -111,16 +112,20 @@ Two checks read a tile, before and after drawing:
   against the die (over `max_utilisation`, default 0.8, warns); a gap between two blocks narrower than `min_gap`
   (default 2 um) unless they abut; that each link (`links: [{from, to}]` between `block.pin` and template pins, by
   default the schematic's nets) leaves its block on the edge that faces its other end; the pitches of the pins two
-  blocks join (links that do not line up need a jog); and for each channel, the jogs it needs against its tracks on
+  blocks, or a block and the template pins of one edge, join (links that do not line up need a jog); and for each channel, the jogs it needs against its tracks on
   `layers` (default met2 and met3: the channel's depth over the track pitch, the widest via pad plus the spacing).
 - **`tt_connectivity`** extracts the tile's metal only (li1 to met4 and their vias; no diffusion, wells or
   substrate, which a flat LVS with the substrate as `VGND` would join) and checks that every ground label (`VGND`,
   `VSS`, `vssd1`, ..., any case) anywhere in the hierarchy is on a `VGND` stripe's net and every power label (`VPWR`,
-  `VDD`, `vccd1`, ...) on `VDPWR`'s, that no other label of a placed cell is on a stripe's net (a strap across a
-  cell's own route), that no two top labels are one net, and that the pins of each schematic net's bound cells are
-  one metal net, the top label's of that name. A via3 on a MIM capacitor's `capm` joins the plate, not the met3
-  under it. Without the schematic's nets it is also the `tt_metal` check of the target, so the panel and the export
-  run it.
+  `VDD`, `vccd1`, ...) on `VDPWR`'s, that VGND and VDPWR are not one net, that no other label of a placed cell is on
+  a stripe's net (a strap across a cell's own route; labels inside the PDK's standard cells are not checked, metal
+  alone puts their pins on a rail where a tie or diode joins them), that no two top labels are one net, and that the
+  pins of each schematic net's bound cells are one metal net, the top label's of that name. `tied` names labels tied
+  to a supply or to each other by design (`uo_out[0]`, `xsar.VREFN` by instance or cell name), which those two rules
+  leave out. A via3 on a MIM capacitor's `capm` joins the plate, not the met3 under it. Without the schematic's nets
+  it is also the `tt_metal` check of the target, so the panel and the export run it; there, having no `tied`, a label
+  on a stripe's net and two top labels on one net only warn, and a supply off its stripe, a VGND-VDPWR short or a top
+  label on no metal fail.
 
 The HTTP API serves both checks: `POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan` and `.../connectivity`
 ([HTTP API](../reference/api.md#tiny-tapeout-tile-checks)).

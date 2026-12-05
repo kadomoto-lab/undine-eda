@@ -29,11 +29,14 @@ top cell `tt_um_<name>`. Coordinates are um, the tile's origin at its lower left
 8. A pin that reaches a gate (`ua[n]` into an analog input): `tt_antenna_diode(lib, cell, at: [x, y], net)` (the
    row's left end and VGND rail), then `tt_connect_pin(..., to: diode_um, to_layer: met2)` with the point it answers.
 9. Last, `tt_tie_row(lib, cell)`: every output without a label tied low by a `conb_1` (connect the used ones first).
-   With `schematic` (default) the ties, the diode and the output ports also go into the schematic.
+   With `schematic` (default) the ties, the diode and the output ports also go into the schematic (a second
+   operation: if it fails the answer says so and the layout part stays drawn).
 10. Check: `tt_connectivity(lib, cell)` (metal only: supplies on their stripes, no signal on a stripe, no two pins
-    shorted, each schematic net one metal net), then `run_checks` and the sign-off suite with the target
+    shorted, each schematic net one metal net; `tied: ["uo_out[0]", "xsar.VREFN"]` for labels tied to a supply or to
+    each other by design), then `run_checks` and the sign-off suite with the target
     `tt-sky130-analog` (TT checks including `tt_metal`, KLayout and Magic DRC, Magic antenna, KLayout and Netgen
-    LVS).
+    LVS). `tt_metal` has no `tied`: a label on a stripe's net or two top labels on one net only warn there; a supply
+    off its stripe, a VGND-VDPWR short or a top label on no metal fail.
 
 ## Not covered
 

@@ -538,11 +538,12 @@ POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan
       "channels": [{"between", "box_um", "depth_um", "jogs", "tracks", "capacity"}],
       "stripes", "tiles", "links", "links_from"?, "standard_cells_left_out"?}
 POST /api/p/{project}/l/{lib}/tapeout/{cell}/connectivity
-     {"ground"?: [name], "power"?: [name]}
-  -> {"ok", "errors" (the first 40), "error_count", "labels", "ground_labels", "power_labels", "top_nets",
+     {"ground"?: [name], "power"?: [name], "tied"?: ["pin" | "instance.pin" | "cell.pin"]}
+  -> {"ok", "errors" (the first 40), "error_count", "warnings", "warning_count", "labels", "ground_labels", "power_labels", "top_nets",
       "expected", "schematic", "not_in_schematic"?}
 ```
 
 Without `blocks`, the floorplan is the cell's placed cells (standard cells left out) and, without `links`, the links
 are the schematic's nets between them and the template pins. Boxes are in um. `ground` and `power` add label names
-to the built-in ones. A changeset's working copy is the project `{project}~{changeset}`.
+to the built-in ones; `tied` names labels tied to a supply or to each other by design. A floorplan group or channel
+between a block and template pins names the edge (`tt:top`, `tt:bottom`). A changeset's working copy is the project `{project}~{changeset}`.

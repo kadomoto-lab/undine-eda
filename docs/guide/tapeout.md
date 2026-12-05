@@ -49,10 +49,24 @@ template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and
   check (see [Antenna check](#antenna-check)), and LVS with KLayout (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
   is for the design as it is now (`outdated` with what changed, or `not run`); running the suite starts only the checks
   that are outdated or missing, and keeps the ones that already ran on exactly these inputs (design, PDK, deck, tool
-  versions, options). **Rerun all** runs everything again.
+  versions, options). **Rerun all** runs everything again. Each check's job is looked for among all of the project's
+  runs, so a suite stays found however many runs other cells have made since.
 - **Export bundle** (`<project>/tapeout/<target>/<top>-<time>/`, also as a zip): `gds/<top>.gds` with the top cell renamed,
   `lef/<top>.lef` with all template pins, `src/project.v` and `gds/<top>.v` port stubs, `info.yaml`, `docs/info.md`, and
-  `report.json` with check results, PDK and tool versions and SHA-256 of every file. The export is refused while a check fails.
+  `report.json` with check results, PDK and tool versions and SHA-256 of every file, and `SUBMIT.md`: how to make the
+  project repository from the template with it (what to copy, `vendor/` for the licences of packaged cells, what the
+  template keeps) and how to run the precheck before pushing. The export is refused while a check fails.
+- **The GDS** has exactly one top cell. KLayout's context information (the `$$$CONTEXT_INFO$$$` structure that holds
+  PCell and meta information) is not written: KLayout hides it, but gdstk, which the precheck uses, reads it as a second
+  top cell and fails *GDS top level not unique*. `tt_top` counts the top cells of the GDS as the export writes it, the
+  way the precheck reads them. The design's own sub-cells (the library's cells, a package's macros and the cells under
+  them) are named `<top>__<name>` in the GDS, because the projects of a shuttle are merged into one GDS where another
+  project may have a cell of the same generic name with other content; the PDK's standard cells and its generated PCell
+  variants keep their names, and so do the cells in the library. After writing, the export reads the GDS back and checks
+  it against the layout (`gds_written`: one top cell, the same shapes and texts on every layer by XOR); it writes no
+  bundle when that fails. `report.json` lists the renamed cells (`renamed_cells`). The checks and their details use
+  the library's cell names; only `cellnames` looks at the names in the GDS (the `<top>__` prefix does not count towards
+  its 32-character note) and warns when a cell keeps its generic name because `<top>__<name>` is already a cell.
   `report.json` also holds the content hash of the exported cell (`layout`) and the sign-off status (`signoff`): for each
   check the job, its result, and whether it ran on the exported design (`fresh`) or what has changed since.
 - Yosys syntax checking and the shuttle's own precheck are not part of Undine: they are reported as `manual`, never `pass`.

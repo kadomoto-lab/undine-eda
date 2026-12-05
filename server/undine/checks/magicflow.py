@@ -410,16 +410,18 @@ class _Stage:
 
     def net(self, layer: str, box: list[float]):
         """The net at the centre of `box` (um) on `layer`, lifted through its pins as far up as they reach, or None where
-        there is no shape."""
+        there is no shape: (subcircuit path, net, whether the net is one of several outer nets joined only inside a
+        sub-cell, which then compares unequal although it is connected)."""
         path: list = []
         net = self.l2n.probe_net(self.reg[layer], kdb.DPoint((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), path)
+        joined = False
         while net is not None and path:
-            pin = next(iter(net.each_pin()), None)
-            outer = path[-1].net_for_pin(pin.pin_id()) if pin is not None else None
-            if outer is None:
+            outers = [o for p in net.each_pin() if (o := path[-1].net_for_pin(p.pin_id())) is not None]
+            if not outers:
                 break
-            net, path = outer, path[:-1]
-        return None if net is None else (tuple(sc.id() for sc in path), net)
+            joined |= len({(o.circuit().name, o.cluster_id) for o in outers}) > 1
+            net, path = outers[0], path[:-1]
+        return None if net is None else (tuple(sc.id() for sc in path), net, joined)
 
     @staticmethod
     def key(found) -> tuple | None:
@@ -433,9 +435,11 @@ class _Stage:
 def process_order(layout: kdb.Layout, cell: kdb.Cell, profile, violations: list[dict]) -> None:
     """For each violation (antenna_violations, in um), what of its plane's metal is on the gate while that plane is
     etched: the conductors up to it and the cuts between them only (a via to a higher layer does not exist yet). Sets
-    v["process_order"] = {"antenna_rect": "connected" | "not_connected" (LATER_LAYER), "on_gate_um": the perimeter of
-    the plane's metal on the gate at that step, "on_net_um": that of the whole net's on the plane}; left out when it
-    cannot tell (no stack, a plane or a point it cannot place). Magic's antennacheck counts metal that reaches the gate
+    v["process_order"] = {"antenna_rect": "connected" | "not_connected" (LATER_LAYER) | "unknown" (a net joined to
+    others only inside a sub-cell, which a hierarchical comparison cannot settle), "on_gate_um": the perimeter of the
+    plane's metal on the gate at that step, "on_net_um": that of the whole net's on the plane}; left out when it cannot
+    tell (no stack, a plane or a point it cannot place). "connected" means only that the reported rectangle is on the
+    gate: a small on_gate_um / on_net_um share still says most of the plane's metal is not. Magic's antennacheck counts metal that reaches the gate
     only through a higher layer (a router's layer change, an antenna jumper), so its ratio then includes metal that a
     process-order check leaves out. This does not compute the ratio again: a finding stays a finding."""
     st = profile.stack if profile is not None else None
@@ -453,8 +457,13 @@ def process_order(layout: kdb.Layout, cell: kdb.Cell, profile, violations: list[
             g, a, n = stage.net(st.poly, v["gate"]), stage.net(top, v["antenna"]), full.net(top, v["antenna"])
             if g is None or a is None or n is None:
                 continue
-            v["process_order"] = {"antenna_rect": "connected" if stage.key(g) == stage.key(a) else "not_connected",
+            same = stage.key(g) == stage.key(a)
+            v["process_order"] = {"antenna_rect": "connected" if same else "unknown" if g[2] or a[2] else "not_connected",
                                   "on_gate_um": round(stage.length(g, top), 2), "on_net_um": round(full.length(n, top), 2)}
+
+
+PROCESS_ORDER_MAX_BYTES = 1 << 30      # one KLayout extraction per violated plane, plus one: about a minute on a 110 MB
+                                       # Caravel wrapper; a larger GDS gets the findings without the evidence
 
 
 def antenna_summary(path: Path, profile=None) -> dict:
@@ -468,7 +477,11 @@ def antenna_summary(path: Path, profile=None) -> dict:
     found = antenna_violations(log, (path / "nets.tsv").read_text(errors="replace"))
     found.sort(key=lambda v: -(v["ratio"] or 0))
     extra: dict = {}
-    if found and profile is not None and (path / "input.gds").is_file():
+    gds = path / "input.gds"
+    if found and profile is not None and gds.is_file() and gds.stat().st_size > PROCESS_ORDER_MAX_BYTES:
+        extra["process_order_skipped"] = (f"input.gds is {gds.stat().st_size / 2**20:.0f} MiB, above "
+                                          f"{PROCESS_ORDER_MAX_BYTES / 2**20:.0f} MiB: no process-order evidence")
+    elif found and profile is not None and gds.is_file():
         try:
             ly = kdb.Layout()
             ly.read(str(path / "input.gds"))

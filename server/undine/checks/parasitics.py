@@ -834,6 +834,7 @@ def magic_scaled_params(tech: str) -> dict[str, dict[str, float]]:
 
 
 DIODE_AREA_MAX_UM2 = 1e6        # no junction is 1 mm2: an area above it is Magic's 1e12 scale, not microns
+                                # (the standard-cell SPICE fix, simulation/cellfix.py, uses the same bound: keep them equal)
 
 
 def diode_geometry(devices: list[str], scaled: dict[str, dict[str, float]]) -> tuple[list[str], dict[str, int]]:

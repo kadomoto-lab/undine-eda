@@ -102,7 +102,7 @@ def _jumper_layout(d: Path) -> None:
     (d / "nets.tsv").write_text("unit\t0.005\n")
 
 
-def test_metal_reaching_the_gate_only_through_a_higher_layer_is_named_and_still_counts(tmp_path):
+def test_metal_reaching_the_gate_only_through_a_higher_layer_is_named_and_still_counts(tmp_path, monkeypatch):
     from undine.pdks.pdkprofile import SKY130
     _jumper_layout(tmp_path)
     s = magicflow.antenna_summary(tmp_path, SKY130)
@@ -114,6 +114,25 @@ def test_metal_reaching_the_gate_only_through_a_higher_layer_is_named_and_still_
     report = magicflow.drc_report(tmp_path / "result.tsv")
     assert sorted("only through a higher layer" in r["description"] for r in report) == [False, True]
     assert "process_order" not in magicflow.antenna_summary(tmp_path)["violations"][0]          # without the profile
+    monkeypatch.setattr(magicflow, "PROCESS_ORDER_MAX_BYTES", 0)                               # a GDS too large
+    big = magicflow.antenna_summary(tmp_path, SKY130)
+    assert big["total"] == 2 and "process_order_skipped" in big and "process_order" not in big["violations"][0]
+
+
+def test_a_net_joined_to_another_only_inside_a_sub_cell_is_not_called_not_connected():
+    # lifting a net through only its first pin would compare one of two outer nets that a sub-cell joins: unequal
+    # although connected, so such a net is marked and the finding becomes "unknown", not "not_connected"
+    from types import SimpleNamespace as NS
+    outer = lambda c: NS(circuit=lambda: NS(name="top"), cluster_id=c)                     # noqa: E731
+    inner = NS(each_pin=lambda: [NS(pin_id=lambda: 0), NS(pin_id=lambda: 1)])
+    sub = NS(net_for_pin=lambda i: outer(10 + i), id=lambda: 1)
+    stage = magicflow._Stage.__new__(magicflow._Stage)
+    stage.reg = {"met3": None}
+    stage.l2n = NS(probe_net=lambda _l, _p, path: (path.append(sub), inner)[1])
+    path, net, joined = stage.net("met3", [0, 0, 1, 1])
+    assert path == () and net.cluster_id == 10 and joined
+    inner.each_pin = lambda: [NS(pin_id=lambda: 0)]
+    assert stage.net("met3", [0, 0, 1, 1])[2] is False
 
 
 def test_the_sky130_targets_run_magic_antenna():

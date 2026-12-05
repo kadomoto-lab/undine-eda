@@ -45,7 +45,9 @@ changes after it.
   (`process_order.antenna_rect: not_connected` in the job's violations, with `on_gate_um` / `on_net_um`) is metal
   Magic counts that is not on the gate while its plane is etched (a router's jumper or layer change). It still
   counts: confirm it with OpenROAD's antenna result of the same layout (`get_librelane_result`) and say so, or
-  re-route; never call the check clean.
+  re-route; never call the check clean. `connected` only means Magic's reported rectangle is on the gate: a small
+  `on_gate_um` / `on_net_um` share is the signal worth reading. `unknown` (a net joined to another only inside a
+  sub-cell) and `process_order_skipped` (a GDS above 1 GiB) give no evidence either way.
 - `get_lvs_report(lib, cell)` gives what does not match (devices, pins, nets), the extracted netlist and the reference
   netlist. Read it to find why LVS fails. On a mismatch, `why` says it in counts and names: devices by class in the
   layout and the schematic, devices and pins without a counterpart, layout nets with one connection, or that KLayout

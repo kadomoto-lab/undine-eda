@@ -82,19 +82,30 @@ repair) is not on the gate while met3 is etched. A check in the process order (O
 report and repair use) leaves it out; Magic's ratio includes it. Undine says which findings these are. Each violation
 has `process_order`: `antenna_rect` is `not_connected` when the antenna rectangle Magic reports is not connected to the
 gate through its plane and the layers below it (else `connected`), `on_gate_um` the perimeter of that plane's metal on
-the gate at that step, and `on_net_um` that of the whole net's metal on the plane. The summary counts the
-`not_connected` ones and their DRC markers say so. Such a finding still counts, and the check stays failed: confirm it
+the gate at that step, and `on_net_um` that of the whole net's metal on the plane (`unknown` when a net is joined to
+another only inside a sub-cell, which this comparison cannot settle). `connected` only means that the reported
+rectangle is on the gate: a small share of `on_gate_um` in `on_net_um` says most of the plane's metal still is not, and
+is the number worth reading. The summary counts the `not_connected` ones and their DRC markers say so. This takes one
+KLayout extraction per violated plane, about a minute on a Caravel wrapper; above a 1 GiB GDS it is skipped
+(`process_order_skipped`) and the findings stand without it. Such a finding still counts, and the check stays failed: confirm it
 with OpenROAD's antenna check of the same layout (the LibreLane run's `antenna__violating__nets` and antenna report),
 then waive it with that evidence or route the wire again. On a Caravel wrapper, one finding (met3, ratio 2157.6) had
 2.2 um of met3 on the gate at that step out of 21,784 um on the net; OpenROAD reported 0 violations.
 
 **LibreLane's antenna repair.** Undine sets `DRT_ANTENNA_REPAIR_JUMPER_ONLY: true` for a Caravel wrapper, which has no
 rows for diode cells, so detailed routing repairs antennas with jumpers only. Jumpers satisfy OpenROAD's check but are
-the metal behind a higher layer that Magic counts. A wrapper flow that gives the wrapper rows (taps, fill and the
-cells' supplies) can repair with diodes only: `GRT_ANTENNA_REPAIR_DIODE_ONLY: true`, `DRT_ANTENNA_REPAIR_DIODE_ONLY:
-true` and `DRT_ANTENNA_REPAIR_JUMPER_ONLY: false` in its `variables`. Both `..._DIODE_ONLY` and `..._JUMPER_ONLY` true
-stop the run with GRT-0294. On that wrapper, diode-only repair took Magic's findings from 44 (all at jumpers) to the one
-above.
+the metal behind a higher layer that Magic counts. The Caravel template's wrapper config turns antenna repair and the
+rows off (`RUN_ANTENNA_REPAIR`, `RUN_TAP_ENDCAP_INSERTION`, `FP_PDN_ENABLE_RAILS` and `RUN_FILL_INSERTION` all false),
+and Undine passes those through. A wrapper flow that repairs with diodes only sets all of these in its `variables`:
+- the rows for the diode cells: `RUN_TAP_ENDCAP_INSERTION: true`, `FP_PDN_ENABLE_RAILS: true` (the cells' supplies),
+  `RUN_FILL_INSERTION: true`, with `DECAP_CELLS` and `FILL_CELLS`;
+- the repair: `RUN_ANTENNA_REPAIR: true` (without it global routing never repairs), `GRT_ANTENNA_REPAIR_DIODE_ONLY:
+  true`, `DRT_ANTENNA_REPAIR_DIODE_ONLY: true` and `DRT_ANTENNA_REPAIR_JUMPER_ONLY: false`. Both `..._DIODE_ONLY` and
+  `..._JUMPER_ONLY` true stop the run with GRT-0294.
+
+Rows over the whole user area made about 870k instances (fillers and taps), and Magic's checks then took longer than
+28 minutes; keep the rows near the cells that need them (`FP_OBSTRUCTIONS` over the rest). On that wrapper, diode-only
+repair took Magic's findings from 44 (all at jumpers) to the one above.
 
 The tile is checked on its own: the wires outside it, on the chip, are not counted.
 

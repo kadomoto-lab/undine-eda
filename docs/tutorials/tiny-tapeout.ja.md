@@ -308,7 +308,7 @@ DRC デッキ、Magic の DRC、Magic の[アンテナチェック](../guide/tap
 
 | ファイル | 内容 |
 |---|---|
-| `gds/tt_um_undine_inv.gds` | レイアウト。最上位セルの名前は **トップモジュール** の値になります |
+| `gds/tt_um_undine_inv.gds` | レイアウト。最上位セルの名前は **トップモジュール** の値になり、最上位セルはこれだけです。自分のサブセルは `tt_um_undine_inv__<name>` という名前になります([テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog)) |
 | `gds/tt_um_undine_inv.v` | ポートのスタブのコピー。事前チェックが探す場所である GDS の隣に置きます |
 | `lef/tt_um_undine_inv.lef` | ピンだけの抽象ビュー。テンプレートのすべてのピンと電源ストライプ |
 | `src/project.v` | モジュールの Verilog のポートのスタブ(ポートだけで、回路はレイアウトです) |

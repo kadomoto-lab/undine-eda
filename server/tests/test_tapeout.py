@@ -151,6 +151,76 @@ def test_export_bundle_renames_top_and_writes_template_files():
     shutil.rmtree(root)
 
 
+def _subcells(ly, top):
+    """A package macro with a sub-cell of its own, a PDK standard cell and a generated PCell variant (meta information
+    undine.pdks.pcell: KLayout writes context information for it unless told not to)."""
+    m1 = ly.layer(68, 20)
+    macro, own = ly.create_cell("ana_cdac8"), ly.create_cell("decap")
+    own.shapes(m1).insert(kdb.Box(0, 0, 500, 500))
+    own.shapes(ly.layer(68, 5)).insert(kdb.Text("TOP", kdb.Trans(100, 100)))
+    macro.insert(kdb.CellInstArray(own.cell_index(), kdb.Trans(1000, 0)))
+    std = ly.create_cell("sky130_fd_sc_hd__diode_2")
+    std.shapes(m1).insert(kdb.Box(0, 0, 300, 300))
+    pc = ly.create_cell("sky130_fd_pr__nfet_01v8_w1_l0p15_3f2a1c")
+    pc.shapes(ly.layer(66, 20)).insert(kdb.Box(0, 0, 150, 1000))
+    pc.add_meta_info(kdb.LayoutMetaInfo("undine.pdks.pcell", json.dumps({"pcell": "nfet_01v8", "params": {}}), None, True))
+    macro.insert(kdb.CellInstArray(pc.cell_index(), kdb.Trans(3000, 0)))
+    for c, x in ((macro, 20), (std, 60)):
+        top.insert(kdb.CellInstArray(c.cell_index(), kdb.Trans(x * UM, 50 * UM)))
+
+
+def test_export_writes_one_top_cell_and_prefixes_the_designs_own_sub_cells(monkeypatch):
+    """The GDS has exactly one top cell as gdstk (TT's precheck) reads it: no KLayout $$$CONTEXT_INFO$$$, which a
+    PCell variant's meta information brings and which made the precheck fail "GDS top level not unique" while the
+    KLayout-read tt_top passed. The design's own sub-cells are <top>__<name> in the GDS only, geometry unchanged."""
+    ly = tile(extra=_subcells)
+    root = Path(tempfile.mkdtemp())
+    try:
+        plain = root / "plain.gds"                                  # what the export wrote before: KLayout's defaults
+        sub, _, _ = tapeout.tt_submitted(ly, "mycell", "tt_um_demo", PDK)
+        sub.write(str(plain))
+        assert sorted(tapeout.gds_top_cells(plain)) == ["$$$CONTEXT_INFO$$$", "tt_um_demo"]
+        r = tapeout.export_bundle(root, ly, "lib", "mycell", PDK, "tt-sky130-analog", P, "rev1")
+        d = root / r["dir"]
+        gds = d / "gds" / "tt_um_demo.gds"
+        assert tapeout.gds_top_cells(gds) == ["tt_um_demo"] and b"CONTEXT_INFO" not in gds.read_bytes()
+        g = kdb.Layout()
+        g.read(str(gds))
+        names = {c.name for c in g.each_cell()}
+        assert {"tt_um_demo__ana_cdac8", "tt_um_demo__decap", "sky130_fd_sc_hd__diode_2",
+                "sky130_fd_pr__nfet_01v8_w1_l0p15_3f2a1c"} <= names and not names & {"ana_cdac8", "decap"}
+        rep = json.loads((d / "report.json").read_text())
+        assert rep["renamed_cells"] == {"ana_cdac8": "tt_um_demo__ana_cdac8", "decap": "tt_um_demo__decap"}
+        chk = {c["id"]: c for c in rep["checks"]}
+        assert chk["gds_written"]["status"] == "pass" and "2 sub-cells renamed" in chk["gds_written"]["detail"], chk
+        assert ly.cell("ana_cdac8") is not None and ly.cell("tt_um_demo__ana_cdac8") is None     # the library keeps its names
+        assert run(ly)["tt_top"] == "pass"
+        # a writer that keeps the context cell again: the export refuses instead of writing it
+        monkeypatch.setattr(tapeout, "gds_options", lambda: kdb.SaveLayoutOptions())
+        with pytest.raises(ValueError, match=r"top cells of the file: .*CONTEXT_INFO"):
+            tapeout.export_bundle(root / "again", ly, "lib", "mycell", PDK, "tt-sky130-analog", P, "rev1")
+        assert not any((root / "again" / "tapeout" / "tt-sky130-analog").iterdir())
+        assert run(ly)["tt_top"] == "fail"                         # and the TT check sees the second top cell
+    finally:
+        shutil.rmtree(root)
+
+
+def test_gds_check_finds_changed_geometry():
+    ly = tile(extra=_subcells)
+    root = Path(tempfile.mkdtemp())
+    try:
+        new, nc, renamed = tapeout.tt_submitted(ly, "mycell", "tt_um_demo", PDK)
+        f = root / "t.gds"
+        new.write(str(f), tapeout.gds_options())
+        assert tapeout.gds_check(f, "tt_um_demo", ly, "mycell", renamed).status == "pass"
+        new.cell("tt_um_demo__decap").shapes(new.layer(68, 20)).insert(kdb.Box(0, 0, 900, 10))
+        new.write(str(f), tapeout.gds_options())
+        c = tapeout.gds_check(f, "tt_um_demo", ly, "mycell", renamed)
+        assert c.status == "fail" and "68/20" in c.detail
+    finally:
+        shutil.rmtree(root)
+
+
 def test_export_writes_digital_pins_clock_and_language():
     root = Path(tempfile.mkdtemp())
     params = {**P, "ui": "start, , mode", "uo": {"0": "dout[0]", "7": "dout[7] | msb"}, "uio[2]": "done",

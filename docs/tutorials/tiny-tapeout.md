@@ -301,7 +301,7 @@ zip is next to it. It holds:
 
 | File | What it is |
 |---|---|
-| `gds/tt_um_undine_inv.gds` | The layout, with the top cell named after **Top module** |
+| `gds/tt_um_undine_inv.gds` | The layout, with the top cell named after **Top module** and the only top cell; your own sub-cells are named `tt_um_undine_inv__<name>` ([Tapeout](../guide/tapeout.md#tiny-tapeout-sky130-analog)) |
 | `gds/tt_um_undine_inv.v` | A copy of the port stub, next to the GDS, where the precheck looks for it |
 | `lef/tt_um_undine_inv.lef` | A pin-only abstract: all template pins and the power stripes |
 | `src/project.v` | The Verilog port stub of the module (ports only; the circuit is the layout) |

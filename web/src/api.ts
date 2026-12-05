@@ -972,6 +972,7 @@ export interface Flow {
   clock: { port?: string; period_ns?: number }; floorplan: { core_util?: number; die_area_um?: number[] };
   variables: Record<string, unknown>; error?: string;
   source?: "rtl" | "schematic";   // schematic: the top's gate-level netlist as drawn (no synthesis), librelane.py
+  ports?: Record<string, { side: string }>;   // port sides used over the top's intent (a dependency's cell), librelane.py
   // ChipFoundry's user project area: a macro for it, or user_project_wrapper with its macros (librelane.py)
   caravel?: { role: "macro" | "wrapper"; template?: string;
     macros?: { flow: string; instance: string; location: number[]; orientation: string; power: string }[] };

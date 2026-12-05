@@ -58,7 +58,7 @@ def test_flow_requirements_and_derived_inputs():
     assert librelane.list_flows(path)[0]["name"] == "counter"
     missing = [m["message"] for m in librelane.requirements(flow, lib, None)]
     assert "the clock port (or none for a combinational design)" in missing
-    assert "the side of port q (or auto to let LibreLane place it)" in missing
+    assert any(m.startswith("the side of port q (or auto to let LibreLane place it") for m in missing)
     flow = librelane.save_flow(path, "counter", {**flow, "clock": {"port": "clk", "period_ns": 20}})
     ed = srv.intent_editor("p", "l", "counter")
     for port, side in (("clk", "W"), ("rst", "W"), ("q", "E")):
@@ -75,6 +75,34 @@ def test_flow_requirements_and_derived_inputs():
         librelane.save_flow(path, "bad", {"floorplan": {"die_area_um": [0, 0, 10]}})
     shutil.rmtree(root)
 
+
+
+def test_a_flows_ports_are_used_over_the_tops_intent():
+    """A top whose intent the project cannot edit (a dependency's cell, hardened again with its pins facing another
+    macro): the flow's ports give the sides; the check, the derived pin order and their sources all take them."""
+    root, srv, cs, lib = _project()
+    path = srv.project("p").path
+    ed = srv.intent_editor("p", "l", "counter")
+    for port, side in (("clk", "W"), ("rst", "W"), ("q", "E")):
+        ed.set_port(port, {"side": side})
+    flow = librelane.save_flow(path, "counter", {"top": {"lib": "l", "cell": "counter"}, "clock": {"port": "clk", "period_ns": 20},
+                                                 "ports": {"q": "N", "rst": {"side": "S"}}})
+    assert flow["ports"] == {"q": {"side": "N"}, "rst": {"side": "S"}}
+    assert librelane.load_flow(path, "counter")["ports"] == flow["ports"]
+    assert librelane.requirements(flow, lib, ed.model()) == []
+    d = librelane.derive(flow, lib, ed.model(), "sky130A")
+    assert d["pin_order"] == "#N\nq(\\[\\d+\\])?\n#S\nrst(\\[\\d+\\])?\n#W\nclk(\\[\\d+\\])?\n"
+    by = {x["variable"]: x["derived_from"] for x in d["derived"]}
+    assert by["IO_PIN_ORDER_CFG"] == ["flow.ports.q", "flow.ports.rst", "ports.clk"]
+    # with no intent at all (none to edit): the flow's ports alone, and the ones it leaves out still missing
+    missing = librelane.requirements(flow, lib, None)
+    assert [m["entry"] for m in missing] == ["ports.clk"]
+    flow = librelane.normalize_flow({**flow, "ports": {**flow["ports"], "clk": "auto", "nope": "E"}})
+    assert [m["entry"] for m in librelane.requirements(flow, lib, None)] == ["flow.ports.nope"]
+    for bad in ({"q": "X"}, {"q": {"side": "N", "kind": "signal_out"}}, ["q"]):
+        with pytest.raises(ValueError, match="ports"):
+            librelane.normalize_flow({"top": {"lib": "l", "cell": "counter"}, "ports": bad})
+    shutil.rmtree(root)
 
 
 def _template(root: Path) -> Path:

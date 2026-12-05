@@ -8,6 +8,7 @@ A **flow configuration** in the project, `flows/<name>.yaml`, says how to build 
     floorplan: {core_util: 40}            # or {die_area_um: [0, 0, 120, 120]}
     variables: {PL_TARGET_DENSITY_PCT: 55}  # passed to LibreLane as they are (pdk:: / scl:: overrides included)
     source: schematic                     # optional: the top's gate-level netlist from its schematic, not its RTL
+    ports: {rdata: N, clk: W}             # optional: port sides over the top's intent (a dependency's cell)
 
 **From a schematic** (`source: schematic`): a top cell drawn from the PDK's standard cells is built from its schematic
 as drawn. The run writes the schematic's gate-level Verilog (gatelevel.py) into src/ and LibreLane only elaborates it
@@ -21,7 +22,7 @@ removed or changed; fill, tap, decap and diode cells it added are counted apart)
 removed are listed (summary "signoff": max slew / capacitance / fanout).
 
 A run derives LibreLane's inputs from the flow configuration and the top cell's design intent, and keeps them with the
-run: `config.json`, the pin order file from the intent's port sides, and `constraints.json`, which lists every derived
+run: `config.json`, the pin order file from the intent's port sides (the flow's `ports` over them), and `constraints.json`, which lists every derived
 setting with the flow or intent entries it came from (`derived_from`). LibreLane runs in the job's directory; the job
 keeps its log, metrics (`final/metrics.json`) and the final GDS, which can be imported into the top cell's library.
 
@@ -139,10 +140,35 @@ def normalize_flow(raw: dict) -> dict:
         raise ValueError("source is rtl (the top's RTL, synthesized) or schematic (its gate-level netlist as drawn)")
     if source != "rtl":
         out["source"] = source
+    if raw.get("ports"):
+        out["ports"] = _normalize_ports(raw["ports"])
     if raw.get("caravel"):
         out["caravel"] = _normalize_caravel(raw["caravel"])
         if source == "schematic" and out["caravel"]["role"] == "wrapper":
             raise ValueError("a Caravel wrapper is built from its RTL (source rtl)")
+    return out
+
+
+def _normalize_ports(ports) -> dict:
+    """The flow's own port sides ({port: {side}}, as the intent's ports; `port: N` short for {side: N}), used over the
+    top's intent: for a top whose intent is not the project's to edit (a dependency's cell, hardened again with its pins
+    where this design needs them)."""
+    if not isinstance(ports, dict):
+        raise ValueError("ports is a mapping {port: {side: N | S | E | W | auto}}")
+    out = {}
+    for name, p in ports.items():
+        if isinstance(p, str):
+            p = {"side": p}
+        if not isinstance(p, dict) or p.get("side") not in intent.SIDES or set(p) - {"side"}:
+            raise ValueError(f"ports.{name} is {{side: {' | '.join(intent.SIDES)}}}")
+        out[str(name)] = {"side": p["side"]}
+    return out
+
+
+def _ports(flow: dict, m: dict) -> dict[str, tuple[dict, str]]:
+    """The top's ports as the run takes them: {port: (entry, where it is from)}: the flow's ports over the intent's."""
+    out = {n: (p, f"ports.{n}") for n, p in m["ports"].items()}
+    out.update({n: (p, f"flow.ports.{n}") for n, p in (flow.get("ports") or {}).items()})
     return out
 
 
@@ -482,11 +508,16 @@ def _port_requirements(flow: dict, ports: list[str], model: dict | None, power: 
         need.append({"entry": "flow.clock.period_ns", "message": "the clock period (ns)"})
     m = intent.normalize(model or {})
     power = set(power) | set(m["supplies"]) | ({"vccd1", "vssd1"} if car.get("role") == "macro" else set())   # the PDN
+    sides = _ports(flow, m)
     for p in ports:
         if p in power:
             continue
-        if p not in m["ports"] or not (m["ports"][p] or {}).get("side"):
-            need.append({"entry": f"ports.{p}", "message": f"the side of port {p} (or auto to let LibreLane place it)"})
+        if p not in sides or not (sides[p][0] or {}).get("side"):
+            need.append({"entry": f"ports.{p}", "message": f"the side of port {p} (or auto to let LibreLane place it; "
+                         "in the flow's ports when the top's intent is not yours to edit)"})
+    for p in flow.get("ports") or {}:
+        if p not in ports:
+            need.append({"entry": f"flow.ports.{p}", "message": f"{top['cell']} has no port {p} (the flow's ports)"})
     return need
 
 
@@ -623,16 +654,18 @@ def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path
     sides: dict[str, list[str]] = {"N": [], "S": [], "E": [], "W": []}
     power = set(roles)                              # the PDN makes their pins, not the IO placer
     ignored = []
-    for name, p in m["ports"].items():
+    port_from = {}
+    for name, (p, entry) in _ports(flow, m).items():
         if not (isinstance(p, dict) and p.get("side") in sides):
             continue
         if name in power:
-            ignored.append({"entry": f"ports.{name}.side", "value": p["side"],
+            ignored.append({"entry": f"{entry}.side", "value": p["side"],
                             "message": f"the side {p['side']} of supply port {name} is not used: LibreLane's PDN makes "
                                        "the supply pins (on its straps across the core, not on one edge); the pin order "
                                        "places the signal pins only"})
             continue
         sides[p["side"]].append(name)
+        port_from[name] = entry
     pin_cfg = ""
     if any(sides.values()):
         lines = []
@@ -642,7 +675,7 @@ def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path
                 lines += [f"{re.escape(n)}(\\[\\d+\\])?" for n in sides[side]]   # a bus: all its bits
         pin_cfg = "\n".join(lines) + "\n"
         cfg["IO_PIN_ORDER_CFG"] = put("IO_PIN_ORDER_CFG", "dir::pin_order.cfg",
-                                      *[f"ports.{n}" for s in sides.values() for n in s])
+                                      *[port_from[n] for s in sides.values() for n in s])
     if (flow.get("caravel") or {}).get("role") == "macro":
         # caravel_user_project's macros (openlane/user_proj_example): the wrapper's PDN reaches them on met4 / met5
         cfg["VDD_NETS"] = put("VDD_NETS", ["vccd1"], "flow.caravel.role")

@@ -123,6 +123,15 @@ The run's `VERILOG_FILES` are the top's RTL file and the files of the modules it
 settings show them with `dependency.<lib>` among the sources of `VERILOG_FILES`, and a module that two dependencies
 define is what the check lists as missing.
 
+A top cell whose intent is not yours to edit (a dependency's cell, hardened again with its pins where your design needs
+them) takes its port sides from the flow instead: `ports:` in the flow configuration, in the intent's format, is used
+over the intent's sides by the check, the derived settings and the run.
+
+```yaml
+top: {lib: sky130_dig_ip, cell: dig_ram_sp}
+ports: {clk: {side: W}, addr: S, wdata: S, rdata: N}     # a side alone is short for {side: ...}
+```
+
 Before a run the tab lists what is missing (the clock, a side for each port) and the **derived settings**: every
 setting the run passes to LibreLane with the flow or intent entries it comes from. They are derived again for each run
 and kept with it (`config.json`, `pin_order.cfg`, `constraints.json`); change them in the flow or the intent, not in

@@ -25,7 +25,7 @@ Pick a project in the project menu at the top left of Undine.
 | Project | What to look at |
 |---|---|
 | `demo` | the inverter of the tutorial in library `mylib`: its schematic, symbol, testbench `tb_inv` and LVS-clean layout |
-| `sky130_ip` | [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip): library `sky130_ana_ip` (28 analog cells: OTAs, comparators, a bandgap, an LDO, DACs, oscillators, ...) with schematics, layouts, testbenches and specs, and library `sky130_dig_ip` (34 digital cells: an RV32I CPU, APB peripherals, FIFOs, a RAM, ...) with RTL, testbenches and layouts. Each library's **README.md**, the first row when you expand it, says what every cell does and why it is built that way |
+| `sky130_ip` | [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip): library `sky130_ana_ip` (28 analog cells: OTAs, comparators, a bandgap, an LDO, DACs, oscillators, ...) with schematics, layouts, testbenches and specs, plus 12 faster behavioural stand-ins (`<cell>_beh`) for system simulations, and library `sky130_dig_ip` (34 digital cells: an RV32I CPU, APB peripherals, FIFOs, a RAM, ...) with RTL, testbenches and layouts. Each library's **README.md**, the first row when you expand it, says what every cell does and why it is built that way |
 
 Things to try:
 
@@ -74,7 +74,7 @@ Undine の左上のプロジェクトメニューでプロジェクトを選び�
 | プロジェクト | 見どころ |
 |---|---|
 | `demo` | チュートリアルのインバータ(ライブラリ `mylib`)。回路図、シンボル、テストベンチ `tb_inv`、LVS を通るレイアウト |
-| `sky130_ip` | [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip)。ライブラリ `sky130_ana_ip`(アナログ 28 セル: OTA、コンパレータ、バンドギャップ、LDO、DAC、発振器など。回路図、レイアウト、テストベンチ、スペック付き)と、ライブラリ `sky130_dig_ip`(デジタル 34 セル: RV32I CPU、APB 周辺回路、FIFO、RAM など。RTL、テストベンチ、レイアウト付き)。各ライブラリを展開した最初の行の **README.md** に、セルごとの役割と設計の理由が書いてあります |
+| `sky130_ip` | [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip)。ライブラリ `sky130_ana_ip`(アナログ 28 セル: OTA、コンパレータ、バンドギャップ、LDO、DAC、発振器など。回路図、レイアウト、テストベンチ、スペック付き。システムシミュレーション用の高速な振る舞いモデル `<cell>_beh` 12 個も付属)と、ライブラリ `sky130_dig_ip`(デジタル 34 セル: RV32I CPU、APB 周辺回路、FIFO、RAM など。RTL、テストベンチ、レイアウト付き)。各ライブラリを展開した最初の行の **README.md** に、セルごとの役割と設計の理由が書いてあります |
 
 試してみること:
 

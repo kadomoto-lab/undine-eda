@@ -145,12 +145,43 @@ export function IntentPanel({ project, lib, cell, selection, tick, toast, view }
               .map(([name, s]) => `${name} (${s.items.length})`).join(", ") })}</div>
           )}
           {!ro && <AddItem refs={v.refs} selection={selection} onAdd={(item) => edit({ op: "add_item", item })} />}
+          <Instantiated v={v} />
 
           <div className="section">{t("intent:section.notes")}</div>
           <textarea key={it.notes} className="txt" rows={4} disabled={ro} defaultValue={it.notes} placeholder={t("intent:notesPlaceholder")}
             onBlur={(e) => { if (e.target.value !== it.notes) edit({ op: "set_notes", text: e.target.value }); }} />
         </>
       )}
+    </div>
+  );
+}
+
+const INSTANTIATED_SHOWN = 6;
+
+/** What the cells this cell places ask of their integrator (read-only; edited in those cells' intents): their
+ *  integration constraints per instance, with the nets at the ports named, and the stand-ins they declare. */
+function Instantiated({ v }: { v: IntentView }) {
+  const inst = v.instantiated;
+  if (!inst) return null;
+  if (inst.error) return <div className="note warnnote small">{t("intent:instantiated.error", { error: inst.error })}</div>;
+  const rows = inst.integration ?? [];
+  const more = (inst.counts?.integration ?? rows.length) - Math.min(rows.length, INSTANTIATED_SHOWN);
+  return (
+    <div>
+      <div className="section" title={t("intent:instantiated.hint")}>{t("intent:instantiated.title")}</div>
+      {rows.slice(0, INSTANTIATED_SHOWN).map((r) => (
+        <div key={`${r.instance}/${r.cell}/${r.id}`} className="intentitem compact">
+          <span><span className="mono small">{r.instance}</span> <span className="dim small">{r.cell}{r.depth > 1 ? `, ${t("intent:instantiated.inside")}` : ""}</span>{" "}
+            <span className="tag">{t(`intent:strength.${r.strength}`)}</span> {r.text}</span>
+          {r.ports && <span className="dim small mono">{Object.entries(r.ports).map(([p, n]) => `${p}=${n}`).join(" ")}</span>}
+        </div>
+      ))}
+      {more > 0 && <div className="dim small">{t("intent:instantiated.more", { count: more })}</div>}
+      {(inst.stand_ins ?? []).map((s) => (
+        <div key={`${s.cell}/${s.stand_in}`} className="dim small" title={s.accuracy}>
+          {t("intent:instantiated.standin", { cell: s.cell, standin: s.stand_in })}{s.accuracy ? ` (${s.accuracy})` : ""}
+        </div>
+      ))}
     </div>
   );
 }
@@ -187,6 +218,7 @@ function ViewIntent({ v, view, lib, cell, selection, edit, notice }: {
       {!items.length && <div className="dim small">{t("intent:viewEmpty")}</div>}
       {!ro && <AddItem refs={v.refs} selection={selection} kinds={VIEW_KINDS} serveOptions={cellItems}
         onAdd={(item) => edit({ op: "add_item", item, view })} />}
+      {view === "schematic" && <Instantiated v={v} />}
 
       <div className="section row">
         <span className="grow">{t("intent:cellIntent")}</span>

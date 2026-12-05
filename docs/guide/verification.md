@@ -389,6 +389,14 @@ schematic) is called with the original's symbol and its own name. `run_simulatio
   the run, naming the file and the item. The same rule in the intent of a cell with ports (the cell measured, not
   its testbench) is never used, and the intent panel warns about it.
 
+**Declared by the cell.** The cell a model stands in for can name it in its own intent, as a context item with
+`rule: {type: stand_in, cell: adc/sar_logic_ideal, accuracy: "..."}` (see
+[What a cell asks of its integrator](cells.md#what-a-cell-asks-of-its-integrator)). Such a declaration changes no run.
+When a testbench places a cell that declares a stand-in its run does not use, `run_simulation`, `check_specs` and
+`sweep` name it in `stand_ins` (the cell, the model, its accuracy and where it is placed) when the run is slow (still
+going after the call's wait, stopped at its time limit, or longer than a minute) or the call passes `stand_ins: true`;
+pass `substitute` to use it.
+
 The layers add up. The testbench's default comes first, the spec's goes over it, and the call's goes over both. A cell
 mapped to `null` (or `""`) is netlisted as itself. `check_specs(..., substitute={"adc/sar_logic": null})` therefore
 measures the SNDR spec with the transistor-level controller once, to confirm the model.

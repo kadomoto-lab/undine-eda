@@ -26,6 +26,12 @@ Conventions:
   (`POST .../c/{cell}/intent/edit` with `op: replace`), take `"base"`: the `"sha"` their `GET` returned with the text
   edited from. When the file changed since (a git merge, checkout or pull), the save is a 409 instead of undoing that
   change; without `base` it is saved as before.
+- `GET .../c/{cell}/intent` (and each intent edit) returns the intent with its `problems`, `requirements`, `refs` and
+  `instantiated`: what the cells the schematic places ask of their integrator, at any depth
+  (`{integration: [{instance, cell, id, strength, text, why?, ports?: {port: net}, depth, origin}], stand_ins: [{cell,
+  stand_in, accuracy?, id, instances}], counts: {integration, direct, inside}, not_shown?, cut?}`, at most 20
+  constraints; null when they ask nothing; `{error}` when a schematic cannot be read). See
+  [What a cell asks of its integrator](../guide/cells.md#what-a-cell-asks-of-its-integrator).
 - `GET /api/projects` lists a project whose `project.json` cannot be read (a git merge left conflict markers in it)
   as `{"name", "error"}`; opening it is a 400 that says so.
 - Agents can also use the [MCP endpoint](../guide/assistant.md#mcp-external-llm-clients).

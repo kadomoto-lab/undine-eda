@@ -933,6 +933,19 @@ export interface IntentView {
   suggested_supplies: Record<string, "supply" | "ground">;
   undo: { undo: boolean; redo: boolean };
   result?: unknown;
+  // what the cells this cell places ask of their integrator (server/undine/design/integration.py summary): null when
+  // they ask nothing; error when the schematic could not be read
+  instantiated?: IntentInstantiated | null;
+}
+export interface IntentIntegration {
+  instance: string; cell: string; id: string; strength: "must" | "should"; text: string; why?: string;
+  ports?: Record<string, string>; depth: number; origin: string;
+}
+export interface IntentInstantiated {
+  integration?: IntentIntegration[];
+  stand_ins?: { cell: string; stand_in: string; accuracy?: string; id: string; instances: string[]; instances_not_shown?: number }[];
+  counts?: { integration: number; direct: number; inside: number };
+  not_shown?: string; cut?: string; error?: string;
 }
 export type IntentEdit =
   | { op: "add_item"; item: Partial<IntentItem>; view?: string } | { op: "update_item"; id: string; fields: Partial<IntentItem> }

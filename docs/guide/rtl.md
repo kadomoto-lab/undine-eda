@@ -22,7 +22,8 @@ reverted, as created schematics do.
 ## Lint
 
 **Lint** runs Verilator (`--lint-only -Wall`) with this cell as the top module. The library's other RTL files are
-sources too, so a cell that instantiates another one resolves it. Errors and warnings are listed with file and line;
+sources too, so a cell that instantiates another one resolves it. A module that the library does not define is taken
+from the project's dependencies ([Modules of a dependency](#modules-of-a-dependency)). Errors and warnings are listed with file and line;
 clicking one in this cell's file goes to its line and column. In the editor, problems are underlined where Verilator
 points (coral for errors, sand for warnings), the gutter marks their lines, and hovering shows the message. Saving lints
 again.
@@ -41,6 +42,39 @@ blocks, reports with `$display`, checks with `$error` / assertions, ends with `$
 Each run is a job in the project (`runs/<id>/`) with a copy of the sources it simulated, the log and `wave.vcd`.
 The panel lists earlier runs of the chosen testbench.
 
+### Modules of a dependency
+
+Your RTL can instantiate modules from a [dependency](libraries.md#dependencies)'s library, for example the
+`dig_apb_uart` of an installed `sky130_dig_ip` in your own `soc_top`. Lint, Simulate and LibreLane find them there:
+
+- Undine starts at the top cell (the testbench, for Simulate) and follows the modules each file instantiates. A module
+  your library defines is your library's. One it does not define is looked up in the project's dependency libraries
+  (`.undine/deps/<lib>/`, as `undine.lock` installs them). A module that a dependency's file instantiates is looked up
+  in that dependency's library first, then in yours: a module of your library with that name stands for one the
+  dependency expects you to give, and is not taken from another dependency.
+- Modules, interfaces, programs, user-defined primitives and checkers all count as definitions.
+- Only the files of the modules the top needs are read, and the files that those need in turn. The dependency's other
+  cells are not read, and its files are never changed.
+- Your library's own RTL files are all read, as before.
+- A simulation or LibreLane run keeps a copy of each dependency file it read under `src/deps/<lib>/`. The lint result
+  and the job list them under `dependencies`.
+
+One case is refused before anything runs, with a message that names the module and the files:
+
+- **A module in two dependencies.** Your RTL instantiates `dig_sync2`, and two dependency libraries define it:
+  `module dig_sync2 (core/top/top.sv instantiates it) is defined in more than one dependency library: sky130_dig_ip
+  (...), other_ip (...)`. Remove one of the dependencies, or copy the module you mean into your library under another
+  name. The same holds when a file taken from a dependency defines a module that your library defines too.
+
+A **module defined nowhere** is no refusal: Verilator reports it (`Cannot find module`) as it does in a project
+without dependencies. When the project has dependencies, Lint adds a warning that says where Undine looked
+(`module nowhere (core/top/top.sv instantiates it) is defined in no library: looked in core, sky130_dig_ip`), and the
+lint result and the simulation job list it under `unresolved`. Add the library that defines it as a dependency, or
+write the module. A dependency's cell that has a schematic and no RTL is named as such: give it an RTL model in your
+library. The PDK's standard cells and your schematic cells are not counted as missing, and neither is an instance
+inside an `` `ifdef `` region, or one in a file with an `` `include `` (it can define modules). A LibreLane run
+leaves a missing module to LibreLane, since it can be a macro that the flow's variables give.
+
 ### RTL from a dependency
 
 Verilator turns `$c(...)` and `` `systemc_* `` blocks into C++ that runs in the simulation, `$system(...)` runs a
@@ -48,15 +82,20 @@ shell, a DPI import calls C, and `` `include ``, `$fopen`, `$dumpfile`, `$readme
 [dependency](libraries.md#dependencies)'s library, Undine refuses these until a person
 [trusts the dependency](libraries.md#trusting-a-dependencys-code): **Simulate** refuses a library with any of them
 (and with `` `define `` bodies that build them, or a path that is absolute or has a `..` or `~`); **Lint**, which
-compiles nothing, refuses only such `` `include `` paths. Every RTL file of the dependency is read, also in folders.
-The refusal names each file and line:
+compiles nothing, refuses only such `` `include `` paths. For a top cell in the dependency, every RTL file of the
+dependency is read, also in folders. For a top cell of your own library that uses
+[modules of a dependency](#modules-of-a-dependency), only the dependency files it takes are read. An `` `include ``
+in them whose path leaves the sources (absolute, `..`, `~`) is refused like any other; a relative one is not looked
+for in the dependency's folders (Verilator reports that it cannot find the file), so nothing else of the dependency
+is compiled. The refusal names each file and line:
 
 ```
 analog_ip/ctrl/ctrl.sv (dependency analog_ip 1.2.0, not trusted): line 12: initial $c("init_model();"); a person can trust analog_ip@1.2.0 in this project (undine lib trust demo analog_ip, or Trust... in Undine); an agent cannot
 ```
 
 The panel shows it with **Trust...**, which opens the trust dialog; trusting runs the RTL as it is, so read what the
-dialog lists first. Your own libraries' RTL is not checked.
+dialog lists first. Your own libraries' RTL is not checked. LibreLane applies the same rule to the dependency files a
+flow takes.
 
 ### Gate-level netlists of standard-cell schematics
 
@@ -77,6 +116,12 @@ cell, the clock port and period (or *none* for a combinational design), the core
 variables, passed as they are. The cell's **design intent** supplies the rest: port sides become LibreLane's pin
 order file (*let the tool decide* leaves a port to the placer), and supply / ground nets become `VDD_NETS` /
 `GND_NETS`.
+
+The run's `VERILOG_FILES` are the top's RTL file and the files of the modules it instantiates, without testbenches
+(`tb_*`, `*_tb`). Modules from a dependency are taken as Lint takes them
+([Modules of a dependency](#modules-of-a-dependency)) and copied into the run under `src/deps/<lib>/`. The derived
+settings show them with `dependency.<lib>` among the sources of `VERILOG_FILES`, and a module that two dependencies
+define is what the check lists as missing.
 
 Before a run the tab lists what is missing (the clock, a side for each port) and the **derived settings**: every
 setting the run passes to LibreLane with the flow or intent entries it comes from. They are derived again for each run
@@ -182,6 +227,11 @@ caravel:
   `openlane/user_project_wrapper` and `verilog/rtl` are all it reads.
 - Its RTL is the `user_project_wrapper` cell's rtl view. Start from the template's `verilog/rtl/user_project_wrapper.v`
   and instantiate your macro under the instance name the flow gives it.
+- The run reads only the wrapper's file, not your library's other RTL, and no dependency RTL. The wrapper is only
+  elaborated and has no standard-cell rows, so it holds the macros and the wires between them. A module from a
+  dependency that the wrapper instantiates and that is no macro (glue logic) is what the check lists as missing:
+  harden it, or logic around it, in a macro flow and place that macro. A macro's module is never read as RTL, even
+  when a dependency defines it (a dependency's cell hardened in your project).
 - Each macro comes from the latest successful run of its flow. The run copies the macro's views into
   `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets).
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.
@@ -193,7 +243,8 @@ Undine's own build of a counter macro into the wrapper passes LibreLane's Magic 
 
 The agent reads and writes RTL in its proposals: `get_rtl`, `write_rtl` (the whole file; the result includes the lint),
 `lint_rtl`, and `run_rtl_sim` (the testbench's output, errors, finish and the last changes of each dumped signal), and
-`create_cell` with views `[rtl]`. As for schematics, it works from the cell's design intent: an RTL cell's intent refers
+`create_cell` with views `[rtl]`. The lint result, the simulation and `check_flow` list the dependency files they read
+(`dependencies`). As for schematics, it works from the cell's design intent: an RTL cell's intent refers
 to the ports of its module. A dependency's RTL that the trust rule refuses is refused for the agent too; it reports
 the refusal and asks you, since only a person can trust a dependency.
 

@@ -2,6 +2,10 @@
 
 A cell's RTL is `<cell>.sv` (or `.v`) in the cell's folder, `libs/<lib>/<cell>/<cell>.sv`. The file defines the module named like the cell; other modules
 in it are fine. The other cells' RTL files of the library are sources of every lint and simulation.
+A module the library does not define is taken from the project's dependency libraries (only the files the top needs,
+listed as `dependencies` in the result); a module two dependencies define is refused with what to do, one defined
+nowhere is left to Verilator's error and listed under `unresolved`. A Caravel wrapper takes no dependency RTL: a
+dependency module in it that is no macro is a missing entry of check_flow (put it in a macro flow).
 
 ## Read and write
 

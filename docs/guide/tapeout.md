@@ -129,7 +129,9 @@ The layout is the user project wrapper of Caravel on sky130A or sky130B. Choose 
 - Nothing lies beyond the outer edge of the power rings, (-43.63, -38.27) to (2963.25, 3557.95) um.
 - **XOR of the wrapper's edge:** what lies outside the user area (the pin stubs and the power rings) must be identical to
   Caravel's empty wrapper. As in cf-precheck, Undine leaves out labels and treats pin shapes as their drawn layer. It
-  also erases met5 on the left and right and met4 at the top and bottom, so straps may run into the rings.
+  also erases met5 on the left and right and met4 at the top and bottom, so straps may run into the rings. Like
+  Magic's erase in cf-precheck, that takes the vias on the erased metal too: via4 at the sides, via3 and via4 at the
+  top and bottom.
 
     Undine does not ship Caravel's files, so the XOR needs one. Download
     `gds/user_project_wrapper_empty.gds.gz` (or the analog one) from

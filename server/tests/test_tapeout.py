@@ -380,6 +380,20 @@ def test_chipfoundry_checks_and_the_edge_xor():
     assert cf(wrapper())["cf_xor"] == "manual"                                            # without the golden file
     strap = lambda l, t: t.shapes(l.layer(72, 20)).insert(kdb.DBox(-30, 200, 2950, 203.1))  # met5 strap into the side rings
     assert cf(wrapper(edge=strap), golden=golden)["cf_xor"] == "pass"
+    # Magic's `erase metal5` / `erase metal4` in erase_box.tcl also takes the contacts on that metal: the via4 where
+    # a met5 strap meets a side ring, and via3 / via4 under a met4 strap at the top / bottom; a via3 at a side stays
+    def vias(l, t, v3_side=False):
+        t.shapes(l.layer(72, 20)).insert(kdb.DBox(-30, 200, 2950, 203.1))
+        t.shapes(l.layer(71, 44)).insert(kdb.DBox(-9.5, 201, -8.7, 201.8))                   # strap to the met4 side ring
+        t.shapes(l.layer(71, 20)).insert(kdb.DBox(300, -30, 303.1, 3550))                    # a met4 strap into both ends
+        t.shapes(l.layer(71, 44)).insert(kdb.DBox(301, -4, 301.8, -3.2))                     # to the met5 bottom ring
+        t.shapes(l.layer(70, 44)).insert(kdb.DBox(301, 3531, 301.2, 3531.2))                  # a via3 under it at the top
+        if v3_side:
+            t.shapes(l.layer(70, 44)).insert(kdb.DBox(-9.5, 1000.2, -9.3, 1000.4))           # met3 stub to the side ring
+    assert cf(wrapper(edge=vias), golden=golden)["cf_xor"] == "pass"
+    side = next(c for c in tapeout.run_checks(wrapper(edge=lambda l, t: vias(l, t, True)), "user_project_wrapper", PDK,
+                                              "chipfoundry-caravel", {"wrapper": "digital"}, golden) if c["id"] == "cf_xor")
+    assert side["status"] == "fail" and "70/44: 1" in side["detail"] and "71/44" not in side["detail"]
     moved = lambda l, t: t.shapes(l.layer(69, 20)).insert(kdb.DBox(200, -4.8, 200.56, 2.4))
     r = tapeout.run_checks(wrapper(edge=moved), "user_project_wrapper", PDK, "chipfoundry-caravel", {"wrapper": "digital"}, golden)
     x = next(c for c in r if c["id"] == "cf_xor")

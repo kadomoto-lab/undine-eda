@@ -780,9 +780,13 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
             **({"pnl": [rel(views["pnl"])]} if views["pnl"] else {}),
             "spef": {f"{c}_*": [f"dir::{dest}/spef_{c}_{p.name}"] for c, p in views["spef"].items()},
             "instances": {}})
-        typ = next((c for c in views["lib"] if c.startswith("nom_tt")), next(iter(views["lib"]), None))
-        if typ:                                        # one timing view for every corner, as the template's example does
-            entry["lib"] = {"*": f"dir::{dest}/lib_{typ}_{views['lib'][typ].name}"}
+        if len(views["lib"]) > 1:
+            # each corner the macro was signed off at its own timing view (LibreLane takes every key that matches a
+            # corner, so no "*" beside them): the wrapper's ss corners time the macro as it is at ss, not at tt
+            entry["lib"] = {c: f"dir::{dest}/lib_{c}_{p.name}" for c, p in views["lib"].items()}
+        elif views["lib"]:                             # one view only: for every corner, as the template's example does
+            (c, p), = views["lib"].items()
+            entry["lib"] = {"*": f"dir::{dest}/lib_{c}_{p.name}"}
         entry["instances"][m["instance"]] = {"location": m["location"], "orientation": m["orientation"]}
         # "<instance> <supply net> <ground net> <supply pin> <ground pin>": the macro's pins carry the nets' names
         nets = m["power"].split()

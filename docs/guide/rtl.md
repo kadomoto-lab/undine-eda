@@ -260,7 +260,9 @@ caravel:
   harden it, or logic around it, in a macro flow and place that macro. A macro's module is never read as RTL, even
   when a dependency defines it (a dependency's cell hardened in your project).
 - Each macro comes from the latest successful run of its flow. The run copies the macro's views into
-  `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets).
+  `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets). The
+  wrapper's timing analysis reads the macro's timing view of each corner (`max_ss_100C_1v60` at that corner, not the
+  typical one at every corner); a run with one view only uses it at every corner.
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.
 
 Undine's own build of a counter macro into the wrapper passes LibreLane's Magic / KLayout DRC and LVS, and the

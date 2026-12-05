@@ -194,7 +194,9 @@ def test_caravel_macro_and_wrapper_flows(tmp_path):
     assert cfg["VERILOG_FILES"] == [str(tpl / "verilog/rtl/defines.v"), "dir::src/user_project_wrapper.v"]    # not the macro's RTL
     m = cfg["MACROS"]["counter"]
     assert m["instances"] == {"mprj": {"location": [60.0, 15.0], "orientation": "N"}} and m["gds"] == ["dir::macros/counter/counter.gds"]
-    assert m["lib"] == {"*": "dir::macros/counter/lib_nom_tt_025C_1v80_counter__nom_tt_025C_1v80.lib"} and "nom_*" in m["spef"]
+    assert m["lib"] == {"max_ss_100C_1v60": "dir::macros/counter/lib_max_ss_100C_1v60_counter__max_ss_100C_1v60.lib",
+                        "nom_tt_025C_1v80": "dir::macros/counter/lib_nom_tt_025C_1v80_counter__nom_tt_025C_1v80.lib"}
+    assert "nom_*" in m["spef"]                       # each corner its own timing view, none for all of them
     assert m["pnl"] == ["dir::macros/counter/counter.pnl.v"]                     # the wrapper's lint sees the power pins
     assert cfg["PDN_MACRO_CONNECTIONS"] == ["mprj vccd1 vssd1 vccd1 vssd1"]
     assert {rel for _, rel in d["copies"]} >= {"macros/counter/counter.gds", "macros/counter/counter.nl.v"}

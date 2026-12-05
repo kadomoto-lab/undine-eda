@@ -36,7 +36,7 @@ from undine.schematics import schematic, xschem, symbolcheck, symbolsync, netlis
 from undine.layouts import layoutstore, sdl
 from undine.simulation import modellib, sim
 from undine import tools
-from undine.design import gatelevel, intent as intentmod, readme as readmemod, rtl, librelane
+from undine.design import gatelevel, integration, intent as intentmod, readme as readmemod, rtl, librelane
 from undine.layouts.layout import CellClash, LayoutDB
 from undine.pdks.pdk import Pdk, default_pdk_roots, discover
 from undine.store.project import NAME_RE, Project, ProjectStore, check_name, import_layout, pick_pdk
@@ -1154,6 +1154,35 @@ class Server:
             out["measures"] = self._testbench_measures(project, lib, model)
         return out
 
+    def stand_in_problems(self, project: str, lib: str, cell: str, model: dict) -> dict[str, str | None]:
+        """{stand-in (lib/cell): why it cannot stand in for `lib/cell` (no such cell, other pins or another order:
+        what a run's substitute would refuse, standins), or None} of the stand-ins the cell's intent `model` declares
+        (intent.validate's stand_ins)."""
+        named = sorted({it["rule"]["cell"] for _, it in intentmod.all_items(intentmod.normalize(model))
+                        if isinstance(it.get("rule"), dict) and it["rule"].get("type") == "stand_in"
+                        and isinstance(it["rule"].get("cell"), str) and intentmod.LIB_CELL.match(it["rule"]["cell"])})
+        if not named:
+            return {}
+        prj = self.project(project)
+        res = xschem.SymbolResolver(prj.symbol_paths())
+        out: dict[str, str | None] = {}
+        for new in named:
+            try:
+                self.standins(prj, res, {f"{lib}/{cell}": new})
+                out[new] = None
+            except ValueError as e:
+                out[new] = f"the stand-in cannot replace {lib}/{cell} in a run: {e}"
+        return out
+
+    def instantiated(self, project: str, lib: str, cell: str) -> dict | None:
+        """The integration constraints and stand-ins of the cells `lib/cell`'s schematic places, at any depth
+        (integration.collect); None for a cell without a schematic."""
+        prj = self.project(project)
+        sch = prj.library(lib).cell_path(cell, ".sch")
+        if not sch.is_file():
+            return None
+        return integration.collect(prj, xschem.SymbolResolver(prj.symbol_paths()), sch, cell)
+
     def _testbench_measures(self, project: str, lib: str, model: dict) -> dict[str, dict]:
         """{testbench as a spec names it: the measures its schematic's code blocks give (intentmod.testbench_measures)}
         of the spectral specs without a spectrum."""
@@ -1188,13 +1217,24 @@ class Server:
         return {"instances": [d.name for d in conn.devices], "nets": [n for n in conn.nets if not n.startswith("net")],
                 "ports": [p[0] if isinstance(p, (tuple, list)) else p for p in conn.ports], "cells": cells}
 
-    def intent_view(self, project: str, lib: str, cell: str) -> dict:
+    def intent_view(self, project: str, lib: str, cell: str, instantiated: bool = True) -> dict:
+        """The cell's intent, its problems and what each flow step misses, and with `instantiated` the integration
+        constraints and stand-ins of the cells it places (integration.summary; None when it places none that has any,
+        or has no schematic)."""
         ed = self.intent_editor(project, lib, cell)
         model = ed.model()
         refs = self.design_refs(project, lib, cell, model)
         yaml_text = _intent_yaml(model)
-        return {"intent": model, "yaml": yaml_text, "sha": oplog.sha(yaml_text),
-                "problems": intentmod.validate(model, refs), "requirements": intentmod.requirements(model, refs),
+        inst = None
+        if instantiated:
+            try:
+                found = self.instantiated(project, lib, cell)
+                inst = integration.summary(found) if found and (found["integration"] or found["stand_ins"]) else None
+            except Exception as e:      # a schematic that cannot be read must not hide the intent
+                inst = {"error": str(e)}
+        return {"intent": model, "yaml": yaml_text, "sha": oplog.sha(yaml_text), "instantiated": inst,
+                "problems": intentmod.validate(model, refs, self.stand_in_problems(project, lib, cell, model)),
+                "requirements": intentmod.requirements(model, refs),
                 "steps": intentmod.STEPS, "refs": refs, "suggested_supplies": intentmod.suggested_supplies(refs) if refs else {},
                 "undo": ed.can_undo_redo(), "readonly": self.project(project).library(lib).readonly or project.endswith("~base")}
 

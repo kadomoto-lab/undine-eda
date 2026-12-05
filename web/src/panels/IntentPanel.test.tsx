@@ -39,3 +39,28 @@ describe("an intent item's requests", () => {
     expect(screen.getByText("その後 2026-11-03:「also at -40 C」(alice)")).toBeTruthy();
   });
 });
+
+describe("the cells placed here", () => {
+  it("lists their integration constraints per instance, with the nets at the ports, and their stand-ins", async () => {
+    vi.mocked(api.intent).mockResolvedValue({ ...view, instantiated: {
+      integration: [{ instance: "xp", cell: "pll/ana_pfd", id: "c1", strength: "must", text: "flush before use",
+        ports: { UP: "up", DN: "dn" }, depth: 1, origin: "dep" },
+      { instance: "xs.x1", cell: "l/div", id: "c1", strength: "should", text: "low impedance", depth: 2, origin: "project" }],
+      stand_ins: [{ cell: "pll/ana_pfd", stand_in: "pll/ana_pfd_beh", accuracy: "ideal edges", id: "x1", instances: ["xp"] }],
+      counts: { integration: 9, direct: 1, inside: 8 } } });
+    render(<IntentPanel project="p" lib="l" cell="top" selection={[]} tick={0} toast={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.getByText(t("intent:instantiated.title"))).toBeTruthy();
+    expect(screen.getByText("flush before use")).toBeTruthy();
+    expect(screen.getByText("UP=up DN=dn")).toBeTruthy();
+    expect(screen.getByText("l/div, inside")).toBeTruthy();
+    expect(screen.getByText(t("intent:instantiated.more", { count: 7 }))).toBeTruthy();
+    expect(screen.getByText(/Stand-in for pll\/ana_pfd: pll\/ana_pfd_beh \(ideal edges\)/)).toBeTruthy();
+  });
+
+  it("shows nothing when the placed cells ask nothing", async () => {
+    render(<IntentPanel project="p" lib="l" cell="top" selection={[]} tick={0} toast={vi.fn()} />);
+    await act(async () => {});
+    expect(screen.queryByText(t("intent:instantiated.title"))).toBeNull();
+  });
+});

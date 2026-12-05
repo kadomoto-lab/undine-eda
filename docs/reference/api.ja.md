@@ -21,6 +21,11 @@ UI が行うことはすべて Design API への HTTP 呼び出しです。ス�
 - テキスト全体を送り返すビュー、RTL(`POST .../c/{cell}/rtl` の `op: save`)と設計の意図の YAML(`POST .../c/{cell}/intent/edit` の `op: replace`)は、
   `"base"` を受け取ります。編集のもとにしたテキストと一緒に `GET` が返した `"sha"` です。その後にファイルが変わっていれば(git の merge、checkout、pull)、
   その変更を元に戻してしまう代わりに 409 になります。`base` がなければ、これまでどおり保存します。
+- `GET .../c/{cell}/intent`(と意図の各編集)は、意図と、その `problems`、`requirements`、`refs`、`instantiated` を返します。
+  `instantiated` は、回路図が配置するセルが、どの深さでも、使う側に求めることです
+  (`{integration: [{instance, cell, id, strength, text, why?, ports?: {port: net}, depth, origin}], stand_ins: [{cell,
+  stand_in, accuracy?, id, instances}], counts: {integration, direct, inside}, not_shown?, cut?}`。制約は最大 20 件。
+  何も求めなければ null、回路図を読めなければ `{error}`)。[セルが使う側に求めること](../guide/cells.md#what-a-cell-asks-of-its-integrator) を参照してください。
 - `GET /api/projects` は、`project.json` を読めないプロジェクト(git のマージが衝突の印を残した)を `{"name", "error"}` として一覧に入れます。開くと、その理由を示す 400 になります。
 - レイアウトの配置の `rot`(`POST .../layout/{cell}/place`、`/pcell`、`/place-from`)は、KLayout と同じく反時計回りの 4 分の 1 回転の数で、
   0 から 3 です。それ以外(90 のような度数)は 422 で、4 で割った余りとして読むことはありません。エージェントのツール

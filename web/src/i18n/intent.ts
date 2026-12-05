@@ -88,6 +88,12 @@ export const en = {
   openCellPage: "Edit on the cell page",
   servedHere: "served by this view",
   cellEmpty: "No cell intent yet.",
+  "instantiated.title": "Asked by the cells placed here",
+  "instantiated.hint": "Integration constraints of the cells this schematic places, directly or inside them, with the nets at the ports they name; edited in those cells' intents.",
+  "instantiated.inside": "inside",
+  "instantiated.more": "{{count}} more: ask the agent, or get_intent with instantiated: all",
+  "instantiated.standin": "Stand-in for {{cell}}: {{standin}}",
+  "instantiated.error": "The placed cells could not be read: {{error}}",
 } as const;
 
 export const ja = {
@@ -180,4 +186,10 @@ export const ja = {
   openCellPage: "セルのページで編集",
   servedHere: "このビューが応えている",
   cellEmpty: "セルの意図はまだありません。",
+  "instantiated.title": "配置したセルからの要求",
+  "instantiated.hint": "この回路図が配置するセル(直接、またはその中)の統合制約と、それが挙げるポートにつながるネット。各セルの意図で編集します。",
+  "instantiated.inside": "内部",
+  "instantiated.more": "ほか {{count}} 件: エージェントに尋ねるか、get_intent に instantiated: all",
+  "instantiated.standin": "{{cell}} の代役: {{standin}}",
+  "instantiated.error": "配置したセルを読めませんでした: {{error}}",
 } as const;

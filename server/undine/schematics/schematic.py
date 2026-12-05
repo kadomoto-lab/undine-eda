@@ -521,25 +521,40 @@ def pins_differ(a: list[str], b: list[str]) -> str | None:
 _LVS_PREFIX = {"nmos": "M", "pmos": "M", "npn": "Q", "pnp": "Q", "diode": "D"}
 
 
+_SPICE_TOKEN = re.compile(r"""(?:[^\s{'"]|\{[^}]*\}|'[^']*'|"[^"]*")+""")
+_SPICE_VALUE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?[a-z]*$", re.I)
+
+
+def spice_tokens(line: str) -> list[str]:
+    """A netlist line's tokens; an expression in {} or quotes is one token even when it contains spaces."""
+    return _SPICE_TOKEN.findall(line)
+
+
+def _is_value(x: str) -> bool:
+    return bool(_SPICE_VALUE.match(x)) or x[:1] in "{'\""
+
+
 def element_nodes(t: list[str]) -> int:
-    """How many of a primitive element's tokens (after its name `t[0]`) are nodes. M: 4 (d g s b), J: 3. R, C, L, D
-    and Q have no fixed count: their nodes are every token before the parameters (x=...) but the last, which is the
-    value or the model (R1 a b 10k, R1 a b VSS sky130_fd_pr__res_xhigh_po_1p41 L=.., Q1 c b e [s] model); at least 2
-    (Q: 3), so R1 a b r=1k keeps both. Every other element: 2."""
+    """How many of a primitive element's tokens (after its name `t[0]`) are nodes. M: 4 (d g s b), J: 3, D, L and
+    every other element: 2. R and C have a third node (a 3-terminal poly resistor's or a MIM cap's bulk: R1 a b VSS
+    sky130_fd_pr__res_xhigh_po_1p41 L=..) only when the two positional tokens after a b are both names, not a value
+    (R1 a b 1k rmod keeps 2). Q: the tokens before the model, 3 or 4 (Q1 c b e [s] model [area])."""
     kind = t[0][:1].upper()
     if kind == "M":
         return 4
     if kind == "J":
         return 3
-    if kind not in "RCLDQ":
+    if kind not in "RCQ":
         return 2
-    least = 3 if kind == "Q" else 2
-    args = 0
+    pos = []
     for x in t[1:]:
         if "=" in x:
             break
-        args += 1
-    return max(least, args - 1) if args > least else args
+        pos.append(x)
+    if kind == "Q":
+        model = len(pos) - 2 if len(pos) > 4 and _is_value(pos[-1]) else len(pos) - 1
+        return min(4, max(3, model))
+    return 3 if len(pos) >= 4 and not _is_value(pos[2]) and not _is_value(pos[3]) else 2
 
 
 def flatten_spice(text: str, top: str) -> str:
@@ -566,7 +581,7 @@ def flatten_spice(text: str, top: str) -> str:
     def expand(name: str, nets: dict[str, str], prefix: str, stack: tuple[str, ...]) -> list[str]:
         out = []
         for ln in subs[name][1]:
-            t = ln.split()
+            t = spice_tokens(ln)
             if t[0][:1].lower() == "x":
                 args = [x for x in t[1:] if "=" not in x]
                 callee = args[-1]

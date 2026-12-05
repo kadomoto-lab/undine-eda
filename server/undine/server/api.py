@@ -4326,6 +4326,25 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         except Exception as e:
             raise _err(e)
 
+    @app.post("/api/p/{project}/l/{lib}/tapeout/{cell}/floorplan")
+    def tapeout_floorplan(project: str, lib: str, cell: str, req: dict | None = None):
+        """A Tiny Tapeout tile's floorplan check (tt_floorplan): area, gaps, pin sides, pitches, channels."""
+        from undine.agents import tt_tools
+        try:
+            return tt_tools.floorplan_report(srv, project, lib, cell, dict(req or {}))
+        except Exception as e:
+            raise _err(e)
+
+    @app.post("/api/p/{project}/l/{lib}/tapeout/{cell}/connectivity")
+    def tapeout_connectivity(project: str, lib: str, cell: str, req: dict | None = None):
+        """A Tiny Tapeout tile's metal connectivity (tt_connectivity): supplies on the stripes, opens and shorts
+        against the schematic."""
+        from undine.agents import tt_tools
+        try:
+            return tt_tools.connectivity_report(srv, project, lib, cell, dict(req or {}))
+        except Exception as e:
+            raise _err(e)
+
     @app.post("/api/p/{project}/l/{lib}/tapeout/{cell}/suite")
     def tapeout_suite(project: str, lib: str, cell: str, req: SuiteReq | None = None):
         """Starts the sign-off checks together (Server.suite). With `reuse` (the default), a check that already ran on

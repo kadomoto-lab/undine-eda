@@ -39,3 +39,30 @@ In each editor (schematic, symbol, RTL, layout), the **Intent** tab shows that v
 choose the cell items they serve, next to the cell intent, read-only, with the items this view serves marked;
 *Edit on the cell page* opens the cell intent. A view constraint that serves no cell item is reported, so every
 constraint keeps its reason. The file format is in the [design document](../design/intent.md).
+
+## What a cell asks of its integrator
+
+Some requirements of a cell are for whoever places it, not for its own design: a phase detector without reset has to be
+flushed with one edge on each input before its outputs mean anything. The cell's intent says so with a constraint whose
+rule is `integration`, optionally naming the ports it concerns:
+
+```yaml
+- {id: c4, kind: constraint, strength: must, rule: {type: integration, ports: [UP, DN, REF, FB]},
+   text: "has no reset: before using UP/DN after the loop was open or at power-up, flush it with one REF and one FB edge together"}
+- {id: x2, kind: context, text: Behavioural model for long transients,
+   rule: {type: stand_in, cell: pll/ana_pfd_beh, accuracy: "ideal edges; UP/DN widths within 5 % at tt (checked on s1, s2)"}}
+```
+
+The second item declares a **stand-in**: a behavioural model of the cell with the same pins in the same order, and
+what it models and how close it is (`accuracy`). The intent reports a stand-in that does not exist or whose pins differ,
+as a run's `substitute` would refuse it.
+
+The intent of a cell that places such cells (its own libraries' or a dependency's) shows them where you work: on the
+cell page and in the schematic's **Intent** tab, *Asked by the cells placed here* lists the integration constraints per
+instance with the nets at the named ports (`xp  pll/ana_pfd  must  has no reset ...  UP=up DN=dn`), also of cells
+placed inside other cells (`xs.x1`, *inside*), and the stand-ins. A net is one of the cell you are designing: a port
+of a cell placed inside `xs` that is wired to a pin of `xs` shows the net at `xs`, and a net inside `xs` that reaches
+none of its pins is named by its path (`xs.n1`). A port is named as the symbol's pin is, with its bus range (`D[3:0]`,
+not `D`). A stand-in that a run would refuse is marked as not usable and never offered. The agent gets the same list in its design context
+and in `get_intent` (`instantiated`: a summary; `instantiated: all` for all of it). A stand-in is never used by
+itself: a run uses it only when given `substitute` (see [Stand-ins](verification.md#stand-ins)).

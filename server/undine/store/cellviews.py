@@ -87,7 +87,7 @@ def overview(srv, project: str, lib: str, cell: str) -> dict:
     library = prj.library(lib)
     entry = next((c for c in library.cells() if c["name"] == cell), None)
     present = set(entry["views"]) if entry else set()
-    iv = srv.intent_view(project, lib, cell)
+    iv = srv.intent_view(project, lib, cell, instantiated=False)
     model = iv["intent"]
     m = intent.normalize(model)
     jobs = srv.jobs.list(prj.path)

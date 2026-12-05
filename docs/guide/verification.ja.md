@@ -342,6 +342,12 @@ run_simulation(lib="adc", cell="tb_adc_fft", substitute={"adc/sar_logic": "adc/s
   `substitute_warnings` で知らせます(代役は読まれていません)。substitute の rule 自体が壊れている場合は、ファイルと項目を示して実行を拒否します。
   同じ rule をポートのあるセル(テストベンチではなく、測られるセル)の意図に書いても使われず、意図パネルが警告します。
 
+**セルによる宣言。** モデルが代わりを務めるセルは、自分の意図の背景の項目 `rule: {type: stand_in, cell: adc/sar_logic_ideal, accuracy: "..."}` で
+それを挙げられます([セルが使う側に求めること](cells.md#what-a-cell-asks-of-its-integrator) を参照)。この宣言はどの実行も変えません。
+テストベンチが、実行で使っていない代役を宣言するセルを配置している場合、実行が遅いとき(呼び出しの待ち時間を過ぎてもまだ動いている、
+時間制限で止まった、1 分より長くかかった)か、呼び出しが `stand_ins: true` を渡したとき、`run_simulation`、`check_specs`、`sweep` は
+それを `stand_ins` に挙げます(セル、モデル、その精度、配置されている場所)。使うには `substitute` を渡します。
+
 指定は重なります。テストベンチの既定が先にあり、仕様の指定がその上、呼び出しの指定がさらにその上です。`null`(または `""`)を
 対応させたセルは、そのセル自身としてネットリストにします。たとえば `check_specs(..., substitute={"adc/sar_logic": null})` は、SNDR の仕様を
 一度トランジスタレベルのコントローラで測り、モデルを確かめます。

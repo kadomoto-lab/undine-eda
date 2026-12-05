@@ -1156,7 +1156,10 @@ export const api = {
   checkFlow: (p: string, name: string) => req<FlowCheck>(`${P(p)}/flows/${enc(name)}/check`),
   runFlow: (p: string, name: string) => req<JobStatus>(`${P(p)}/flows/${enc(name)}/run`, {}),
   librelaneResult: (p: string, job: string) => req<LibreLaneResult>(`${P(p)}/jobs/${enc(job)}/librelane`),
-  importGds: (p: string, job: string) => req<{ new_cells: string[]; top: string }>(`${P(p)}/jobs/${enc(job)}/import-gds`, {}),
+  // 409 cell_clash (params.cells): the library has those cells with other content (an earlier run's); `replace` names
+  // the cells that become the file's
+  importGds: (p: string, job: string, replace?: string[]) =>
+    req<{ new_cells: string[]; top: string }>(`${P(p)}/jobs/${enc(job)}/import-gds`, replace ? { replace } : {}),
   rtl: (p: string, l: string, c: string) => req<RtlInfo>(`${L(p, l)}/c/${enc(c)}/rtl`),
   // save: `base` is the "sha" of the text it was edited from; a file that moved on since (git) refuses with 409
   rtlEdit: (p: string, l: string, c: string, op: "save" | "undo" | "redo", text = "", base?: string) =>

@@ -301,7 +301,8 @@ Undine は `git init` を実行し、`.gitignore` と `.gitattributes` を加え
 - **既存のセル:** ライブラリのインポートのボタン(**既存セルをインポート**)。Xschem の `.sch` か `.sym`、または `.gds`、`.oas`、
   `.oasis` のレイアウトを、サーバー上のパスから取り込みます。パスは、既定ではホームディレクトリの中になければなりません
   (`serve --import-root DIR` でほかのディレクトリも許可できます。[コマンドラインと設定](../reference/cli.ja.md#command-line) を参照)。
-  レイアウトはコマンドラインからも取り込めます:
+  ライブラリにほかの内容で既にあるレイアウトのセルは、要求が `replace` で名指ししなければ(コマンドラインでは `--replace CELL`)
+  拒否し、何も取り込みません。名指ししたセルはファイルのものになります。レイアウトはコマンドラインからも取り込めます:
 
     ```sh
     pixi run python -m undine import demo mylib chip.gds

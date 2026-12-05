@@ -28,6 +28,13 @@ Conventions:
   change; without `base` it is saved as before.
 - `GET /api/projects` lists a project whose `project.json` cannot be read (a git merge left conflict markers in it)
   as `{"name", "error"}`; opening it is a 400 that says so.
+- A layout placement's `rot` (`POST .../layout/{cell}/place`, `/pcell`, `/place-from`) counts quarter turns
+  counter-clockwise, 0 to 3, as KLayout does; anything else (degrees such as 90) is a 422, never read modulo 4. The
+  agent tools (`place_cell`, `place_pcell`, ...) take degrees, 0, 90, 180 or 270.
+- `POST .../l/{lib}/import` of a layout, and `POST .../jobs/{job}/import-gds` of a LibreLane run's GDS, refuse a cell
+  the library has with other content than the file's (409 `cell_clash`, with `cells`; nothing imported) unless
+  `replace` names it (`true`: every one); a cell with the same content stays as it is. A replaced cell becomes the
+  file's; the cells its old version placed stay in the library, also those the file's version no longer places.
 - Agents can also use the [MCP endpoint](../guide/assistant.md#mcp-external-llm-clients).
 
 ## Projects, PDKs and library dependencies
@@ -513,3 +520,30 @@ not flattened into it), for RTL `{"kind": "text", "do"}`, and `{"kind", "error"}
 names the object as the merge does (`inst:M2:prop:W`, `wire:<end points>`, `shape:<cell>:<layer>`, `item:<id>`, ...);
 `what` is the English `undine diff` prints; the panel words the ids it knows in the UI's language itself. Likewise
 `why` and `notes` of `verify` are merge-check's English, and `reason` and `note_codes` carry the same as data.
+
+
+## Tiny Tapeout tile checks
+
+The two checks of a Tiny Tapeout tile that the `tt_floorplan` and `tt_connectivity` agent tools give
+([Assembling a tile](../guide/tapeout.md#assembling-a-tile)), for a project's PDK of the sky130 family (else 400):
+
+```
+POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan
+     {"blocks"?: [{"name", "cell", "lib"?, "x", "y", "rot"?, "mirror"?} | {"name", "w", "h", "x", "y"}],
+      "links"?: [{"from", "to"} | [from, to]], "on_pins"?: [name], "tiles"?: "1x2" | "2x2",
+      "min_gap"?: um, "max_utilisation"?: 0.8, "layers"?: ["met2", "met3"]}
+  -> {"ok", "errors", "warnings", "area": {"die_um2", "blocks_um2", "utilisation_pct", "blocks"},
+      "placement": {name: box}, "pin_sides": [{"pin", "edge", "to_edge_um", "faces", "toward"}],
+      "groups": [{"between", "links", "jogs", "pitch_um", "max_offset_um"}],
+      "channels": [{"between", "box_um", "depth_um", "jogs", "tracks", "capacity"}],
+      "stripes", "tiles", "links", "links_from"?, "standard_cells_left_out"?}
+POST /api/p/{project}/l/{lib}/tapeout/{cell}/connectivity
+     {"ground"?: [name], "power"?: [name], "tied"?: ["pin" | "instance.pin" | "cell.pin"]}
+  -> {"ok", "errors" (the first 40), "error_count", "warnings", "warning_count", "labels", "ground_labels", "power_labels", "top_nets",
+      "expected", "schematic", "not_in_schematic"?}
+```
+
+Without `blocks`, the floorplan is the cell's placed cells (standard cells left out) and, without `links`, the links
+are the schematic's nets between them and the template pins. Boxes are in um. `ground` and `power` add label names
+to the built-in ones; `tied` names labels tied to a supply or to each other by design. A floorplan group or channel
+between a block and template pins names the edge (`tt:top`, `tt:bottom`). A changeset's working copy is the project `{project}~{changeset}`.

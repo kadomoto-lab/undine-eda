@@ -607,6 +607,150 @@ def test_klayout_lvs_of_ports_driven_by_a_tie_cell_matches_and_a_port_shorted_to
 
 
 @needs_sky
+def test_standard_cells_in_the_netgen_reference_and_layout():
+    """Netgen's reference gets the cells' SPICE as it is; the physical cells leave it and lose their devices in the
+    layout copy Magic extracts (the same cells and layers as KLayout's), so a macro's decaps drop out of both sides."""
+    ref = (".subckt blk a y vdd vss\nxt vss vss vdd vdd hi lo sky130_fd_sc_hd__conb_1\n"
+           "x1 a vss vss vdd vdd y sky130_fd_sc_hd__inv_1\nxc vss vss vdd vdd sky130_fd_sc_hd__decap_3\n"
+           "xd y vss vss vdd vdd sky130_fd_sc_hd__diode_2\nxtap vdd vss sky130_fd_sc_hd__tapvpwrvgnd_1\n"
+           "xf vss vss vdd vdd sky130_fd_sc_hd__fill_1\n.ends\n")
+    text, info = stdcells.netgen_reference(ref, SKY)
+    assert info["cells"] == ["sky130_fd_sc_hd__conb_1", "sky130_fd_sc_hd__inv_1"]
+    assert info["physical"] == ["xc", "xd", "xtap", "xf"] and len(info["libraries"]) == 1
+    assert "xc " not in text and "decap_3" not in text and "tapvpwrvgnd" not in text
+    inv = text[text.index(".subckt sky130_fd_sc_hd__inv_1"):].split(".ends")[0].splitlines()
+    assert inv[0] == ".subckt sky130_fd_sc_hd__inv_1 A VGND VNB VPB VPWR Y"
+    assert sorted(inv[1:]) == ["X0 VGND A Y VNB sky130_fd_pr__nfet_01v8 w=650000u l=150000u",
+                               "X1 VPWR A Y VPB sky130_fd_pr__pfet_01v8_hvt w=1e+06u l=150000u"]     # as the PDK has it
+    assert "XR0 VGND LO sky130_fd_pr__res_generic_po w=480000u l=45000u" in text
+    assert stdcells.netgen_reference(".subckt t a\nR1 a 0 1k\n.ends\n", SKY) == (".subckt t a\nR1 a 0 1k\n.ends\n", {})
+    with pytest.raises(ValueError, match="no SPICE of the standard cells sky130_fd_sc_hd__nosuch_1"):
+        stdcells.netgen_reference(".subckt blk a\nx1 a sky130_fd_sc_hd__nosuch_1\n.ends\n", SKY)
+    with pytest.raises(ValueError, match="x1 calls sky130_fd_sc_hd__inv_1 with 3 nets"):
+        stdcells.netgen_reference(".subckt blk a\nx1 a vss vdd sky130_fd_sc_hd__inv_1\n.ends\n", SKY)
+    # without strip layers nothing is left out on either side
+    keep = _sky_with(strip=())
+    text, info = stdcells.netgen_reference(ref, keep)
+    assert info["physical"] == [] and ".subckt sky130_fd_sc_hd__decap_3 VGND VNB VPB VPWR" in text
+    ly, top, at = _std_layout([(0, False, ["tapvpwrvgnd_1", "inv_1", "decap_3", "diode_2", "tapvpwrvgnd_1"])])
+    assert stdcells.layout_for_netgen(ly, "blk", keep) is None
+    out = stdcells.layout_for_netgen(ly, "blk", SKY)
+    diff, poly, nwell, li = (out.find_layer(65, 20), out.find_layer(66, 20), out.find_layer(64, 20),
+                             out.find_layer(67, 20))
+    for name in ("decap_3", "diode_2"):
+        c = out.cell(f"sky130_fd_sc_hd__{name}")
+        assert c.shapes(diff).is_empty() and c.shapes(poly).is_empty() and not c.shapes(li).is_empty()
+        assert not ly.cell(f"sky130_fd_sc_hd__{name}").shapes(diff).is_empty()      # the layout itself is untouched
+    assert not out.cell("sky130_fd_sc_hd__decap_3").shapes(nwell).is_empty()
+    assert not out.cell("sky130_fd_sc_hd__inv_1").shapes(diff).is_empty()
+    assert out.cell("sky130_fd_sc_hd__inv_1").shapes(diff).size() == ly.cell("sky130_fd_sc_hd__inv_1").shapes(diff).size()
+    plain, _, _ = _std_layout([(0, False, ["inv_1"])])
+    assert stdcells.layout_for_netgen(plain, "blk", SKY) is None
+
+
+@needs_sky
+def test_the_netgen_reference_of_a_schematic_of_standard_cells_defines_them():
+    """reference_netlist in mode netgen (Magic + Netgen LVS) adds the cells the schematic calls, as KLayout's does."""
+    root, srv, ctx = _logic()
+    try:
+        info: dict = {}
+        text, _ = srv.reference_netlist(srv.project(ctx.work), "l", "blk", "blk", "netgen", stdcell_info=info)
+        assert ".subckt sky130_fd_sc_hd__inv_1 A VGND VNB VPB VPWR Y" in text
+        assert ".subckt sky130_fd_sc_hd__dfxtp_1 " in text and "sky130_fd_pr__nfet_01v8 w=" in text
+        assert info["cells"] == ["sky130_fd_sc_hd__conb_1", "sky130_fd_sc_hd__dfxtp_1", "sky130_fd_sc_hd__inv_1",
+                                 "sky130_fd_sc_hd__nand2_1"] and info["physical"] == []
+    finally:
+        shutil.rmtree(root)
+
+
+def _netgen_lvs(ly, sch, cell="blk", pdk=None):
+    """Magic + Netgen LVS (an Undine job) of layout `ly` against the Netgen reference of netlist `sch` (on `pdk`,
+    default SKY). Returns the job's status and the tail of lvs.out."""
+    pdk = pdk or SKY
+    from undine.checks import magicflow
+    from undine.server.api import Server
+    root = Path(tempfile.mkdtemp())
+    try:
+        srv = Server(root / "projects", {SKY.id: SKY}, [root])
+        srv.store.create("p", SKY.id).create_library("l")
+        ly.write(str(root / "blk.gds"))
+        srv.db("p", "l").import_oas(root / "blk.gds")
+        text, _ = stdcells.netgen_reference(sch, pdk)
+        job = magicflow.start_lvs(srv.jobs, srv.project("p").path, pdk, srv.db("p", "l").layout, cell, "l", text)
+        t0 = time.time()
+        while job.status()["state"] in ("queued", "running") and time.time() - t0 < 300:
+            time.sleep(0.5)
+        out = job.path / "lvs.out"
+        return job.status(), (out.read_text()[-3000:] if out.is_file() else job.log(40))
+    finally:
+        shutil.rmtree(root)
+
+
+def _tie_into_inv(cells, bridge=True):
+    """A row `cells` (with an inv_1 and a conb_1) whose conb_1 HI drives the inv_1's A through met1 over mcons when
+    `bridge`; labels y (inv_1's output), vdd and vss. Returns the layout and its top."""
+    ly, top, at = _std_layout([(0, False, cells)])
+    li, m1, ct = ly.layer(67, 5), ly.layer(68, 20), ly.layer(67, 44)
+    pins = [(at[0, "inv_1"] + 0.445, 1.19), (at[0, "conb_1"] + 0.42, 1.21)]
+    if bridge:
+        for px, py in pins:
+            top.shapes(ct).insert(kdb.DBox(px - 0.085, py - 0.085, px + 0.085, py + 0.085))
+            top.shapes(m1).insert(kdb.DBox(px - 0.15, py - 0.15, px + 0.15, 1.36))
+        top.shapes(m1).insert(kdb.DBox(min(p[0] for p in pins) - 0.15, 1.06, max(p[0] for p in pins) + 0.15, 1.36))
+    for t, layer, px, py in (("y", li, at[0, "inv_1"] + 0.905, 1.53), ("vdd", ly.layer(68, 5), 0.23, 2.72),
+                             ("vss", ly.layer(68, 5), 0.23, 0)):
+        top.shapes(layer).insert(kdb.DText(t, px, py))
+    return ly, top
+
+
+TIE_INTO_INV = (".subckt blk y vdd vss\nxt vss vss vdd vdd one lo sky130_fd_sc_hd__conb_1\n"
+                "x1 one vss vss vdd vdd y sky130_fd_sc_hd__inv_1\nxc vss vss vdd vdd sky130_fd_sc_hd__decap_3\n"
+                "xtap vdd vss sky130_fd_sc_hd__tapvpwrvgnd_1\n.ends\n")
+
+
+@needs_sky
+@pytest.mark.skipif(not (tools.find("magic") and tools.find("netgen")), reason="Magic and Netgen are not installed")
+def test_magic_netgen_lvs_of_standard_cells_with_a_tie_and_a_decap_matches_and_a_missing_wire_does_not():
+    """tap, inv_1, conb_1, decap_3, diode_2, tap abutted in a row, the tie cell's HI wired to the inverter's input: Magic
+    extracts it flat, Netgen compares it with the schematic's cells from the PDK's SPICE and matches (the decap, the
+    diode and the taps on neither side). Without the met1 from HI to A the same schematic does not match."""
+    cells = ["tapvpwrvgnd_1", "inv_1", "conb_1", "decap_3", "diode_2", "tapvpwrvgnd_1"]
+    sch = TIE_INTO_INV.replace(".ends", "xd y vss vss vdd vdd sky130_fd_sc_hd__diode_2\n.ends")
+    st, out = _netgen_lvs(_tie_into_inv(cells)[0], sch)
+    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), out)
+    st, out = _netgen_lvs(_tie_into_inv(cells, bridge=False)[0], sch)
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), out)
+
+
+@needs_sky
+@pytest.mark.skipif(not (tools.find("magic") and tools.find("netgen")), reason="Magic and Netgen are not installed")
+def test_magic_netgen_lvs_of_a_hardened_macro_whose_schematic_has_no_decaps_matches():
+    """A macro (tap, inv_1, conb_1, two decaps, tap; as a place-and-route run leaves it) placed in a top cell that
+    labels its pins: the macro's gate-level schematic has no decaps and no taps, as gen_dig_gatesch writes it, and LVS
+    matches; a schematic that puts the inverter on its own input instead of the tie cell's HI does not, nor does the
+    macro when its decaps keep their devices (a profile without strip layers: they stay on both sides)."""
+    ly, mac = _tie_into_inv(["tapvpwrvgnd_1", "inv_1", "conb_1", "decap_3", "decap_4", "tapvpwrvgnd_1"])
+    mac.name = "mac"
+    for li in ly.layer_indexes():                       # the macro's own labels stay (VPWR / VGND / y), renamed
+        for sh in [x for x in mac.shapes(li).each() if x.is_text()]:
+            sh.text_string = {"vdd": "VPWR", "vss": "VGND"}.get(sh.text_string, sh.text_string)
+    y = next(s.dtext for s in mac.shapes(ly.layer(67, 5)).each() if s.is_text() and s.text_string == "y")
+    top = ly.create_cell("blk")
+    top.insert(kdb.DCellInstArray(mac.cell_index(), kdb.DTrans(0, 0)))
+    for t, px, py in (("out", y.x, y.y), ("vdd", 0.23, 2.72), ("vss", 0.23, 0)):
+        top.shapes(ly.layer(67 if t == "out" else 68, 5)).insert(kdb.DText(t, px, py))
+    gate = (".subckt mac y VPWR VGND\nxt VGND VGND VPWR VPWR one lo sky130_fd_sc_hd__conb_1\n"
+            "x1 one VGND VGND VPWR VPWR y sky130_fd_sc_hd__inv_1\n.ends\n")
+    sch = gate + ".subckt blk out vdd vss\nxm out vdd vss mac\n.ends\n"
+    st, out = _netgen_lvs(ly, sch)
+    assert st["state"] == "done" and st["summary"]["match"], (st.get("summary"), out)
+    st, out = _netgen_lvs(ly, sch.replace("x1 one VGND", "x1 a9 VGND"))
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), out)
+    st, out = _netgen_lvs(ly, sch, pdk=_sky_with(strip=()))
+    assert st["state"] == "done" and st["summary"]["match"] is False, (st.get("summary"), out)
+
+
+@needs_sky
 def test_the_lvs_copy_keeps_each_standard_cells_implants_inside_it():
     """or4b_2 in a row, a decap_3 in the mirrored row above it: the decap's psdm reaches 0.19 um into the or4b_2's
     p-diffusion. The LVS copy trims every standard cell's psdm / nsdm to its outline (areaid.sc) and its own diff /

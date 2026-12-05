@@ -8,7 +8,7 @@ Tiny Tapeout のリポジトリに入れるファイルのバンドルを出力�
 
 - 1x2 のタイル(161 × 225.76 µm)いっぱいの最上位セル `tt_um_undine_inv`。インバータはアナログピン `ua[0]` から `ua[1]` へ
   つながっています。
-- クリーンなサインオフ。KLayout の DRC、Magic の DRC、KLayout の LVS、Magic + Netgen の LVS を、すべて今の設計に対して実行した結果です。
+- クリーンなサインオフ。KLayout の DRC、Magic の DRC、Magic のアンテナチェック、KLayout の LVS、Magic + Netgen の LVS を、すべて今の設計に対して実行した結果です。
 - `gds/`、`lef/`、`src/project.v`、`info.yaml`、`docs/info.md` と、何をチェックしたかを記録した `report.json` が入った zip。
 
 タイルはスクリプトで作るので、このチュートリアルで扱うのは描画ではなく、テープアウトの手順です。最後の節では、バンドルを
@@ -128,6 +128,9 @@ pixi run python examples/make_tt_inverter.py demo mylib
 | **タイル数**(**Tiles**) | `tiles` | **1x2 (161 × 225.76 µm)** |
 | **使用するアナログピン数**(**Analog pins used**) | `analog_pins` | `2` |
 | **ua[] の説明**(**ua[] descriptions**) | `pinout: ua[0]`、`ua[1]`、... | `Inverter input A, Inverter output Y` |
+| **ui_in[] の説明**、**uo_out[] の説明**、**uio[] の説明**(**ui_in[] descriptions**、**uo_out[] descriptions**、**uio[] descriptions**) | `pinout: ui[0]` ... `ui[7]`、`uo[0]` ... `uo[7]`、`uio[0]` ... `uio[7]` | 空欄のまま。インバーターはデジタルピンを使いません |
+| **clk のクロック周波数(Hz)**(**Clock frequency of clk in Hz**) | `clock_hz` | 空欄のまま(`0`: クロックなし) |
+| **言語**(**Language**) | `language` | `Analog`(入力済み) |
 | **タイトル**(**Title**) | `title` | `Undine inverter` |
 | **作成者**(**Author**) | `author` | 自分の名前 |
 | **説明**(**Description**) | `description`、および `docs/info.md` の *How it works* | `A CMOS inverter from ua[0] to ua[1]` |
@@ -141,6 +144,14 @@ pixi run python examples/make_tt_inverter.py demo mylib
 - **使用するアナログピン数**: ピンは 1 本ごとに追加の費用がかかるので、必要な数だけにします。Tiny Tapeout は `ua[0]` から順に
   つなぐので、`ua[0]`、`ua[1]`、... の順に配線します。
 - **ua[] の説明**: 使うピンにはすべて説明が必要です。説明にカンマは使えません。
+- **ui_in[]、uo_out[]、uio[] の説明**: デジタル回路を持つタイルでは、使うデジタルピンをそれぞれ、ピン 0 から順にカンマで区切って
+  説明します。使わないピンは空の項目にします。`, , lock` は `uo[2]` だけを説明します。各グループは 8 本なので、9 個目の説明は
+  拒否されます。
+- **clk のクロック周波数(Hz)**: 整数で入力します。50 MHz なら `50 MHz` ではなく `50000000` です。
+- **言語**: Tiny Tapeout はここに任意の文字列を受け付けます(Undine は Wokwi のプロジェクト向けの `Wokwi` だけを拒否します)。アナログのタイルは、デジタルの周辺回路が少しあっても `Analog` のままにします。
+
+合わない値は拒否されます。パネルはレイアウトのチェックの代わりにエラーを表示し、何を直せばよいかを示します。
+制限は [テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog) にあります。
 
 欄から離れると(ほかの場所をクリックするか Tab キーを押すと)、レイアウトのチェックが再び実行されます。
 
@@ -191,18 +202,19 @@ ua[0] has no description (pinout in info.yaml); ua[1] has no description (pinout
 ## 6. サインオフ一式を実行する
 
 レイアウトのチェックが見るのは、図形とピンです。デザインルールと接続は **サインオフ検証** でチェックします。PDK のすべての KLayout の
-DRC デッキ、Magic の DRC、そして KLayout と Magic + Netgen による LVS です。この対象では、KLayout の LVS は、タイルがチップ上で
+DRC デッキ、Magic の DRC、Magic の[アンテナチェック](../guide/tapeout.md#antenna-check)、そして KLayout と Magic + Netgen による LVS です。この対象では、KLayout の LVS は、タイルがチップ上で
 配線されるとおりに、フラットに、基板のネットを `VGND` として実行します。
 
 === "ブラウザ"
 
-    パネルには 7 つのチェックが並び、一式が実行するまでは、どれも **未実行**(**not run**)と表示されます:
+    パネルには 8 つのチェックが並び、一式が実行するまでは、どれも **未実行**(**not run**)と表示されます:
 
     - KLayout `sky130A_mr.drc`
     - KLayout `met_min_ca_density.lydrc`
     - KLayout `pin_label_purposes_overlapping_drawing.rb.drc`
     - KLayout `zeroarea.rb.drc`
     - Magic DRC
+    - Magic antenna
     - KLayout LVS
     - Magic + Netgen LVS
 
@@ -273,6 +285,13 @@ DRC デッキ、Magic の DRC、そして KLayout と Magic + Netgen による L
     }
     ```
 
+    デジタル回路を持つタイルでは、そのピンとクロックを `params` に加えます。API からは、各ピンのグループをピン番号ごとの対応でも
+    渡せます。その説明にはカンマを含められます:
+
+    ```json
+    "ui": "start", "uo": {"0": "dout[0]", "7": "dout[7]", "3": "lock, active high"}, "clock_hz": 10000000
+    ```
+
     そしてエクスポートします:
 
     ```sh
@@ -294,7 +313,7 @@ DRC デッキ、Magic の DRC、そして KLayout と Magic + Netgen による L
 | `lef/tt_um_undine_inv.lef` | ピンだけの抽象ビュー。テンプレートのすべてのピンと電源ストライプ |
 | `src/project.v` | モジュールの Verilog のポートのスタブ(ポートだけで、回路はレイアウトです) |
 | `info.yaml` | 手順 4 のプロジェクト情報。Tiny Tapeout の形式(`yaml_version: 6`)です |
-| `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*、*External hardware* |
+| `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*(クロックと、説明したピンの表付き)、*External hardware* |
 | `report.json` | エクスポートの記録。PDK とツールのバージョン、チェックの結果、サインオフの状態、ファイルのハッシュ |
 
 `report.json` の詳細は [テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog) にあります。
@@ -345,7 +364,7 @@ Undine の役目はバンドルまでです。残りは GitHub と Tiny Tapeout 
       流れを示すだけなので、これらをつないでいません。自分のタイルを提出する前に配線してください。
     - **アナログ経路の制限**(ピンごとの直列抵抗、容量、電流)をアナログの仕様のページのとおりに守ります。
     - **3.3 V のテンプレートは、`VAPWR` が必要な場合だけ使います。** Undine のタイルは 1.8 V のテンプレートを使い、
-      `uses_vapwr: false` と書きます。
+      `uses_vapwr: false` と書きます。Undine は 3.3 V のテンプレート向けにはエクスポートしません。
 
 <a id="other-shuttles"></a>
 ## ほかのシャトル

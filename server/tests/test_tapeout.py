@@ -6,6 +6,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import klayout.db as kdb  # noqa: E402
 from undine.checks import tapeout  # noqa: E402
@@ -83,6 +85,48 @@ def test_tt_checks_pass_and_fail():
         pass
 
 
+def _macro(ly, top):
+    """A hardened macro placed in the tile: its own met4 straps (0.5 um, 20 um tall: no TT power stripe) labelled VGND
+    and VPWR on met4.label and met4.pin, as LibreLane leaves them (labels not stripped), and a signal pin named like
+    one of the tile's (clk)."""
+    mac = ly.create_cell("dig_macro")
+    for i, name in enumerate(("VGND", "VPWR", "VDPWR", "clk")):
+        x = 20 * UM + i * 5 * UM
+        for key in (M4, M4P):
+            mac.shapes(ly.layer(*key)).insert(kdb.Box(x, 50 * UM, x + 500, 70 * UM))
+        mac.shapes(ly.layer(*M4L)).insert(kdb.Text(name, kdb.Trans(x + 250, 60 * UM)))
+    top.insert(kdb.CellInstArray(mac.cell_index(), kdb.Trans(0, 0)))
+
+
+def test_tt_pins_are_the_top_cells_own_and_a_macros_labels_are_not():
+    """TT's precheck reads the pins from the top cell's own polygons: a macro's VGND / VPWR straps are no power stripes
+    of the tile (tt_power passes; the LEF has the tile's stripes only), and pin shapes drawn only inside a sub-cell are
+    no pins."""
+    ly = tile(extra=_macro)
+    s = run(ly)
+    assert s["tt_power"] == "pass" and s["tt_pins"] == "pass" and s["tt_overlap"] == "pass", s
+    pins = tapeout.tt_pins(ly, ly.cell("mycell"), None)
+    assert set(pins) == {"VGND", "VDPWR"} and len(pins["VGND"]) == 1 and pins["VGND"][0][0] == 100 * UM
+    root = Path(tempfile.mkdtemp())
+    try:
+        r = tapeout.export_bundle(root, ly, "lib", "mycell", PDK, "tt-sky130-analog", P, "rev1")
+        lef = (root / r["dir"] / "lef" / "tt_um_demo.lef").read_text()
+        assert "PIN VPWR" not in lef and "RECT 20.000" not in lef and "RECT 30.000" not in lef
+        assert lef.count("PIN clk\n") == 1 and "RECT 35.000" not in lef
+        assert "RECT 100.000 5.000 102.000 220.760" in lef
+    finally:
+        shutil.rmtree(root)
+    # the tile's pin purpose moved into a sub-cell: the precheck does not see it there
+    moved = tile()
+    top = moved.cell("mycell")
+    sub = moved.create_cell("pins")
+    sub.shapes(moved.layer(*M4P)).insert(top.shapes(moved.layer(*M4P)))
+    top.shapes(moved.layer(*M4P)).clear()
+    top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(0, 0)))
+    r = run(moved)
+    assert r["tt_pins"] == "fail" and r["tt_power"] == "fail"
+
+
 def test_export_bundle_renames_top_and_writes_template_files():
     root = Path(tempfile.mkdtemp())
     ly = tile()
@@ -105,6 +149,75 @@ def test_export_bundle_renames_top_and_writes_template_files():
     assert rep["design_revision"] == "rev1" and rep["files"]["gds/tt_um_demo.gds"] and rep["checks"]
     assert "tt_um_demo.gds" in " ".join(zipfile.ZipFile(root / "tapeout" / "tt-sky130-analog" / r["zip"]).namelist())
     shutil.rmtree(root)
+
+
+def test_export_writes_digital_pins_clock_and_language():
+    root = Path(tempfile.mkdtemp())
+    params = {**P, "ui": "start, , mode", "uo": {"0": "dout[0]", "7": "dout[7] | msb"}, "uio[2]": "done",
+              "clock_hz": "50000000", "language": "Verilog"}
+    r = tapeout.export_bundle(root, tile(), "lib", "mycell", PDK, "tt-sky130-analog", params)
+    d = root / r["dir"]
+    y = (d / "info.yaml").read_text()
+    assert 'language:     "Verilog"' in y and "clock_hz:     50000000" in y and "uses_vapwr: false" in y
+    assert 'ui[0]: "start"' in y and 'ui[1]: ""' in y and 'ui[2]: "mode"' in y and 'ui[7]: ""' in y
+    assert 'uo[0]: "dout[0]"' in y and 'uo[7]: "dout[7] | msb"' in y and 'uio[2]: "done"' in y and 'ua[0]: "analog input"' in y
+    assert "ua[5]:" in y and "uio[7]:" in y
+    md = (d / "docs" / "info.md").read_text()
+    assert "| ui[0] | start |" in md and "| uo[7] | dout[7] \\| msb |" in md and "| uio[2] | done |" in md
+    assert "| ua[0] | analog input |" in md and "ui[1]" not in md and "50 MHz" in md
+    shutil.rmtree(root)
+    root = Path(tempfile.mkdtemp())                                              # the defaults: an analog tile, no clock
+    d = root / tapeout.export_bundle(root, tile(), "lib", "mycell", PDK, "tt-sky130-analog", P)["dir"]
+    y = (d / "info.yaml").read_text()
+    assert 'language:     "Analog"' in y and "clock_hz:     0" in y and 'uo[3]: ""' in y
+    assert "does not use `clk`" in (d / "docs" / "info.md").read_text()
+    shutil.rmtree(root)
+    root = Path(tempfile.mkdtemp())                       # ua past analog_pins, a slow clock, text that YAML must read back
+    params = {**P, "ua": "analog input, not wired", "uo": ["ends in \\|", "\u65e5\u672c\u8a9e"], "clock_hz": 32768}
+    d = root / tapeout.export_bundle(root, tile(), "lib", "mycell", PDK, "tt-sky130-analog", params)["dir"]
+    md = (d / "docs" / "info.md").read_text()
+    assert "| ua[0] | analog input |" in md and "not wired" not in md and "ua[1]" not in md
+    assert "32768 Hz (32.768 kHz)" in md and "MHz" not in md and "| uo[0] | ends in \\\\\\| |" in md
+    yaml = pytest.importorskip("yaml")
+    y = yaml.safe_load((d / "info.yaml").read_text())
+    assert y["pinout"]["uo[0]"] == "ends in \\|" and y["pinout"]["uo[1]"] == "\u65e5\u672c\u8a9e"
+    assert y["pinout"]["ua[1]"] == "" and y["project"]["clock_hz"] == 32768
+    shutil.rmtree(root)
+    md = tapeout._info_md(0, {**tapeout.tt_info({}), "clock_hz": 1}, "")
+    assert "at 1 Hz." in md and "e-06" not in md
+
+
+def test_tt_info_refuses_bad_pins_clock_and_language():
+    info = tapeout.tt_info({"uo": ["a", None, "c"], "ui": {3: "x", "ui[4]": "y"}, "clock_hz": 1000.0, "language": " "})
+    assert info["uo"][:3] == ["a", "", "c"] and info["ui"][3:5] == ["x", "y"] and info["clock_hz"] == 1000
+    assert info["language"] == "Analog" and len(info["uio"]) == 8 and len(info["ua"]) == 6
+    bad = [({"uo": ",".join("abcdefghi")}, "only 8 pins"), ({"ua": "a,b,c,d,e,f,g"}, "only 6 pins"),
+           ({"uo": list("abcdefghi")}, "only 8 pins"), ({"uo": {"8": "x"}}, "uo[0] to uo[7]"),
+           ({"uio": {"-1": "x"}}, "does not exist"), ({"ui": {"uo[1]": "x"}}, "does not exist"),
+           ({"uo[9]": "x"}, "does not exist"), ({"uo": "a", "uo[1]": "b"}, "given twice"),
+           ({"uo": {"3": "a", "uo[3]": "b"}}, "twice"),
+           ({"uo": 5}, "must be text"), ({"uo": [1]}, "must be text"), ({"uo": "a\nb"}, "one line"),
+           ({"ui": "x" * 201}, "200 at most"), ({"clock_hz": "50 MHz"}, "whole number"),
+           ({"clock_hz": -1}, "from 0 to"), ({"clock_hz": True}, "whole number"), ({"clock_hz": 2.5}, "whole number"),
+           ({"language": "x" * 65}, "64 at most"), ({"language": ["Verilog"]}, "must be text"),
+           ({"uses_vapwr": "true"}, "1.8 V"), ({"language": "wokwi"}, "Wokwi"),
+           ({"uo": "a\x86b"}, "one line"), ({"uo": ["a\x85b"]}, "one line"), ({"ui": {"0": "a\u2028b"}}, "one line"),
+           ({"uio[1]": "a\u2029b"}, "one line"), ({"language": "Ver\x9bilog"}, "one line"),
+           ({"uo": "a,b,c,d,e,f,g,h,i,"}, "only 8 pins")]
+    ok = tapeout.tt_info({"uo": "a,b,c,d,e,f,g,h,", "ua": "x, y, z, p, q, r, ,", "ui": "\u00e9t\u00e9 \u65e5\u672c \u00a0x"})
+    assert ok["uo"] == list("abcdefgh") and ok["ua"] == list("xyzpqr")               # a trailing comma names no pin
+    assert ok["ui"][0] == "\u00e9t\u00e9 \u65e5\u672c \u00a0x"                    # printable non-ASCII text is kept
+    for params, msg in bad:
+        try:
+            tapeout.tt_info(params)
+            raise AssertionError(f"accepted {params}")
+        except ValueError as e:
+            assert msg in str(e), (params, str(e))
+    try:                                                                         # the checks refuse them too, before an export
+        run(tile(), uo="a,b,c,d,e,f,g,h,i")
+        raise AssertionError("nine uo descriptions accepted")
+    except ValueError as e:
+        assert "uo" in str(e)
 
 
 def test_analog_pins_must_be_a_number_and_blank_means_wired():
@@ -285,6 +398,31 @@ def test_the_golden_wrapper_is_read_only_from_allowed_directories():
     assert c.post(url, json=body(str(root / "refs" / "none.gds"))).status_code == 404
     assert c.post(url, json=body(str(root / "refs" / "empty.gds"))).status_code == 200
     shutil.rmtree(root)
+
+
+def test_export_api_takes_pin_lists_and_refuses_bad_params_with_400(monkeypatch):
+    from fastapi.testclient import TestClient
+    from undine.server.api import Server, create_app
+    from undine.store.project import Project
+    monkeypatch.setattr(Project, "pdk", property(lambda self: PDK))
+    root = Path(tempfile.mkdtemp())
+    srv = Server(root / "projects", {}, [])
+    srv.store.create("p").create_library("l")
+    tile().write(str(root / "t.gds"))
+    srv.db("p", "l").import_oas(root / "t.gds")
+    c = TestClient(create_app(srv, None))
+    url = "/api/p/p/l/l/tapeout/mycell/"
+    pins = {**P, "ui": ["start"], "uo": {"3": "lock"}, "clock_hz": 12000000, "allow_fail": True}
+    bad = {**P, "uio": {"8": "x"}}
+    r = c.post(url + "check", json={"target": "tt-sky130-analog", "params": bad})
+    assert r.status_code == 400 and "uio[0] to uio[7]" in r.json()["detail"]
+    assert c.post(url + "export", json={"target": "tt-sky130-analog", "params": {**P, "clock_hz": "fast"}}).status_code == 400
+    r = c.post(url + "export", json={"target": "tt-sky130-analog", "params": pins})
+    assert r.status_code == 200, r.text
+    y = (srv.project("p").path / r.json()["dir"] / "info.yaml").read_text()
+    assert 'ui[0]: "start"' in y and 'uo[3]: "lock"' in y and "clock_hz:     12000000" in y
+    shutil.rmtree(root)
+
 
 if __name__ == "__main__":
     for n, f in list(globals().items()):

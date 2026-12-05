@@ -296,8 +296,9 @@ When you are ready to work on your own cells:
 - **An existing cell:** the import button of a library (**Import existing cell**): an Xschem `.sch` or `.sym`, or a
   `.gds`, `.oas` or `.oasis` layout, from a path on the server. The path must be inside your home directory by default
   (`serve --import-root DIR` allows other directories; see
-  [Command line and configuration](../reference/cli.md#command-line)). A layout can also be imported from the command
-  line:
+  [Command line and configuration](../reference/cli.md#command-line)). A layout cell the library already has with other
+  content is refused, and nothing is imported, unless the request names it in `replace` (`--replace CELL` on the
+  command line): then it becomes the file's. A layout can also be imported from the command line:
 
     ```sh
     pixi run python -m undine import demo mylib chip.gds

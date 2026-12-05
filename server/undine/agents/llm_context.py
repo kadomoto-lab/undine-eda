@@ -269,11 +269,16 @@ def _symbol_findings(prj, lib, cell) -> list[str]:
 def _checks(srv, prj, lib, cell, project: str) -> str:
     """The latest finished DRC of each checker (KLayout's deck, Magic), LVS, and the ERC of that LVS run, one line
     each, with its job and whether it is outdated in `project` (prj's name: a changeset's working copy is
-    <project>~<id>), among all of the project's runs (a sweep leaves hundreds after them)."""
+    <project>~<id>), among all of the project's runs (a sweep leaves hundreds after them). Magic's antenna check is a
+    DRC job of its own deck: a row of its own, with the worst nets."""
+    from undine.checks import magicflow
+
     out = []
-    for kind, tool in (("lvs", "klayout"), ("lvs", "netgen"), ("drc", "klayout"), ("drc", "magic")):
+    for kind, tool, antenna in (("lvs", "klayout", False), ("lvs", "netgen", False), ("drc", "klayout", False),
+                                ("drc", "magic", False), ("drc", "magic", True)):
         j = srv.jobs.latest(prj.path, kind=kind, lib=lib, cell=cell,
-                            match=lambda st, d, tool=tool: (st.get("tool") or "klayout") == tool)
+                            match=lambda st, d, tool=tool, antenna=antenna: (st.get("tool") or "klayout") == tool
+                            and (st.get("deck") == magicflow.ANTENNA_DECK) == antenna)
         if j is None:
             continue
         s = j.get("summary") or {}
@@ -283,11 +288,14 @@ def _checks(srv, prj, lib, cell, project: str) -> str:
         except Exception:
             old = {}
         tail = f" [job {j['id']}" + ("; outdated: " + "; ".join(old["changed"]) if old.get("fresh") is False else "") + "]"
-        name = {"magic": "DRC (Magic drc(full))", "netgen": "LVS (Magic + Netgen)"}.get(tool, j["kind"].upper()) \
+        name = "Antenna (Magic antennacheck)" if antenna else \
+            {"magic": "DRC (Magic drc(full))", "netgen": "LVS (Magic + Netgen)"}.get(tool, j["kind"].upper()) \
             if tool != "klayout" else j["kind"].upper() + (f" ({j['deck']})" if j["kind"] == "drc" and j.get("deck") else "")
         out.append(f"- {name} ({when}): " + (("match" if s.get("match") else "MISMATCH") if j["kind"] == "lvs"
                                             else f"{s.get('total', '?')} violations"
-                                                 + (": " + ", ".join(f"{c['name']}×{c['count']}" for c in s.get("categories", [])[:5]) if s.get("total") else ""))
+                                                 + (": " + ", ".join(f"{v.get('net') or 'unnamed net'} into {v.get('instance') or 'a gate'} ratio {v.get('ratio')} > {v.get('limit')} on {v.get('plane')}"
+                                                                     for v in s.get("violations", [])[:5]) if antenna and s.get("total") else
+                                                    ": " + ", ".join(f"{c['name']}×{c['count']}" for c in s.get("categories", [])[:5]) if s.get("total") else ""))
                    + tail)
         if j["kind"] == "lvs" and tool == "klayout" and isinstance(j.get("erc"), dict) and not j["erc"].get("error"):
             found = j["erc"].get("findings") or []

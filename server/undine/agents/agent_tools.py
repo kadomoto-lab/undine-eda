@@ -4226,11 +4226,14 @@ def _flow(c: ToolCtx, name: str, config: dict | None = None):
 
 
 def _flow_check(prj, flow: dict, lib_dir, model, gate) -> dict:
-    missing = librelane.requirements(flow, lib_dir, model, prj.path, gate)
+    deps = librelane.flow_deps(prj, flow)
+    missing = librelane.requirements(flow, lib_dir, model, prj.path, gate, deps)
     out = {"flow": flow, "missing": [m["message"] for m in missing]}
     if not missing:
-        d = librelane.derive(flow, lib_dir, model, prj.pdk.name if prj.pdk else "sky130A", prj.path, gate)
+        d = librelane.derive(flow, lib_dir, model, prj.pdk.name if prj.pdk else "sky130A", prj.path, gate, deps)
         out["derived"] = d["derived"]
+        if d.get("dep_rtl"):
+            out["dependencies"] = d["dep_rtl"].public()
         if d["pin_order"]:
             out["pin_order"] = d["pin_order"]
         if d["ignored"]:
@@ -4293,7 +4296,7 @@ def run_librelane(c: ToolCtx, a: dict):
         raise ToolError("the project has no PDK")
     try:
         job = librelane.submit(c.srv.jobs, prj.path, lib_dir, a["flow"], flow, model, prj.pdk.root.parent, prj.pdk.name,
-                               gate=gate)
+                               gate=gate, deps=librelane.flow_deps(prj, flow))
     except (ValueError, RuntimeError) as e:
         raise ToolError(str(e)) from e
     except PermissionError as e:              # trust.UntrustedContent: passed on as it is, a person can trust it
@@ -5925,6 +5928,16 @@ TOOLS: list[dict] = [
                            "steps: 4, scale: log}}; options.<name> sweeps a simulator option (reltol, maxstep ...)"},
                            **SPEC_ARGS}, ["lib", "cell", "vary"])},
 ]
+
+
+def _tt_tools() -> list[dict]:
+    import sys
+
+    from undine.agents import tt_tools
+    return tt_tools.specs(sys.modules[__name__])
+
+
+TOOLS += _tt_tools()          # Tiny Tapeout tile assembly (agents/tt_tools.py)
 BY_NAME = {t["name"]: t for t in TOOLS}
 
 # The tools that read and check another agent's open changeset with `changeset` (call: _reader), as a verifier does:

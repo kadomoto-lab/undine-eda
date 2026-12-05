@@ -40,6 +40,9 @@ export const en = {
   gds: "Final GDS: {{file}}",
   importGds: "Import layout",
   imported: "Imported {{count}} layout cells into {{lib}}",
+  clash: "{{lib}} already has these cells with other content, from an earlier run or drawn there: {{cells}}. Nothing was imported. Replace them with this run's? Only the named cells change; cells they placed before stay in the library.",
+  replace: "Replace them",
+  cancel: "Cancel",
   runs: "Runs",
 } as const;
 
@@ -85,5 +88,8 @@ export const ja = {
   gds: "最終 GDS: {{file}}",
   importGds: "レイアウトを取り込む",
   imported: "{{lib}} に {{count}} 個のレイアウトのセルを取り込みました",
+  clash: "{{lib}} には次のセルが別の内容で既にあります(以前の実行のもの、またはそこで描いたもの): {{cells}}。何も取り込んでいません。この実行のもので置き換えますか? 変わるのは挙げたセルだけで、それらが以前配置していたセルはライブラリに残ります。",
+  replace: "置き換える",
+  cancel: "キャンセル",
   runs: "実行履歴",
 } as const;

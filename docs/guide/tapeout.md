@@ -21,10 +21,33 @@ is written without `vendor/`, `report.json` says why and the `vendor` check warn
 Its layout checks mirror the precheck of `tt-support-tools` (Apache-2.0) using the official pin table (`server/undine/data/tt_sky130A_analog.json`):
 exact 1x2 / 2x2 project area with a `prBoundary` (235/4), every template pin and power stripe on met4 (71/20) and its pin purpose (71/16)
 at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of the bottom and top edge), no pin overlaps, no Metal 5,
-`ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing.
+`ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing, and
+the tile's metal connectivity (`tt_metal`, see [Assembling a tile](#assembling-a-tile); not part of the precheck).
+As in the precheck, which reads the top cell's own polygons, the pin purpose (71/16) of the pins and the power
+stripes and the labels that name the stripes are read from the top cell only. A hardened macro's own `VPWR` / `VGND`
+straps and pin labels are its own: they are no pins of the tile and do not go into the LEF.
 
-- **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, and LVS with KLayout
-  (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
+The project information comes from the panel's fields, which are the `params` of the check and export requests:
+`top_module`, `tiles`, `analog_pins`, `title`, `author` and `description`, and these for `info.yaml`'s pinout and
+`docs/info.md`:
+
+| Param | In `info.yaml` | Value |
+|---|---|---|
+| `ua` | `ua[0]` to `ua[5]` | the descriptions from `ua[0]` on, separated by commas. Every used pin needs one; pins past `analog_pins` are written empty |
+| `ui`, `uo`, `uio` | `ui[0]` to `ui[7]`, `uo[0]` to `uo[7]`, `uio[0]` to `uio[7]` | the descriptions from pin 0 on, separated by commas, with an empty entry for an unused pin (`, , lock` describes `uo[2]` only). Blank: no digital pins |
+| `clock_hz` | `clock_hz` | the frequency of `clk` in Hz, a whole number from 0 to 1000000000 (`50000000` for 50 MHz). Blank: 0, no clock |
+| `language` | `language` | `Analog` by default, and when blank. Tiny Tapeout accepts any text that is not empty, for example `Verilog`, except `Wokwi` (a Wokwi project), which Undine refuses |
+
+Through the HTTP API, the pin descriptions can also be a list (`["start", "", "mode"]`), a mapping by pin index
+(`{"0": "dout[0]", "7": "dout[7]"}`) or one key per pin (`"uo[3]": "lock"`); a description in a list or mapping may
+contain a comma. Each description is one line of at most 200 characters, without control characters, and `language` at most 64. A value that does
+not fit (a ninth `uo` description, a pin index past 7, `clock_hz` with a unit) is refused with an error that says what
+is wrong, by the layout checks and by the export alike. `uses_vapwr` is always `false`: Undine exports for the 1.8 V
+template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and a table of every described pin under
+*How to test*.
+
+- **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, Magic's antenna
+  check (see [Antenna check](#antenna-check)), and LVS with KLayout (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
   is for the design as it is now (`outdated` with what changed, or `not run`); running the suite starts only the checks
   that are outdated or missing, and keeps the ones that already ran on exactly these inputs (design, PDK, deck, tool
   versions, options). **Rerun all** runs everything again.
@@ -35,9 +58,81 @@ at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of
   check the job, its result, and whether it ran on the exported design (`fresh`) or what has changed since.
 - Yosys syntax checking and the shuttle's own precheck are not part of Undine: they are reported as `manual`, never `pass`.
 
+### Antenna check
+
+Neither Magic DRC nor Tiny Tapeout's precheck checks the antenna rule. A long wire from a template pin or between two
+macros into a gate can still break the gate's oxide while the chip is made, so the sign-off suite runs **Magic antenna**:
+Magic extracts the layout and runs `antennacheck` with the antenna rules of the PDK's Magic tech file. On sky130 these
+are per layer (the partial model): for each conductor that reaches a gate, the ratio of its area to the gate area may
+be at most a limit. For poly, li1 and the metals the area is the sidewall (perimeter times thickness), with limits of 50
+on poly, 75 on li1 and 400 on met1 to met5; for contacts and vias it is the surface, with limits of 3 (licon, mcon, via)
+and 6 (via2 to via4). A net that also connects to diffusion, such as an antenna diode (`sky130_fd_sc_hd__diode_2`,
+`sky130_fd_pr__diode_pw2nd_05v5`), is still checked: the tech file's diode terms raise its limit with the diode's
+area (to about 2770 on met1 with one `diode_2`), so a long enough wire still fails with a diode on it.
+
+The check passes with 0 violations. Each violation names the net (when its wire is drawn in the top cell; a net drawn
+only inside a sub-cell is unnamed), the plane Magic reports (`metal1` ... `metal5`, `locali`, ...), the ratio and the
+limit, and the instance of the top cell that holds the gate (none when the gate is drawn in the top cell itself). The
+DRC results show one marker per violation, on the gate, and `report.json` has the list under `summary.violations` of
+the `Magic antenna` entry in `signoff`. To fix one, put a diode on the net next to the gate (or a larger one, or
+several), or change layer near the gate, so that the long run is on a layer above the one that reaches the gate.
+
+The tile is checked on its own: the wires outside it, on the chip, are not counted.
+
 `examples/make_tt_inverter.py` builds a tile around the demo inverter (`tt_um_undine_inv`: inverter from `ua[0]` to `ua[1]`,
 power stripes, via stacks) that passes all of the above. `tt_um_undine_inv` was also run through the official precheck
 (`tt-support-tools`, Magic DRC, KLayout FEOL/BEOL/offgrid, pin, boundary, power, analog-pin and Yosys checks): all pass.
+
+### Assembling a tile
+
+An agent (or a script, with `undine call`) assembles a tile in a changeset with the `tt_` tools, after placing the
+blocks with `place_cell` (a hardened macro imported with `import_layout`, an analog cell of the library). Each one
+draws into the changeset's layout as one operation, takes `dry_run`, and, like `route`, refuses a shape that would
+touch another net or break a spacing, saying what and where:
+
+| Tool | What it draws |
+|---|---|
+| `tt_frame` | the cell's layout (made if missing): the `prBoundary` of the 1x2 or 2x2 area, every template pin on met4 and its pin purpose, and the `VGND` / `VDPWR` stripes (default 2 um wide, `VGND` 7 um and `VDPWR` 4 um from the east edge, 5 um from the bottom and top), labelled. Template pins get a label only when something connects them |
+| `tt_connect_pin` | a template pin to a placed cell's pin (`to: {instance, pin}`: a hardened macro's edge pin, to the centre of its pin shape) or to a point: a met4 drop to the run's height, a via stack, the run on `layer` (default met3), a via stack onto the target's metal, and the pin's label. `hop` makes the drop leave met4 for met2 at that height (an antenna jumper); `run_y` runs at another height and turns to the target |
+| `tt_power` | a cell's supply or rail at a point to the nearest stripe of its net (a via stack to met3, a met3 strap, a via3 array), or a hardened macro's vertical met4 straps (`instance`) to both stripes without met5: `VPWR` up to a met3 bus into `VDPWR`, `VGND` down to a met4 bus into `VGND` |
+| `tt_tie_row` | one `sky130_fd_sc_hd__conb_1` per unused output (`uo_out`, `uio_out`, `uio_oe` without a label, or a list), its `LO` under the pin on the 2.76 um pitch, a stack and a drop up to the pin, in one row under the top edge with taps and fill, its rails strapped to the stripes |
+| `tt_antenna_diode` | a tap and a `sky130_fd_sc_hd__diode_2` in a row of their own, its rails strapped to the stripes, and a stack from the diode up to `up_to` (default met2). Join the net to the point it answers (`tt_connect_pin` to it) |
+
+The standard cells come from the PDK's GDS. With `schematic` (the default), `tt_tie_row` and `tt_antenna_diode` also
+add their cells to the tile's schematic (`LO` on the pin's net, the diode on `net`, supplies `VDPWR` / `VGND`) and the
+output ports the ties drive, so that LVS compares the same devices. That is a second operation after the layout's:
+when it fails, the answer says so and the row stays drawn (add the cells by hand, or undo the operation). The rest of the schematic (the blocks, the ports
+they use) is drawn as usual.
+
+Two checks read a tile, before and after drawing:
+
+- **`tt_floorplan`** checks the blocks given (`blocks: [{name, cell, x, y, rot, mirror}]`, from their layouts, or
+  `{name, w, h, x, y}` as an estimate) or the cell's placed cells (standard cells left out): each inside the die, off
+  the stripes and the template pins (`on_pins`: a macro whose own pins sit on them), no two overlapping; the area
+  against the die (over `max_utilisation`, default 0.8, warns); a gap between two blocks narrower than `min_gap`
+  (default 2 um) unless they abut; that each link (`links: [{from, to}]` between `block.pin` and template pins, by
+  default the schematic's nets) leaves its block on the edge that faces its other end; the pitches of the pins two
+  blocks, or a block and the template pins of one edge, join (links that do not line up need a jog); and for each channel, the jogs it needs against its tracks on
+  `layers` (default met2 and met3: the channel's depth over the track pitch, the widest via pad plus the spacing).
+- **`tt_connectivity`** extracts the tile's metal only (li1 to met4 and their vias; no diffusion, wells or
+  substrate, which a flat LVS with the substrate as `VGND` would join) and checks that every ground label (`VGND`,
+  `VSS`, `vssd1`, ..., any case) anywhere in the hierarchy is on a `VGND` stripe's net and every power label (`VPWR`,
+  `VDD`, `vccd1`, ...) on `VDPWR`'s, that VGND and VDPWR are not one net, that no other label of a placed cell is on
+  a stripe's net (a strap across a cell's own route; labels inside the PDK's standard cells are not checked, metal
+  alone puts their pins on a rail where a tie or diode joins them), that no two top labels are one net, and that the
+  pins of each schematic net's bound cells are one metal net, the top label's of that name. `tied` names labels tied
+  to a supply or to each other by design (`uo_out[0]`, `xsar.VREFN` by instance or cell name), which those two rules
+  leave out. A via3 on a MIM capacitor's `capm` joins the plate, not the met3 under it. Without the schematic's nets
+  it is also the `tt_metal` check of the target, so the panel and the export run it; there, having no `tied`, a label
+  on a stripe's net and two top labels on one net only warn, and a supply off its stripe, a VGND-VDPWR short or a top
+  label on no metal fail.
+
+The HTTP API serves both checks: `POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan` and `.../connectivity`
+([HTTP API](../reference/api.md#tiny-tapeout-tile-checks)).
+
+Not covered: routes between blocks (draw them with `route`), tiles that need `VAPWR` (3.3 V), and a hardened macro
+whose supply straps are horizontal or unlabelled (join them with `tt_power` at a point each). A macro's own labels
+stay in its layout: the TT checks and the LEF read the top cell only, and LVS needs them.
 
 ## wafer.space - GF180MCU die
 
@@ -97,7 +192,7 @@ The layout is the user project wrapper of Caravel on sky130A or sky130B. Choose 
   from the repository and the extracted netlist.
 
 The sign-off suite runs the sky130 decks that cf-precheck runs (FEOL, BEOL, offgrid, clear-area density, pin labels,
-zero area), Magic DRC, and LVS.
+zero area), Magic DRC, Magic's [antenna check](#antenna-check), and LVS.
 
 The bundle holds `gds/<wrapper>.gds`, `report.json` and `SUBMIT.md`. `SUBMIT.md` lists the files to add to the
 `caravel_user_project` repository next to the GDS, then the two ChipFoundry CLI steps: `cf precheck`, then `cf push`.
@@ -111,3 +206,5 @@ This target checks what every shuttle needs, for designs that target none of the
 - no zero-area shapes;
 - the origin;
 - the highest metal.
+
+On a sky130 PDK its sign-off suite also runs Magic's [antenna check](#antenna-check).

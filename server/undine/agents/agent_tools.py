@@ -5107,7 +5107,7 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
 
 S = {"type": "string"}
 FLOW_CONFIG = {"type": "object", "description": "a flow configuration: {top: {lib, cell}, source?: rtl | schematic, "
-               "clock: {port, period_ns}, floorplan: {die_area_um | core_util}, variables: {...}, caravel?: {...}}"}
+               "clock: {port, period_ns}, floorplan: {die_area_um | core_util}, variables: {...}, ports?: {port: {side}} (over the top's intent), caravel?: {...}}"}
 LIBCELL = {"lib": {"type": "string", "description": "library name, e.g. mylib"}, "cell": {"type": "string", "description": "cell name, e.g. inv"}}
 REASON = {"reason": {"type": "string", "description": "why this change is made (kept in the history, shown to the reviewer)"}}
 STYLE = {"style": {"type": "string", "enum": list(STYLES), "description": "auto (default): wires, labels for supplies / ground and large nets; wire; label"}}
@@ -5720,7 +5720,7 @@ TOOLS: list[dict] = [
      "description": "What a flow still needs before a LibreLane run (clock, port sides in the top cell's intent ...), or, when nothing is missing, the LibreLane settings it derives with the flow / intent entries each comes from. flow: a saved flow; or config: a configuration not saved yet (check it before write_flow).",
      "input_schema": _obj({"flow": S, "config": FLOW_CONFIG}, [])},
     {"name": "write_flow", "write": True, "fn": write_flow,
-     "description": "Propose a LibreLane flow configuration (flows/<flow>.yaml) in your changeset: the person reviews and applies it like any edit (recorded in the top cell's library, view flow). config: {top: {lib, cell}, source: rtl | schematic (a cell drawn from standard cells, built from its schematic as drawn: no synthesis, resizing, buffering, clock tree or antenna diodes), clock: {port, period_ns}, floorplan: {die_area_um: [x0, y0, x1, y1]} or {core_util}, variables: {LibreLane variable: value}}; delete: true takes the flow out. Returns what check_flow says of it.",
+     "description": "Propose a LibreLane flow configuration (flows/<flow>.yaml) in your changeset: the person reviews and applies it like any edit (recorded in the top cell's library, view flow). config: {top: {lib, cell}, source: rtl | schematic (a cell drawn from standard cells, built from its schematic as drawn: no synthesis, resizing, buffering, clock tree or antenna diodes), clock: {port, period_ns}, floorplan: {die_area_um: [x0, y0, x1, y1]} or {core_util}, variables: {LibreLane variable: value}, ports?: {port: {side: N|S|E|W|auto}} (port sides used over the top's intent, for a top whose intent you cannot edit)}; delete: true takes the flow out. Returns what check_flow says of it.",
      "input_schema": _obj({"flow": S, "config": FLOW_CONFIG, "delete": {"type": "boolean"}, **REASON}, ["flow", "reason"])},
     {"name": "search_packages", "write": False, "fn": search_packages,
      "description": "Search an index of packages (reusable cell libraries) by name or description: the newest version of "

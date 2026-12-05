@@ -538,7 +538,7 @@ def test_a_magic_check_runs_as_any_job_and_a_later_server_says_it_was_interrupte
 
 def test_cancel_stops_what_a_run_no_one_works_on_left_running(root, tmp_path, monkeypatch):
     """What resume or a read missed (a run read by no one yet) is stopped by a cancel as well."""
-    monkeypatch.setattr(sim.Jobs, "_stop_left", lambda self, st: False)
+    monkeypatch.setattr(sim.Jobs, "_stop_left", lambda self, st, folder=None: False)
     d = root / "p" / "runs" / "20261103-120000-drc0"
     d.mkdir(parents=True)
     rec = _orphan(tmp_path)

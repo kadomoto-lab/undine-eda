@@ -5,6 +5,7 @@ job:<id>, cancel_job; a job an earlier server left is interrupted); a run whose 
 ngspice exits with; every failed .meas reported once, with its statement; PDK standard cells in a testbench."""
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -510,7 +511,9 @@ def test_standard_cells_in_a_testbench_get_their_spice_and_any_corner():
     lib_spice = prj.pdk.root / "libs.ref" / "sky130_fd_sc_hd" / "spice" / "sky130_fd_sc_hd.spice"
     job = srv.start_sim(ctx.work, "l", "tb", {"type": "op"}, corner="ss")
     text = (job.path / "netlist.cir").read_text()
-    assert f".include {lib_spice}" in text and text.count("sky130_fd_sc_hd.spice") == 1
+    # read from the copy with diode_2 at its physical size (cellfix), once
+    assert text.count(".include ") == 1 and re.search(r"\.include \S+/cells/sky130_fd_sc_hd-\w+\.spice\n", text), text
+    assert str(lib_spice) not in text and any("diode_2" in n for n in job.status()["notes"])
     assert " ss\n" in text and any("standard cells" in n for n in job.status()["notes"])
     srv.jobs.cancel(job)
     # included by the testbench itself (a code block): not twice, and a corner can still be chosen
@@ -518,7 +521,8 @@ def test_standard_cells_in_a_testbench_get_their_spice_and_any_corner():
                                             "params": {"name": "STD", "value": f".include {lib_spice}"}, "reason": "p"})[1]
     job = srv.start_sim(ctx.work, "l", "tb", {"type": "op"}, corner="ff")
     text = (job.path / "netlist.cir").read_text()
-    assert text.count("sky130_fd_sc_hd.spice") == 1 and " ff\n" in text
+    assert len(re.findall(r"\.include \S+/cells/sky130_fd_sc_hd-\w+\.spice\n", text)) == 1 and " ff\n" in text
+    assert str(lib_spice) not in text
     # the models reduced to what the testbench and the cells' SPICE use (their p-channel devices are hvt)
     copy = Path(job.status()["models"][0]["reduced"]).read_text()
     assert ".subckt  sky130_fd_pr__pfet_01v8_hvt " in copy and "sky130_fd_pr__nfet_g5v0d10v5 " not in copy

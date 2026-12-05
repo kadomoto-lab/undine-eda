@@ -123,6 +123,22 @@ The run's `VERILOG_FILES` are the top's RTL file and the files of the modules it
 settings show them with `dependency.<lib>` among the sources of `VERILOG_FILES`, and a module that two dependencies
 define is what the check lists as missing.
 
+A top cell whose intent is not yours to edit (a dependency's cell, hardened again with its pins where your design needs
+them) takes its port sides from the flow instead: `ports:` in the flow configuration, in the intent's format, is used
+over the intent's sides by the check, the derived settings and the run.
+
+```yaml
+top: {lib: sky130_dig_ip, cell: dig_ram_sp}
+ports: {clk: {side: W}, addr: S, wdata: S, rdata: N}     # a side alone is short for {side: ...}
+```
+
+A pin order file of your own (the variable `IO_PIN_ORDER_CFG`, e.g. `dir::../../flows/top.pin_order.cfg`, which
+LibreLane resolves against the run's folder) is passed as it is. LibreLane reads every `#` in it as a side (`#N`,
+`#SR`, `#BUS_SORT`) and every other word as a pin, so it cannot hold comments. The check refuses a line with a `#`
+that is not a side (also one after a pin: `clk  # the clock`), a side that runs into a word (`#North`), and words after
+a side written apart from its `#` (`# N the RAM's pins`), with the line number. A side's own pins on its line
+(`#N clk rst`) are fine.
+
 Before a run the tab lists what is missing (the clock, a side for each port) and the **derived settings**: every
 setting the run passes to LibreLane with the flow or intent entries it comes from. They are derived again for each run
 and kept with it (`config.json`, `pin_order.cfg`, `constraints.json`); change them in the flow or the intent, not in
@@ -187,6 +203,23 @@ guide](https://librelane.readthedocs.io/en/latest/installation/nix_installation/
 `nix-shell ~/librelane --run …`; `UNDINE_LIBRELANE` sets another command. Runs use the project's PDK as it is
 installed (`--manual-pdk`).
 
+LibreLane can also run in its container image: set `UNDINE_LIBRELANE` to a script that runs it with rootless podman
+(or rootless docker), the home folder mounted at its own path and the run's folder as the working folder:
+
+```sh
+#!/bin/sh
+exec podman run --rm -i --init --userns=keep-id -v "$HOME:$HOME" -w "$PWD" -e HOME="$HOME" \
+  -e PDK_ROOT="${PDK_ROOT:-$HOME/.ciel}" ghcr.io/librelane/librelane:3.0.17 librelane "$@"
+```
+
+The container's processes are not in the run's process group (the container runtime starts them), so ending the
+group (a cancel, the time limit, the server stopping) does not end them. Undine therefore also ends the processes in
+another PID namespace whose working folder is in the run: SIGTERM, then SIGKILL. This needs the `-w "$PWD"` above and
+a container that runs as you (rootless); `--init` lets a SIGTERM to `podman run` itself end the container. A job left
+behind by a server that was killed is stopped the same way by the next server or a cancel, even once `podman run` has
+gone. A shell of your own inside another container (a dev container) whose working folder is in that run is ended too,
+so leave the run's folder before cancelling.
+
 The agent reads flows (`list_flows`, `check_flow`), starts runs (`run_librelane`) and reads their results
 (`get_librelane_result`). It proposes a flow configuration with `write_flow` in its changeset: the file is part of
 the proposal, the review shows it (view *flow*, under the top cell), and it reaches the project when you adopt the
@@ -233,7 +266,12 @@ caravel:
   harden it, or logic around it, in a macro flow and place that macro. A macro's module is never read as RTL, even
   when a dependency defines it (a dependency's cell hardened in your project).
 - Each macro comes from the latest successful run of its flow. The run copies the macro's views into
-  `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets).
+  `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets). The
+  wrapper's timing analysis reads the macro's timing view of each corner (`max_ss_100C_1v60` at that corner, not the
+  typical one at every corner); a run with one view only uses it at every corner. A corner the wrapper times that the
+  macro's run has no view of (its flow set fewer `STA_CORNERS`) gets the macro's nearest view: the one of the same
+  process, voltage and temperature, else the typical one. With no view at all, OpenSTA would leave the macro out of the
+  timing paths without an error.
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.
 
 Undine's own build of a counter macro into the wrapper passes LibreLane's Magic / KLayout DRC and LVS, and the

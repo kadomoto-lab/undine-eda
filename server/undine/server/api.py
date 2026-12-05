@@ -34,7 +34,7 @@ from undine.checks import magicflow, parasitics, stdcells, tapeout, verify
 from undine.pdks import ciel, compat, fetchjobs, pcell, pdkops
 from undine.schematics import schematic, xschem, symbolcheck, symbolsync, netlist as netlistmod
 from undine.layouts import layoutstore, sdl
-from undine.simulation import modellib, sim
+from undine.simulation import cellfix, modellib, sim
 from undine import tools
 from undine.design import gatelevel, intent as intentmod, readme as readmemod, rtl, librelane
 from undine.layouts.layout import LayoutDB
@@ -87,10 +87,15 @@ def _is_cell_spice(statement: str, pdk: Pdk | None) -> bool:
     """Whether an .include names a file of one of the PDK's standard-cell libraries (libs.ref/<library>/spice/...):
     subcircuits made of the PDK's devices, no models."""
     parts = statement.split()
-    if pdk is None or len(parts) < 2:
+    return len(parts) >= 2 and _is_cell_file(parts[1].strip("'\""), pdk)
+
+
+def _is_cell_file(path: str, pdk: Pdk | None) -> bool:
+    """Whether `path` is a file of one of the PDK's standard-cell libraries (_is_cell_spice)."""
+    if pdk is None:
         return False
     try:
-        rel = Path(parts[1].strip("'\"")).resolve().relative_to(pdk.root.resolve()).parts
+        rel = Path(path).resolve().relative_to(pdk.root.resolve()).parts
     except (ValueError, OSError):
         return False
     return len(rel) == 4 and rel[0] == "libs.ref" and rel[2] == "spice" and \
@@ -130,6 +135,31 @@ def _cell_spice(text: str, pdk: Pdk | None) -> list[str]:
         if f is not None and f.resolve() not in included and str(f) not in out:
             out.append(str(f))
     return out
+
+
+def _cell_fixes(text: str, pdk: Pdk | None) -> tuple[str, list[str]]:
+    """`text` with each .include of a PDK standard-cell library file whose diode cells have junctions of an impossible
+    size (cellfix: SKY130's diode_2, 1e12 times too large under the models' scale) pointing at a corrected copy; and a
+    note for each."""
+    notes: list[str] = []
+
+    def repl(m):
+        if not _is_cell_file(m.group(3).strip("'\""), pdk):
+            return m.group(0)
+        hit = cellfix.corrected(Path(m.group(3).strip("'\"")))
+        if hit is None:
+            return m.group(0)
+        copy, cells = hit
+        notes.append(f"{Path(m.group(3).strip(chr(39) + chr(34))).name} gives the junction of "
+                     f"{', '.join(c.rsplit('__', 1)[-1] for c in cells)} about 1e12 times too large under the models' "
+                     f"scale (it would pin its net near ground): read from a copy with the physical size ({copy})")
+        q = '"' if re.search(r"\s", str(copy)) else ""
+        return f"{m.group(1)}{m.group(2)}{q}{copy}{q}"
+    if pdk is None:
+        return text, notes
+    # the include's path on its own line: quoted (spaces in it), or one word
+    return re.sub(r"^([ \t]*\.(?:include|inc))([ \t]+)(\"[^\"\n]+\"|'[^'\n]+'|\S+)[ \t]*$", repl, text,
+                  flags=re.M | re.I), notes
 
 
 def _dep_hash(project_path: Path, name: str) -> str | None:
@@ -849,6 +879,10 @@ class Server:
                    **({"extracted": {k: st.get("mode") for k, st in views.items()}} if views else {}),
                    **({"save": sorted(set(save))} if saved and save else {}),
                    **({"save": "all"} if save_all else {})}
+        # a standard-cell library's diodes of impossible size (SKY130's diode_2): read from a corrected copy, which the
+        # inputs below then hash (a run made before the correction is not reused for one after it)
+        text, fixed = _cell_fixes(text, prj.pdk)
+        notes += fixed
         # what ngspice reads besides the netlist, by hash: the original files its .lib / .include lines name (not the
         # reduced copy it gets), transitively, and the OSDI models; and the profile's model fields
         # relative paths from where ngspice runs: a job's own directory under runs/ (not made yet)

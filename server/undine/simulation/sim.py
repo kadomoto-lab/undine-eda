@@ -534,6 +534,7 @@ class Process(subprocess.Popen):
         """`job`: the job it runs for, whose status records it ("process": identity), so that a later server can stop
         what it left running (Jobs.interrupted: a server killed outright cannot); also its `proc`."""
         self.ended = os.name != "posix"
+        self.folder = job.path if job is not None else None      # its job's run: what a container runs there (stop)
         super().__init__(args, start_new_session=os.name == "posix", **kwargs)
         st = _proc_stat(self.pid)                        # the leader's start time: one given its pid later is another
         self.start = st[2] if st else None
@@ -564,8 +565,9 @@ class Foreign:
     stop ends all of it, alive sees all of it, and once seen empty it is never signalled again); one an Undine before
     process groups started is in that server's group, and only it is signalled."""
 
-    def __init__(self, pid: int | None, start: int | None):
+    def __init__(self, pid: int | None, start: int | None, folder: Path | None = None):
         self.pid, self.start = pid, start
+        self.folder = folder                             # its job's run: what a container runs there (stop)
         st = _proc_stat(pid) if pid is not None else None
         # the leader of a group of its own (its pid is the group's id) while it is the process recorded
         self.ended = not (st is not None and st[2] == start and st[3] == pid)
@@ -652,19 +654,28 @@ def alive(proc) -> bool:
     return False
 
 
-def left(st: dict) -> "Foreign | None":
+def left(st: dict, folder: Path | None = None) -> "Foreign | None":
     """The process group a job's status recorded ("process": a Process, which leads a group of its own), while any of
     it is still there: the process, or what it started that outlived it (a leader gone: its group's members, which
-    _members tells from a group of a process given that pid since). None: none is there, none was recorded, it was
-    recorded in another boot, or nothing tells (not Linux)."""
+    _members tells from a group of a process given that pid since). `folder`: the job's run, also what a container runs
+    there (_contained: a `podman run` client killed with its server, or gone on its own, leaves its container running);
+    stop ends that too, and a container's processes alone are something left as well (the group seen empty: "ended").
+    None: none is there, none was recorded, it was recorded in another boot, or nothing tells (not Linux)."""
     rec = st.get("process") if isinstance(st, dict) else None
     if not (ADOPT and isinstance(rec, dict) and isinstance(rec.get("pid"), int) and isinstance(rec.get("start"), int)
             and rec.get("boot") == _boot()):
         return None
-    proc = Foreign(rec["pid"], rec["start"])
+    proc = Foreign(rec["pid"], rec["start"], folder)
     if proc.ended and _proc_stat(rec["pid"]) is None:
         proc.ended = False                               # its leader gone: what it started may be there still
-    return proc if alive(proc) else None
+    return proc if alive(proc) or lingers(proc) else None
+
+
+def lingers(proc) -> bool:
+    """Whether a job's process (its group seen empty or not) has a container's processes still running in its run
+    (_contained; its `folder`: a Process started for a job, a Foreign one left() found with the job's run)."""
+    folder = getattr(proc, "folder", None)
+    return folder is not None and bool(_contained(folder))
 
 
 def _signal(proc, sig: int) -> None:
@@ -681,7 +692,69 @@ def _signal(proc, sig: int) -> None:
 def stop(proc) -> None:
     """Ends a job's process (a Popen, or a Foreign one), and (a Process, an adopted one leading its group) all of its
     group: SIGTERM, then SIGKILL to what is still there after STOP_GRACE_S. Returns once they are gone (after a
-    SIGKILL, STOP_GRACE_S at most)."""
+    SIGKILL, STOP_GRACE_S at most). A Process started for a job (and a Foreign one left() found with the job's run)
+    also has what a container runs in the job's run ended (stop_contained): a wrapper's `podman run` is in the group,
+    the container's processes are not."""
+    _stop_group(proc)
+    if getattr(proc, "folder", None) is not None:
+        stop_contained(proc.folder)
+
+
+def _contained(folder: Path) -> list[tuple[int, int]]:
+    """The processes (pid, start time) whose working directory is `folder` or below it and which are in another PID
+    namespace than this process: a container's (LibreLane run by a `podman run` / `docker run` wrapper, the run's
+    folder mounted at its own path). Their container runtime (conmon) started them, outside the process group of the
+    job's process, so stopping that group leaves them running. Those of this namespace (a shell someone opened in the
+    run, the runtime's monitor) are never among them. Only processes this user may read are seen (Linux: /proc)."""
+    try:
+        ours = os.readlink(PROC / "self" / "ns" / "pid")
+    except OSError:
+        return []
+    found = []
+    try:
+        for p in _procs(folder):
+            try:
+                if os.readlink(PROC / str(p["pid"]) / "ns" / "pid") != ours and p["state"] not in "ZX":
+                    found.append((p["pid"], p["start"]))
+            except OSError:
+                continue
+    except OSError:
+        return []
+    return found
+
+
+def stop_contained(folder: Path, grace: float | None = None) -> list[int]:
+    """Ends what containers run in a job's run (_contained): SIGTERM, then SIGKILL to what is still there after
+    `grace` (STOP_GRACE_S; 0: SIGKILL at once). Once the processes in a container have gone, the container ends (and
+    `podman run --rm` removes it). The pids signalled."""
+    grace = STOP_GRACE_S if grace is None else grace
+    procs = _contained(folder)
+
+    def send(sig: int) -> None:
+        for pid, start in procs:
+            st = _proc_stat(pid)
+            if st is not None and st[2] == start and st[0] not in "ZX":     # that process still, not one given its pid
+                try:
+                    os.kill(pid, sig)
+                except OSError:                          # gone, or not ours to signal (a root container's)
+                    pass
+
+    def left() -> bool:
+        return any((st := _proc_stat(pid)) is not None and st[2] == start and st[0] not in "ZX" for pid, start in procs)
+
+    if not procs:
+        return []
+    if grace > 0:
+        send(signal.SIGTERM)
+        end = time.monotonic() + grace
+        while left() and time.monotonic() < end:
+            time.sleep(0.05)
+    if left():
+        send(signal.SIGKILL)
+    return [pid for pid, _ in procs]
+
+
+def _stop_group(proc) -> None:
     if not alive(proc):
         return
     _signal(proc, signal.SIGTERM)
@@ -898,7 +971,7 @@ class Jobs:
                     return False
             out = st["state"] == "queued" or self._take(job, st) is False
         if out and not _simulation(st):
-            self._stop_left(st)
+            self._stop_left(st, job.path)
         return out
 
     def _abandoned(self, job: Job, st: dict) -> bool:
@@ -1207,7 +1280,7 @@ class Jobs:
         RTL ...) this server runs is cancelled also between two of its steps (Magic, then Netgen; a build, then its
         run): its runner starts no further one (step) and records nothing over the cancel (record)."""
         if job.id not in self.live:
-            rest = left(job.status())                   # before status, which may stop it itself (interrupted)
+            rest = left(job.status(), job.path)         # before status, which may stop it itself (interrupted)
             st = self.status(job)
             if job.id not in self.live and st.get("state") not in ("queued", "running"):
                 if rest is None:
@@ -1222,7 +1295,7 @@ class Jobs:
             if job.cancelled:
                 return False
             if st.get("state") not in ("queued", "running"):
-                rest = job.proc if alive(job.proc) else left(st)
+                rest = job.proc if alive(job.proc) or lingers(job.proc) else left(st, job.path)
             elif not (ours or alive(job.proc) or (job.id in self.live and not _simulation(st))):
                 return False
             else:
@@ -1230,7 +1303,7 @@ class Jobs:
                 job.set(state=state, finished=time.time(), drop=("queue_position",), **({"error": why} if why else {}))
                 self._dequeue(job)
                 self.turn.notify_all()
-                rest = job.proc if alive(job.proc) else None
+                rest = job.proc if alive(job.proc) or lingers(job.proc) else None     # a client gone, its container not
                 if rest is None:
                     return True
         if rest is None:
@@ -1238,11 +1311,11 @@ class Jobs:
         self._halt(rest)
         return True
 
-    def _stop_left(self, st: dict) -> bool:
+    def _stop_left(self, st: dict, folder: Path | None = None) -> bool:
         """Stops (in the background) the process group a job's status recorded (left) when any of it is still there:
         the tools of a run whose server was killed (no exit of its ended them), or what a job's process started that
-        outlived it. False: nothing is there."""
-        proc = left(st)
+        outlived it; with `folder` (the job's run), what a container runs there too. False: nothing is there."""
+        proc = left(st, folder)
         if proc is None:
             return False
         self._halt(proc)
@@ -1402,7 +1475,7 @@ class Jobs:
                     continue
                 if not _simulation(st):                 # a DRC's, LVS's ... tools a killed server left: stopped
                     if isinstance(st.get("server"), dict) and not self._elsewhere(job, st):
-                        self._stop_left(st)
+                        self._stop_left(st, job.path)
                 elif self._take(job, st, sorted(procs, key=lambda p: p["start"])):
                     out["adopted"].append(job.id)
         for e in self._journaled():
@@ -1719,6 +1792,8 @@ def _stop_all() -> None:
             try:
                 if alive(proc):                          # not a group id that may be another's now
                     _signal(proc, signal.SIGKILL)
+                if getattr(proc, "folder", None) is not None:
+                    stop_contained(proc.folder, grace=0)     # a container's processes, outside its group
             except Exception:                    # one that cannot be ended keeps none of the others from it
                 pass
 

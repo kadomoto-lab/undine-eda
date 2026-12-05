@@ -36,13 +36,15 @@ dependency module in it that is no macro is a missing entry of check_flow (put i
   configuration before you save it.
 - `write_flow(flow, config, reason)` proposes a flow configuration (`flows/<flow>.yaml`) in your changeset. The person
   reviews and adopts it with the rest; `run_librelane` runs it in your working copy before that.
-  `config`: `{top: {lib, cell}, source, clock: {port, period_ns}, floorplan: {die_area_um | core_util}, variables}`.
+  `config`: `{top: {lib, cell}, source, clock: {port, period_ns}, floorplan: {die_area_um | core_util}, variables, ports}`.
 - `run_librelane(flow)` starts a run and returns a job id at once. Runs take minutes.
 - `wait_for(events=["job:<id>"], timeout_s=300)` returns when the run ends, instead of polling.
 - `get_librelane_result(job)` gives the state; when done, the key metrics (cells, area, timing slack and violations,
   DRC / LVS / antenna counts, power), the final GDS and errors.
 
-Port sides come from the intent (`set_port_intent`). Set them rather than editing the flow's variables by hand.
+Port sides come from the intent (`set_port_intent`). Set them rather than editing the flow's variables by hand. For a
+top whose intent is read-only (a dependency's cell), give the sides in the flow instead: `ports: {clk: W, rdata: N}`
+(`{side: ...}` per port, as in the intent), used over the intent's.
 
 **From a schematic of standard cells.** `source: schematic` builds a cell drawn from standard cells from its
 schematic as drawn: LibreLane only reads its gate-level netlist (no synthesis), with no resizing, buffering, clock tree

@@ -8,7 +8,8 @@ When you finish, you have:
 
 - a top cell `tt_um_undine_inv` that fills a 1x2 tile (161 × 225.76 µm), with the inverter wired from the analog pin
   `ua[0]` to `ua[1]`;
-- a clean sign-off: KLayout DRC, Magic DRC, KLayout LVS and Magic + Netgen LVS, all on the design as it is now;
+- a clean sign-off: KLayout DRC, Magic DRC, Magic's antenna check, KLayout LVS and Magic + Netgen LVS, all on the
+  design as it is now;
 - a zip with `gds/`, `lef/`, `src/project.v`, `info.yaml`, `docs/info.md` and a `report.json` that records what was
   checked.
 
@@ -185,18 +186,20 @@ the layout wires two pads, so `analog_pins` must be 2. Put back `2` and the two 
 ## 6. Run the sign-off suite
 
 The layout checks look at geometry and pins. Design rules and connectivity come from the **Sign-off suite**: every
-KLayout DRC deck of the PDK, Magic DRC, and LVS with KLayout and with Magic + Netgen. For this target, KLayout LVS
+KLayout DRC deck of the PDK, Magic DRC, Magic's [antenna check](../guide/tapeout.md#antenna-check), and LVS with KLayout
+and with Magic + Netgen. For this target, KLayout LVS
 runs flat with `VGND` as the substrate net, as the tile is wired on the chip.
 
 === "Browser"
 
-    The panel lists seven checks, each marked **not run** until the suite has run it:
+    The panel lists eight checks, each marked **not run** until the suite has run it:
 
     - KLayout `sky130A_mr.drc`
     - KLayout `met_min_ca_density.lydrc`
     - KLayout `pin_label_purposes_overlapping_drawing.rb.drc`
     - KLayout `zeroarea.rb.drc`
     - Magic DRC
+    - Magic antenna
     - KLayout LVS
     - Magic + Netgen LVS
 

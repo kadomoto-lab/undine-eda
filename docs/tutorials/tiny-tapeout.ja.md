@@ -8,7 +8,7 @@ Tiny Tapeout のリポジトリに入れるファイルのバンドルを出力�
 
 - 1x2 のタイル(161 × 225.76 µm)いっぱいの最上位セル `tt_um_undine_inv`。インバータはアナログピン `ua[0]` から `ua[1]` へ
   つながっています。
-- クリーンなサインオフ。KLayout の DRC、Magic の DRC、KLayout の LVS、Magic + Netgen の LVS を、すべて今の設計に対して実行した結果です。
+- クリーンなサインオフ。KLayout の DRC、Magic の DRC、Magic のアンテナチェック、KLayout の LVS、Magic + Netgen の LVS を、すべて今の設計に対して実行した結果です。
 - `gds/`、`lef/`、`src/project.v`、`info.yaml`、`docs/info.md` と、何をチェックしたかを記録した `report.json` が入った zip。
 
 タイルはスクリプトで作るので、このチュートリアルで扱うのは描画ではなく、テープアウトの手順です。最後の節では、バンドルを
@@ -191,18 +191,19 @@ ua[0] has no description (pinout in info.yaml); ua[1] has no description (pinout
 ## 6. サインオフ一式を実行する
 
 レイアウトのチェックが見るのは、図形とピンです。デザインルールと接続は **サインオフ検証** でチェックします。PDK のすべての KLayout の
-DRC デッキ、Magic の DRC、そして KLayout と Magic + Netgen による LVS です。この対象では、KLayout の LVS は、タイルがチップ上で
+DRC デッキ、Magic の DRC、Magic の[アンテナチェック](../guide/tapeout.md#antenna-check)、そして KLayout と Magic + Netgen による LVS です。この対象では、KLayout の LVS は、タイルがチップ上で
 配線されるとおりに、フラットに、基板のネットを `VGND` として実行します。
 
 === "ブラウザ"
 
-    パネルには 7 つのチェックが並び、一式が実行するまでは、どれも **未実行**(**not run**)と表示されます:
+    パネルには 8 つのチェックが並び、一式が実行するまでは、どれも **未実行**(**not run**)と表示されます:
 
     - KLayout `sky130A_mr.drc`
     - KLayout `met_min_ca_density.lydrc`
     - KLayout `pin_label_purposes_overlapping_drawing.rb.drc`
     - KLayout `zeroarea.rb.drc`
     - Magic DRC
+    - Magic antenna
     - KLayout LVS
     - Magic + Netgen LVS
 

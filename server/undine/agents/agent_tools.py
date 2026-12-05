@@ -3340,8 +3340,8 @@ def _import_layout(c: ToolCtx, a: dict):
     from undine.store.project import stdcell_copies
     with db.lock:
         copies = stdcell_copies(db.layout, db.pdk)
-        unplaced = sorted(n for n in copies if not any(True for _ in db.layout.cell(n).each_parent_cell())
-                          and n not in res["top"])
+        unplaced = sorted(n for n in stdcell_copies(db.layout, db.pdk, prefixed=True)
+                          if not any(True for _ in db.layout.cell(n).each_parent_cell()) and n not in res["top"])
     if copies & set(res["added"]):
         out["stdcell_copies"] = len(copies & set(res["added"]))     # a run with macros: each macro's, prefixed
     if unplaced:

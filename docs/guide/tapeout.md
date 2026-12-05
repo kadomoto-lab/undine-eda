@@ -145,20 +145,27 @@ zero area), Magic DRC, Magic's [antenna check](#antenna-check), and LVS.
 ### LVS of a hardened wrapper
 
 A wrapper hardened from its RTL has no schematic. Its LVS compares the layout with the powered netlists of its
-LibreLane run instead, as cf-precheck compares it with `verilog/gl`: the suite takes the newest finished run whose top
-cell is the layout cell, reads its `final/pnl/<top>.pnl.v` and the macros' `.pnl.v` the run copied (`macros/<flow>/`),
-and writes them as SPICE with the PDK's standard cells (Magic + Netgen; KLayout LVS is not run on it). So import the
-GDS of that run. The sign-off panel names the run as the check's reference, and a newer run makes the check outdated.
-`POST .../netgen-lvs` with `librelane_run` compares with another run.
+LibreLane run instead, as cf-precheck compares it with `verilog/gl`: of the finished runs whose top cell is the layout
+cell, the suite takes the newest whose final GDS has the layout's top cell (the run you imported), else the newest,
+reads its `final/pnl/<top>.pnl.v` and the macros' `.pnl.v` the run copied (`macros/<flow>/`), and writes them as SPICE
+with the PDK's standard cells (Magic + Netgen; KLayout LVS is not run on it). A later run you have not imported does
+not replace it. The sign-off panel names the run as the check's reference, with "its GDS is not this layout" when no
+run's GDS is the layout; importing another run makes the check outdated. `POST .../netgen-lvs` with `librelane_run`
+compares with another run. A constant no tie cell drives (`assign io_oeb[3] = 1'b0`) is a net of its own. Two ports
+of the wrapper an `assign` makes one net (`assign io_out[5] = io_out[4]`) stop the check with a message: Magic's
+extraction names that net after one of the two labels, and Netgen cannot match both pins. Drive each port from its own
+buffer.
 
 The cells a run adds for the layout alone (fill, tap, decap, antenna diode) are left out of both sides, also in the
 macros. LibreLane's stream-out gives each macro's copies of the standard cells a prefix of two characters
-(`SB_sky130_fd_sc_hd__decap_3`); Undine reads those as the PDK's cells, in Magic's copy and in KLayout's.
+(`SB_sky130_fd_sc_hd__decap_3`); Undine knows them by the PDK's name, so the physical ones lose their devices in
+Magic's copy (and in KLayout's) as the design's own do.
 
 The comparison is flat. On the `user_project_wrapper` of an RV32I microcontroller with two macros (708k devices,
 368k nets) the check took 38 minutes: Magic extracted in 2 minutes and Netgen compared in 36; preparing the reference took 10 s once, and is
 kept while the run's netlists stay the same. The check runs in the background like the others, within the 3-hour limit
-of each step of a Magic + Netgen job, so the suite starts it with the rest; other checks finish while it runs.
+of each step of a Magic + Netgen job (it has no shorter limit of its own), so the suite starts it with the rest; other
+checks finish while it runs.
 
 ### Importing a run with macros
 
@@ -166,8 +173,8 @@ A run that places macros brings each macro's copies of the standard cells into t
 `SB_` cells and 44 `KW_` cells for the two macros above, as layout-only cells of their own (the library stores one file
 per cell). The import's answer counts them (`stdcell_copies`). When you import a later run, replacing the macro cells,
 the old run's set is no longer placed: the answer lists it (`unplaced_stdcell_copies`), and an import with `prune:
-true` (`undine import --prune`) deletes those copies. It deletes only copies of standard cells that no cell places and
-whose folder holds nothing but the layout.
+true` (`undine import --prune`) deletes those copies. It deletes only prefixed copies of standard cells that no cell
+places and whose folder holds nothing but the layout; a cell under the PDK's own name is never listed or deleted.
 
 ### The repository tree
 
@@ -178,14 +185,15 @@ wrapper flow hardens with), the bundle also holds `caravel_user_project/`, the r
 - the template's files without its example design: `user_proj_example`'s RTL, views and OpenLane configuration, its
   tests (`verilog/dv/io_ports`, `la_test1`, `la_test2`, `mprj_stimulus`, `wb_port`, `dv/cocotb/user_proj_tests`,
   taken out of `cocotb_tests.py`) and the CI workflow that hardens and verifies them;
-- the exported GDS as `gds/user_project_wrapper.gds`, and from the wrapper's LibreLane run (the newest finished one, or
+- the exported GDS as `gds/user_project_wrapper.gds`, and from the wrapper's LibreLane run (the one the LVS takes, or
   `run`) the LEF, DEF, SDC, powered netlists (`verilog/gl/`), SPEF and timing views of the wrapper and its macros;
 - `verilog/rtl/`: the wrapper's RTL and each macro's sources, from the run that made the macro the wrapper placed
-  (dependency RTL included), with `uprj_netlists.v` and `verilog/includes/` listing them;
+  (dependency RTL included), with `uprj_netlists.v` and `verilog/includes/` listing them in the order of the macro run's
+  `VERILOG_FILES`, a file two macros share once;
 - `openlane/user_project_wrapper/config.json`: the run's LibreLane configuration with its paths rewritten to the tree;
 - `lvs/user_project_wrapper/lvs_config.json` with the design's netlists, for cf-precheck's LVS;
-- `signoff/user_project_wrapper/`: the run's metrics, resolved configuration, STA summary, and LVS, DRC and antenna
-  reports. The SDF and the per-corner timing reports stay in the run (hundreds of MB);
+- `signoff/user_project_wrapper/`: the run's metrics, resolved configuration, STA summary, LVS, DRC and antenna
+  reports, `OPENLANE_VERSION` and `PDK_SOURCES`. The SDF and the per-corner timing reports stay in the run (hundreds of MB);
 - `design_info.yaml`'s clock set to the run's clock period.
 
 What is your design's own comes as paths on the server: **user_defines** (`verilog/rtl/user_defines.v`, the GPIO
@@ -193,8 +201,9 @@ power-on modes; without it the template's stays and the export warns) and **dv**
 separated by commas, copied into `verilog/dv/` and run by its Makefile). The export checks that the run's GDS has the
 exported top cell (`cf_tree_run`, a warning otherwise). `report.json` records the tree (`caravel_user_project`): the
 run, the template's commit and the open_pdks commits its Makefile pins for the precheck (`OPEN_PDKS_COMMIT`) and for
-its LVS (`OPEN_PDKS_COMMIT_LVS`). The views are hard links to the run's files where the file system allows it; the
-zip holds copies, a few hundred MB for a wrapper with large macros.
+its LVS (`OPEN_PDKS_COMMIT_LVS`), and the sha256 of every file of the tree (`files`). The tree's files are copies,
+never links to the run's: editing the tree leaves the run and the bundle's GDS as they are. With the zip, a wrapper
+with large macros takes a few hundred MB.
 
 The bundle holds `gds/<wrapper>.gds`, `report.json` and `SUBMIT.md`. Without the tree, `SUBMIT.md` lists the files to
 add to the `caravel_user_project` repository next to the GDS, then the two ChipFoundry CLI steps: `cf precheck`, then

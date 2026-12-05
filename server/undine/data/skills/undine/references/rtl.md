@@ -68,6 +68,6 @@ After the wrapper run, `import_layout(lib, job)` brings the wrapper, the macros 
 cells under LibreLane's two-character prefix (`SB_sky130_fd_sc_hd__inv_2`; `stdcell_copies` counts them). A later
 run's import leaves the earlier set unplaced (`unplaced_stdcell_copies`); the person deletes it with an import with
 `prune` (API or `undine import --prune`). The wrapper has no schematic: the Tapeout panel's sign-off suite compares
-its layout with the run's powered netlists (Magic + Netgen, about 40 minutes for a large wrapper; run_checks does not
-run it). The ChipFoundry export with `template` (the caravel_user_project checkout) writes the repository tree
+its layout with the powered netlists of the run whose GDS was imported (Magic + Netgen, about 40 minutes for a large
+wrapper; run_checks does not run it; two wrapper ports joined by an `assign` stop it with a message). The ChipFoundry export with `template` (the caravel_user_project checkout) writes the repository tree
 (`caravel_user_project/`), with `user_defines` and your `dv` tests.

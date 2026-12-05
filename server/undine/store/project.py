@@ -656,13 +656,15 @@ class ProjectStore:
         return prj
 
 
-def stdcell_copies(layout: kdb.Layout, pdk) -> set[str]:
+def stdcell_copies(layout: kdb.Layout, pdk, prefixed: bool = False) -> set[str]:
     """The cells of a library's layout that are copies of the PDK's standard cells: under their PDK names, or under
-    the prefix LibreLane's stream-out gives each macro's cells (Profile.stdcell_base: SB_sky130_fd_sc_hd__inv_2)."""
+    the prefix LibreLane's stream-out gives each macro's cells (Profile.stdcell_base: SB_sky130_fd_sc_hd__inv_2);
+    `prefixed`: those under a prefix only."""
     prof = getattr(pdk, "profile", None)
     if prof is None or not prof.stdcells:
         return set()
-    return {c.name for c in layout.each_cell() if not c.is_ghost_cell() and prof.stdcell_base(c.name)}
+    return {c.name for c in layout.each_cell() if not c.is_ghost_cell() and (b := prof.stdcell_base(c.name))
+            and not (prefixed and b == c.name)}
 
 
 def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (), pdk=None, prune: bool = False,
@@ -676,9 +678,10 @@ def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (
 
     With the project's `pdk`, `report` gets {"stdcell_copies": [the cells added that are copies of the PDK's standard
     cells (stdcell_copies; a LibreLane GDS with macros brings each macro's set under its own prefix)], "unplaced":
-    [the library's standard-cell copies that no cell places after the import: an earlier run's set, which a replaced
-    macro no longer places], "pruned": [...]}. `prune` deletes those unplaced copies, only layout-only ones (a folder
-    with nothing but the layout) and none the file has as a top cell."""
+    [the library's prefixed standard-cell copies that no cell places after the import: an earlier run's set, which a
+    replaced macro no longer places; a cell under the PDK's own name is never listed], "pruned": [...]}. `prune`
+    deletes those unplaced copies, only layout-only ones (a folder with nothing but the layout) and none the file has
+    as a top cell."""
     from undine.layouts.layout import CellClash, _content
     if lib.readonly or lib.layout_file:
         raise ValueError("library is read-only")
@@ -703,7 +706,8 @@ def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (
     added = sorted(set(layoutstore.snapshot(ly)) - set(saved))
     copies = stdcell_copies(ly, pdk)
     tops = {c.name for c in other.top_cells()}
-    unplaced = sorted(n for n in copies if n not in tops and not any(True for _ in ly.cell(n).each_parent_cell()))
+    unplaced = sorted(n for n in stdcell_copies(ly, pdk, prefixed=True)
+                      if n not in tops and not any(True for _ in ly.cell(n).each_parent_cell()))
 
     def layout_only(n: str) -> bool:
         d = layoutstore.cell_path(lib.path, n).parent

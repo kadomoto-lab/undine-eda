@@ -36,11 +36,11 @@ Conventions:
   `replace` names it (`true`: every one); a cell with the same content stays as it is. A replaced cell becomes the
   file's; the cells its old version placed stay in the library, also those the file's version no longer places.
   Both answer `stdcell_copies` (how many of the new cells are copies of the PDK's standard cells; a run with macros
-  brings each macro's under LibreLane's prefix) and `unplaced_stdcell_copies` (such copies no cell places after the
-  import); with `prune: true` they delete those that are layout-only and say how many (`pruned`).
+  brings each macro's under LibreLane's prefix) and `unplaced_stdcell_copies` (the prefixed copies no cell places after
+  the import); with `prune: true` they delete those that are layout-only and say how many (`pruned`).
 - `POST /api/p/{project}/netgen-lvs` takes `librelane_run` (a job id) in place of a schematic: the reference is that
   LibreLane run's powered netlists (`final/pnl` and the macros' `.pnl.v`) with the PDK's standard cells. The sign-off
-  suite of a cell with no schematic uses its newest finished run ([LVS of a hardened
+  suite of a cell with no schematic uses the newest finished run whose GDS is the layout, else the newest ([LVS of a hardened
   wrapper](../guide/tapeout.md#lvs-of-a-hardened-wrapper)).
 - The ChipFoundry export (`POST .../l/{lib}/tapeout/{cell}/export`, target `chipfoundry-caravel`) takes `template` (a
   caravel_user_project checkout on the server), `run`, `user_defines` and `dv` in `params` and then writes

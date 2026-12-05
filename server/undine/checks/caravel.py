@@ -12,15 +12,17 @@ LibreLane run, `write_tree` writes `caravel_user_project/` into the bundle:
     lef/ def/ sdc/ verilog/gl/  the wrapper's and the macros' views from the run (powered netlists in verilog/gl)
     spef/ lib/                  their parasitics and timing views, per corner (multicorner/) and nominal
     verilog/rtl/                the wrapper's RTL (src/ of the run), each macro's sources (src/ of the macro's run, found
-                                by its powered netlist; dependency RTL included), user_defines.v when given,
+                                by its powered netlist; dependency RTL included; listed in the order of the macro run's
+                                VERILOG_FILES, a file two macros share once), user_defines.v when given,
                                 uprj_netlists.v and verilog/includes/ listing them
     openlane/user_project_wrapper/config.json   the run's LibreLane configuration, paths rewritten to the tree
     lvs/<wrapper>/lvs_config.json               the netlists cf-precheck's LVS reads
-    signoff/<wrapper>/          the run's metrics, resolved configuration, STA summary, LVS / DRC / antenna reports
+    signoff/<wrapper>/          the run's metrics, resolved configuration, STA summary, LVS / DRC / antenna reports,
+                                OPENLANE_VERSION and PDK_SOURCES
     verilog/dv/<test>/          tests of your own (a hook: directories given as `dv`), run by verilog/dv/Makefile
 
-The SDF and the per-corner timing reports stay in the run (hundreds of MB). What is design-specific (a testbench, the
-GPIO modes in user_defines.v) comes from the caller.
+Every file is a copy (report.json records its sha256). The SDF and the per-corner timing reports stay in the run
+(hundreds of MB). What is design-specific (a testbench, the GPIO modes in user_defines.v) comes from the caller.
 """
 from __future__ import annotations
 
@@ -71,12 +73,39 @@ def _rev(template: Path) -> str | None:
 
 
 def _put(src: Path, dst: Path) -> None:
-    """A hard link where the file system allows it (the views are large and never edited in place), else a copy."""
+    """A copy: never a link, so that editing the tree or hardening from it leaves the run and the bundle's GDS (whose
+    hash report.json records) as they are."""
     dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dst)
+
+
+def file_shas(tree: Path) -> dict[str, str]:
+    """{path under the tree: sha256} of every file (read in blocks: the views reach hundreds of MB)."""
+    import hashlib
+    out = {}
+    for p in sorted(tree.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            h = hashlib.sha256()
+            with p.open("rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            out[p.relative_to(tree).as_posix()] = h.hexdigest()
+    return out
+
+
+def _sources(mrun: Path) -> list[Path]:
+    """A macro run's Verilog sources under src/, in the order of its VERILOG_FILES (dir::src/...; SystemVerilog
+    packages come before their users); else every .v / .sv there, sorted."""
     try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copyfile(src, dst)
+        listed = json.loads((mrun / "config.json").read_text()).get("VERILOG_FILES") or []
+    except (OSError, ValueError):
+        listed = []
+    out = []
+    for v in [listed] if isinstance(listed, str) else listed:
+        if isinstance(v, str) and v.startswith("dir::src/") and (f := mrun / v[len("dir::"):]).is_file() \
+                and f.suffix in (".v", ".sv") and f not in out:
+            out.append(f)
+    return out or [f for f in sorted((mrun / "src").rglob("*")) if f.is_file() and f.suffix in (".v", ".sv")]
 
 
 def _macro_run(project_path: Path, pnl: Path, flow: str) -> Path | None:
@@ -99,7 +128,7 @@ def _macro_run(project_path: Path, pnl: Path, flow: str) -> Path | None:
 def write_tree(bundle: Path, gds: Path, template: Path, run: Path, project_path: Path,
                user_defines: Path | None = None, dv: list[Path] | None = None) -> dict:
     """Writes bundle/caravel_user_project/ (module docstring) and returns what it holds: {"dir", "run", "template":
-    {"rev", pins}, "macros", "rtl", "dv", "files", "warnings"}."""
+    {"rev", pins}, "macros", "rtl", "dv", "files": {path: sha256}, "warnings"}."""
     out = bundle / "caravel_user_project"
     final = run / "runs" / "undine" / "final"
     W = WRAPPER
@@ -147,6 +176,7 @@ def write_tree(bundle: Path, gds: Path, template: Path, run: Path, project_path:
     # 3. the macros, as the run used them (macros/<flow>/), and their sources
     macros: dict[str, str] = {}                        # cell -> flow
     rtl_files: list[str] = []
+    listed: dict[bytes, str] = {}                      # content -> the file listed with it: a dependency two macros share
     for d in sorted((run / "macros").iterdir()) if (run / "macros").is_dir() else []:
         pnl = sorted(d.glob("*.pnl.v"))
         if not pnl:
@@ -172,10 +202,11 @@ def write_tree(bundle: Path, gds: Path, template: Path, run: Path, project_path:
             continue
         for f in sorted((mrun / "src").rglob("*")):
             if f.is_file() and f.suffix in RTL_SUFFIXES:
-                rel = f"{cell}/{f.relative_to(mrun / 'src').as_posix()}"
-                _put(f, out / "verilog" / "rtl" / rel)
-                if f.suffix in (".v", ".sv"):
-                    rtl_files.append(rel)
+                _put(f, out / "verilog" / "rtl" / cell / f.relative_to(mrun / "src"))
+        for f in _sources(mrun):                       # listed once: a module declared twice breaks caravel's testbench
+            rel = f"{cell}/{f.relative_to(mrun / 'src').as_posix()}"
+            if listed.setdefault(f.read_bytes(), rel) == rel:
+                rtl_files.append(rel)
 
     # 4. the wrapper's RTL, user_defines.v, the file lists caravel's testbenches read
     rtl = out / "verilog" / "rtl"
@@ -252,6 +283,16 @@ def write_tree(bundle: Path, gds: Path, template: Path, run: Path, project_path:
         if src.is_file():
             _put(src, so / name)
     (so / "UNDINE_RUN").write_text(f"{run.name}\n")
+    try:                                               # what the template's flow writes next to its sign-off reports
+        res = json.loads((run / "runs" / "undine" / "resolved.json").read_text())
+    except (OSError, ValueError):
+        res = {}
+    if ver := (res.get("meta") or {}).get("librelane_version"):
+        (so / "OPENLANE_VERSION").write_text(f"LibreLane {ver}, through Undine\n")
+    if res.get("PDK"):
+        commit = Path(str(res.get("PDK_ROOT") or "")).name
+        (so / "PDK_SOURCES").write_text(f"{res['PDK']}" + (f" open_pdks {commit}" if re.fullmatch(r"[0-9a-f]{40}", commit)
+                                                           else "") + "\n")
     tag = run / "runs" / "undine"
     for pat, name in (("*-openroad-stapostpnr/summary.rpt", "sta_summary.rpt"), ("*-netgen-lvs/lvs.rpt", "lvs.rpt"),
                       ("*-magic-drc/reports/drc_violations.magic.rpt", "drc.magic.rpt"),
@@ -264,7 +305,7 @@ def write_tree(bundle: Path, gds: Path, template: Path, run: Path, project_path:
     names = []
     for src in dv or []:
         dst = out / "verilog" / "dv" / src.name
-        shutil.copytree(src, dst, dirs_exist_ok=True)
+        shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)   # links stay links: nothing from outside
         names.append(src.name)
     mk = out / "verilog" / "dv" / "Makefile"
     if mk.is_file():
@@ -282,6 +323,5 @@ def write_tree(bundle: Path, gds: Path, template: Path, run: Path, project_path:
         + (f"- The template pins open_pdks {pins['OPEN_PDKS_COMMIT'][:10]} for the precheck"
            + (f" and {pins['OPEN_PDKS_COMMIT_LVS'][:10]} for its LVS" if pins.get("OPEN_PDKS_COMMIT_LVS") else "")
            + ".\n" if pins.get("OPEN_PDKS_COMMIT") else ""))
-    files = sum(1 for p in out.rglob("*") if p.is_file())
     return {"dir": out.name, "run": run.name, "template": {"rev": rev, **pins}, "macros": macros,
-            "rtl": len(rtl_files), "dv": names, "files": files, "warnings": warnings}
+            "rtl": len(rtl_files), "dv": names, "files": file_shas(out), "warnings": warnings}

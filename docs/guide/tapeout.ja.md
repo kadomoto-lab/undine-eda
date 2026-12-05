@@ -139,20 +139,25 @@ Magic の DRC、Magic の[アンテナチェック](#antenna-check)、LVS を実
 ### ハード化したラッパーの LVS { #lvs-of-a-hardened-wrapper }
 
 RTL からハード化したラッパーには回路図がありません。その LVS は、cf-precheck が `verilog/gl` と比べるのと同じく、レイアウトを
-LibreLane の実行の電源付きネットリストと比べます。サインオフ一式は、レイアウトのセルを最上位とする終了済みの最新の実行を選び、
-その `final/pnl/<top>.pnl.v` と、実行がコピーしたマクロの `.pnl.v`(`macros/<flow>/`)を読んで、PDK の標準セル付きの SPICE にします
-(Magic + Netgen。これには KLayout の LVS は実行しません)。ですから、その実行の GDS をインポートしてください。サインオフのパネルは
-その実行をチェックの参照として示し、より新しい実行があるとチェックは古くなります。`POST .../netgen-lvs` に `librelane_run` を
-指定すると、別の実行と比べます。
+LibreLane の実行の電源付きネットリストと比べます。サインオフ一式は、レイアウトのセルを最上位とする終了済みの実行のうち、最終 GDS が
+レイアウトの最上位セルを持つ最新のもの(インポートした実行)、なければ最新のものを選び、その `final/pnl/<top>.pnl.v` と、実行が
+コピーしたマクロの `.pnl.v`(`macros/<flow>/`)を読んで、PDK の標準セル付きの SPICE にします(Magic + Netgen。これには KLayout の LVS は
+実行しません)。インポートしていない後の実行がそれに取って代わることはありません。サインオフのパネルはその実行をチェックの参照として
+示し、どの実行の GDS もレイアウトでないときは「its GDS is not this layout」と添えます。別の実行をインポートするとチェックは古くなります。
+`POST .../netgen-lvs` に `librelane_run` を指定すると、別の実行と比べます。タイセルが駆動しない定数(`assign io_oeb[3] = 1'b0`)は
+それだけのネットです。ラッパーの 2 つのポートを `assign` が 1 つのネットにする(`assign io_out[5] = io_out[4]`)と、チェックは
+メッセージを出して止まります。Magic の抽出はそのネットに 2 つのラベルの一方の名前を付け、Netgen は両方のピンを対応させられないからです。
+ポートはそれぞれ専用のバッファで駆動してください。
 
 実行がレイアウトのためだけに加えるセル(fill、tap、decap、アンテナダイオード)は、マクロの中のものも含めて両側から除きます。
 LibreLane のストリームアウトは、各マクロの標準セルのコピーに 2 文字のプレフィックスを付けます(`SB_sky130_fd_sc_hd__decap_3`)。
-Undine はそれを、Magic 用のコピーでも KLayout 用のコピーでも PDK のセルとして読みます。
+Undine はそれを PDK の名前で知っているので、物理セルは Magic 用のコピーで(KLayout 用のコピーでも)、設計自身のものと同じく
+デバイスを失います。
 
 比較はフラットです。マクロを 2 つ持つ RV32I マイコンの `user_project_wrapper`(708k デバイス、368k ネット)では、チェックに 38 分かかりました。Magic の抽出が 2 分、
 Netgen の比較が 36 分です。参照の準備は最初の 1 回に 10 秒かかり、実行のネットリストが変わらないあいだは保持します。このチェックは
-ほかと同じくバックグラウンドで、Magic + Netgen のジョブの各ステップの 3 時間の制限内で動くので、サインオフ一式はほかのチェックと一緒に
-開始します。それが動いているあいだに、ほかのチェックは終わります。
+ほかと同じくバックグラウンドで、Magic + Netgen のジョブの各ステップの 3 時間の制限内で動く(それより短い独自の制限はありません)ので、
+サインオフ一式はほかのチェックと一緒に開始します。それが動いているあいだに、ほかのチェックは終わります。
 
 ### マクロを持つ実行のインポート { #importing-a-run-with-macros }
 
@@ -160,7 +165,8 @@ Netgen の比較が 36 分です。参照の準備は最初の 1 回に 10 秒�
 `SB_` のセルが 99 個、`KW_` のセルが 44 個で、それぞれがレイアウトだけのセルになります(ライブラリはセルごとに 1 ファイルで保存します)。
 インポートの応答はその数を示します(`stdcell_copies`)。マクロのセルを置き換えて後の実行をインポートすると、前の実行のセットはどこにも
 配置されなくなります。応答はそれを挙げ(`unplaced_stdcell_copies`)、`prune: true`(`undine import --prune`)を付けたインポートはそれらの
-コピーを削除します。削除するのは、どのセルも配置しておらず、フォルダにレイアウトしかない標準セルのコピーだけです。
+コピーを削除します。削除するのは、どのセルも配置しておらず、フォルダにレイアウトしかない、プレフィックス付きの標準セルのコピーだけです。
+PDK 自身の名前のセルを挙げたり削除したりすることはありません。
 
 ### リポジトリのツリー { #the-repository-tree }
 
@@ -170,13 +176,14 @@ Netgen の比較が 36 分です。参照の準備は最初の 1 回に 10 秒�
 - テンプレートのファイル。ただしその例の設計は除きます: `user_proj_example` の RTL、ビュー、OpenLane の設定、そのテスト
   (`verilog/dv/io_ports`、`la_test1`、`la_test2`、`mprj_stimulus`、`wb_port`、`dv/cocotb/user_proj_tests`。`cocotb_tests.py` からも除く)、
   それらをハード化して検証する CI のワークフロー
-- エクスポートした GDS を `gds/user_project_wrapper.gds` として。ラッパーの LibreLane の実行(終了済みの最新のもの、または `run`)から、
+- エクスポートした GDS を `gds/user_project_wrapper.gds` として。ラッパーの LibreLane の実行(LVS が使うもの、または `run`)から、
   ラッパーとマクロの LEF、DEF、SDC、電源付きネットリスト(`verilog/gl/`)、SPEF、タイミングビュー
 - `verilog/rtl/`: ラッパーの RTL と、ラッパーが配置したマクロを作った実行の各マクロのソース(依存関係の RTL を含む)、
-  それらを挙げる `uprj_netlists.v` と `verilog/includes/`
+  それらをマクロの実行の `VERILOG_FILES` の順に挙げる(2 つのマクロが共有するファイルは 1 回だけ)`uprj_netlists.v` と `verilog/includes/`
 - `openlane/user_project_wrapper/config.json`: 実行の LibreLane の設定。パスはツリーの中に書き換えます
 - cf-precheck の LVS のための、設計のネットリストを書いた `lvs/user_project_wrapper/lvs_config.json`
-- `signoff/user_project_wrapper/`: 実行のメトリクス、解決済みの設定、STA の要約、LVS・DRC・アンテナのレポート。SDF とコーナーごとの
+- `signoff/user_project_wrapper/`: 実行のメトリクス、解決済みの設定、STA の要約、LVS・DRC・アンテナのレポート、`OPENLANE_VERSION` と
+  `PDK_SOURCES`。SDF とコーナーごとの
   タイミングレポートは実行に残します(数百 MB)
 - `design_info.yaml` のクロックを実行のクロック周期に
 
@@ -184,8 +191,9 @@ Netgen の比較が 36 分です。参照の準備は最初の 1 回に 10 秒�
 指定しないとテンプレートのものが残り、エクスポートが警告します)と **dv**(テストのディレクトリをカンマ区切りで。`verilog/dv/` にコピーし、
 その Makefile が実行します)。エクスポートは、実行の GDS がエクスポートした最上位セルを持つことを確かめます(`cf_tree_run`。違えば警告)。
 `report.json` はツリーを記録します(`caravel_user_project`): 実行、テンプレートのコミット、その Makefile がプリチェック用に
-(`OPEN_PDKS_COMMIT`)とその LVS 用に(`OPEN_PDKS_COMMIT_LVS`)固定する open_pdks のコミットです。ビューは、ファイルシステムが許せば
-実行のファイルへのハードリンクです。zip にはコピーが入り、大きなマクロを持つラッパーでは数百 MB になります。
+(`OPEN_PDKS_COMMIT`)とその LVS 用に(`OPEN_PDKS_COMMIT_LVS`)固定する open_pdks のコミット、ツリーの全ファイルの sha256(`files`)です。
+ツリーのファイルはコピーで、実行のファイルへのリンクではありません。ツリーを編集しても、実行とバンドルの GDS はそのままです。zip と合わせて、
+大きなマクロを持つラッパーでは数百 MB になります。
 
 バンドルには `gds/<wrapper>.gds`、`report.json`、`SUBMIT.md` が入ります。ツリーがないとき、`SUBMIT.md` には `caravel_user_project` の
 リポジトリで GDS の横に追加するファイルと、ChipFoundry CLI での 2 つの手順(`cf precheck` のあと `cf push`)を書いてあります。

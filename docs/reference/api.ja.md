@@ -30,11 +30,11 @@ UI が行うことはすべて Design API への HTTP 呼び出しです。ス�
   名指しします。同じ内容のセルはそのまま残ります。置き換えたセルはファイルのものになり、その以前の版が配置していたセルは、ファイルの版が
   もう配置していないものも含めてライブラリに残ります。
   どちらも `stdcell_copies`(新しいセルのうち PDK の標準セルのコピーの数。マクロを持つ実行は、各マクロのものを LibreLane のプレフィックス付きで
-  持ち込みます)と `unplaced_stdcell_copies`(インポートのあとどのセルも配置していないそのようなコピー)を返します。`prune: true` を付けると、
+  持ち込みます)と `unplaced_stdcell_copies`(インポートのあとどのセルも配置していないプレフィックス付きのコピー)を返します。`prune: true` を付けると、
   そのうちレイアウトだけのものを削除し、その数を返します(`pruned`)。
 - `POST /api/p/{project}/netgen-lvs` は、回路図の代わりに `librelane_run`(ジョブ ID)を受け付けます。参照は、その LibreLane の実行の電源付き
-  ネットリスト(`final/pnl` とマクロの `.pnl.v`)に PDK の標準セルを加えたものです。回路図のないセルのサインオフ一式は、終了済みの最新の実行を
-  使います([ハード化したラッパーの LVS](../guide/tapeout.md#lvs-of-a-hardened-wrapper))。
+  ネットリスト(`final/pnl` とマクロの `.pnl.v`)に PDK の標準セルを加えたものです。回路図のないセルのサインオフ一式は、GDS がレイアウトである
+  終了済みの最新の実行を、なければ最新の実行を使います([ハード化したラッパーの LVS](../guide/tapeout.md#lvs-of-a-hardened-wrapper))。
 - ChipFoundry のエクスポート(`POST .../l/{lib}/tapeout/{cell}/export`、対象 `chipfoundry-caravel`)は、`params` に `template`(サーバー上の
   caravel_user_project のチェックアウト)、`run`、`user_defines`、`dv` を受け付け、そのときバンドルに `caravel_user_project/` を書きます
   ([リポジトリのツリー](../guide/tapeout.md#the-repository-tree))。`--import-root` の外のパスは 403、ないパスは 404、終了した LibreLane の実行が

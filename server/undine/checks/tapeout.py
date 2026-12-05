@@ -621,15 +621,9 @@ def cf_xor(layout: kdb.Layout, cell: kdb.Cell, golden: Path, top: str) -> dict[s
 def caravel_checks(layout: kdb.Layout, cell: kdb.Cell, run: Path, tree: dict) -> list[dict]:
     """The repository tree's own checks: its views come from the run whose GDS is the exported layout (the top cell
     the same), and what write_tree could not do."""
-    from undine.layouts import layoutstore
+    from undine.design import librelane
     out = []
-    gds = sorted((run / "runs" / "undine" / "final" / "gds").glob("*.gds"))
-    same = False
-    if gds:
-        ly = kdb.Layout()
-        ly.read(str(gds[0]))
-        rc = ly.cell(cell.name) or ly.top_cell()
-        same = rc is not None and layoutstore.cell_sha(ly, rc) == layoutstore.cell_sha(layout, cell)
+    same = librelane.run_top_sha(run, cell.name) == librelane.top_sha(layout, cell)
     out.append(Check("cf_tree_run", f"The repository's views come from the run of this layout ({run.name})",
                      "pass" if same else "warn", "" if same else
                      "the run's final GDS has another top cell than the exported layout: import that run's GDS, or "

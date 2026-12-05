@@ -317,6 +317,7 @@ _DECL = {"input", "output", "inout", "wire", "reg", "tri", "supply0", "supply1",
 class _Module:
     def __init__(self, name: str):
         self.name, self.ports, self.ranges, self.insts, self.assigns = name, [], {}, [], []
+        self.consts = 0                                  # constants read (each bit its own net: _vbits)
 
     def bits(self, name: str) -> list[str]:
         r = self.ranges.get(name)
@@ -451,8 +452,11 @@ def _vbits(m: _Module, toks: list[str]) -> list[str]:
             cur.append(x)
         return out + _vbits(m, cur)
     if re.match(r"\d+'", toks[0]) or toks[0].isdigit():
-        raise ValueError(f"{m.name}: a constant ({''.join(toks)}) on a pin; a powered netlist takes constants from tie "
-                         "cells")
+        # a constant no tie cell drives (assign io_oeb[3] = 1'b0): nothing connects it in the layout, so each bit is
+        # a net of its own
+        width = int(toks[0].split("'")[0]) if "'" in toks[0] else 1
+        m.consts += width
+        return [f"undine_const_{m.consts - width + k}" for k in range(width)]
     name = _vident(toks[0])
     if len(toks) == 1:
         return m.bits(name)
@@ -471,9 +475,15 @@ def powered_spice(texts: list[str], top: str, pins_of) -> tuple[str, dict]:
     first), its ports bit-blasted (`io_in[3]`, the names of the layout's pin labels), one X line per standard cell with
     its nets in the order of the cell's SPICE pins (`pins_of(cell)`: the pins, None when it is no standard cell), one
     per macro in the order of its module's port bits, an assign's two sides one net (a port keeps its name), an open pin
-    a net of its own. The standard cells stay calls: the LVS reference adds their definitions and leaves out the
-    physical ones (checks/stdcells.py). Returns the text and {"modules": [...], "instances": n}. ValueError for a cell
-    that is neither a module of `texts` nor a standard cell, a constant on a pin, a construct a netlist does not have."""
+    a net of its own, as is each bit of a constant (no tie cell drives it: nothing connects it in the layout). Ports of
+    a placed module an assign makes one net (assign y2 = y1) are one port, the first: the others leave the .subckt
+    line, and the module placing it joins what it connects to them (the comparison is flat: only the nets count).
+    Such ports of `top` are a ValueError: Magic's extraction names their net once, after one of the labels, and
+    Netgen's pin matching fails. The standard cells stay
+    calls: the LVS reference adds their definitions and leaves out the physical ones (checks/stdcells.py). Returns the
+    text and {"modules": [...], "instances": n, "shorted_ports": {module: {port bit left out: the one kept}} when any}.
+    ValueError for a cell that is neither a module of `texts` nor a standard cell, a construct a netlist does not
+    have."""
     mods: dict[str, _Module] = {}
     for text in texts:
         mods.update(_vparse(text))
@@ -493,6 +503,7 @@ def powered_spice(texts: list[str], top: str, pins_of) -> tuple[str, dict]:
     visit(top, ())
     pins_cache: dict[str, list[str] | None] = {}
     out, count = [], 0
+    shorted: dict[str, dict[str, str]] = {}              # module -> {port bit left out: the port bit it is one net with}
     for name in order:
         m = mods[name]
         up: dict[str, str] = {}
@@ -501,31 +512,61 @@ def powered_spice(texts: list[str], top: str, pins_of) -> tuple[str, dict]:
             while up.get(x, x) != x:
                 x = up[x]
             return x
+
+        def join(a: str, b: str) -> None:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                up[ra] = rb
         for lhs, rhs in m.assigns:
             lb, rb = _vbits(m, lhs), _vbits(m, rhs)
             if len(lb) != len(rb):
                 raise ValueError(f"{name}: assign of {len(rb)} bits to {len(lb)}")
             for a, b in zip(lb, rb):
-                ra, rb_ = find(a), find(b)
-                if ra != rb_:
-                    up[ra] = rb_
-        portbits = [b for p in m.ports for b in m.bits(p)]
-        isport = set(portbits)
-        for b in portbits:                               # a net joined with a port takes the port's name
-            r = find(b)
-            if r != b and r not in isport:
-                up[r] = b
-                up[b] = b
-        out.append(f".subckt {name} " + " ".join(portbits))
+                join(a, b)
+        conns_of: list[list[tuple[str, str | None]]] = []  # per macro instance: (port bit, net or None)
         for cell, inst, conns in m.insts:
+            if cell not in mods:
+                conns_of.append([])
+                continue
+            pairs = []
+            for p in mods[cell].ports:
+                want = mods[cell].bits(p)
+                got = _vbits(m, conns[p]) if conns.get(p) else [None] * len(want)
+                if len(got) != len(want):
+                    raise ValueError(f"{name}/{inst}: {len(got)} nets on port {p} of {cell}, which has {len(want)} bits")
+                pairs += list(zip(want, got))
+            got = dict(pairs)
+            for gone, kept in shorted.get(cell, {}).items():    # ports one net inside the macro: one net here too
+                if got[gone] is not None and got[kept] is not None:
+                    join(got[gone], got[kept])
+                elif got[gone] is not None:
+                    pairs = [(w, got[gone] if w == kept else x) for w, x in pairs]
+            conns_of.append([(w, x) for w, x in pairs if w not in shorted.get(cell, {})])
+        portbits = [b for p in m.ports for b in m.bits(p)]
+        rep: dict[str, str] = {}                         # a net's root -> the first port bit on it
+        gone: dict[str, str] = {}
+        for b in portbits:
+            r = find(b)
+            if r in rep:
+                gone[b] = rep[r]
+            else:
+                rep[r] = b
+        if gone and name == top:
+            # Magic's extraction gives such a net one of the labels' names, which one by its own rules, and Netgen then
+            # fails pin matching: say so instead
+            raise ValueError(f"ports {', '.join(f'{a} and {b}' for a, b in gone.items())} of {top} are one net (assign): "
+                             "Magic's extraction names that net once, so Magic + Netgen LVS cannot match both pins; "
+                             "drive each port from its own buffer, or compare by hand")
+        if gone:
+            shorted[name] = gone
+
+        def net(x: str) -> str:                          # a net joined with a port takes the port's name
+            r = find(x)
+            return rep.get(r, r)
+        out.append(f".subckt {name} " + " ".join(b for b in portbits if b not in gone))
+        for (cell, inst, conns), pairs in zip(m.insts, conns_of):
             if cell in mods:
-                nets = []
-                for p in mods[cell].ports:
-                    want = mods[cell].bits(p)
-                    got = _vbits(m, conns[p]) if conns.get(p) else [None] * len(want)
-                    if len(got) != len(want):
-                        raise ValueError(f"{name}/{inst}: {len(got)} nets on port {p} of {cell}, which has {len(want)} bits")
-                    nets += [find(x) if x else f"nc_{inst}_{w}" for x, w in zip(got, want)]
+                nets = [net(x) if x else f"nc_{inst}_{w}" for w, x in pairs]
             else:
                 if cell not in pins_cache:
                     pins_cache[cell] = pins_of(cell)
@@ -537,8 +578,11 @@ def powered_spice(texts: list[str], top: str, pins_of) -> tuple[str, dict]:
                     got = _vbits(m, conns[p]) if conns.get(p) else [f"nc_{inst}_{p}"]
                     if len(got) != 1:
                         raise ValueError(f"{name}/{inst}: {len(got)} nets on pin {p} of {cell}")
-                    nets.append(find(got[0]) if conns.get(p) else got[0])
+                    nets.append(net(got[0]) if conns.get(p) else got[0])
             out.append(f"X{inst} " + " ".join(nets) + f" {cell}")
             count += 1
         out.append(f".ends {name}")
-    return "\n".join(out) + "\n", {"modules": order, "instances": count}
+    info: dict = {"modules": order, "instances": count}
+    if shorted:
+        info["shorted_ports"] = shorted
+    return "\n".join(out) + "\n", info

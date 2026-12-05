@@ -792,8 +792,8 @@ def main() -> None:
                    help="a cell the library has with other content that becomes the file's (repeatable); without it "
                         "such a cell is refused and nothing is imported")
     i.add_argument("--prune", action="store_true",
-                   help="delete the copies of the PDK's standard cells that no cell places after the import (an earlier "
-                        "LibreLane run's prefixed set)")
+                   help="delete the prefixed copies of the PDK's standard cells (an earlier LibreLane run's set) that no "
+                        "cell places after the import; cells under the PDK's own names stay")
     lb = sub.add_parser("lib", help="library dependencies and undine.lock").add_subparsers(dest="lib_cmd", required=True)
     for name in ("add", "update", "remove", "sync", "lock", "status", "trust"):
         x = lb.add_parser(name)

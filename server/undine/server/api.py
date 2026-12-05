@@ -192,6 +192,8 @@ class Server:
         self.stopping = threading.Event()
         self.stop_jobs = False      # `undine serve --stop-jobs`: its simulations end with it (they do not go on)
         self.netlist_shas: dict[tuple, tuple[list, str]] = {}
+        self.run_netlists: dict[tuple, str] = {}        # run_netlist's references, by the netlist files' times
+        self.cell_shas: dict[tuple, str | None] = {}     # layout_cell_sha, by the library layout's version
         self.lock = threading.RLock()
         self.changeset_lock = threading.RLock()
         self.screens: dict[str, float] = {}     # project -> when a visible Undine screen last asked who is writing
@@ -429,30 +431,48 @@ class Server:
         self.netlist_shas[k] = (fp, sha)
         return sha
 
-    _RUN_NETLISTS: dict = {}
+    def layout_cell_sha(self, project: str, lib: str, cell: str) -> str | None:
+        """librelane.top_sha of a library cell as it is now (librelane.run_top_sha: which run's GDS it is)."""
+        db = self.db(project, lib)
+        with db.lock:
+            key = (project, lib, cell, id(db), db.version)
+            if key not in self.cell_shas:
+                c = db.layout.cell(cell)
+                if len(self.cell_shas) > 16:
+                    self.cell_shas.clear()
+                self.cell_shas[key] = librelane.top_sha(db.layout, c) if c is not None else None
+            return self.cell_shas[key]
+
+    def cell_run(self, project: str, lib: str, cell: str, job: str | None = None) -> Path | None:
+        """librelane.cell_run of a library cell: job `job`, else the newest successful run whose GDS is the layout's,
+        else the newest."""
+        return librelane.cell_run(self.project(project).path, lib, cell, job,
+                                  None if job else self.layout_cell_sha(project, lib, cell))
 
     def run_netlist(self, prj, lib: str, cell: str, job: str | None = None) -> tuple[str, Path]:
-        """The Netgen reference of layout cell `lib/cell` from a LibreLane run's powered netlists (librelane.cell_run:
-        job `job`, else the newest successful run of that top): gatelevel.powered_spice with the PDK's standard cells
-        (stdcells.netgen_reference: their SPICE, the physical cells left out). Kept while the netlist files are the
-        same (a wrapper's netlists hold hundreds of thousands of cells). KeyError when there is no such run."""
-        run = librelane.cell_run(prj.path, lib, cell, job)
+        """The Netgen reference of layout cell `lib/cell` from a LibreLane run's powered netlists (cell_run: job `job`,
+        else the run of the layout): gatelevel.powered_spice with the PDK's standard cells (stdcells.netgen_reference:
+        their SPICE, the physical cells left out). Kept while the netlist files are the same (a wrapper's netlists hold
+        hundreds of thousands of cells). KeyError when there is no such run."""
+        run = self.cell_run(prj.path.name, lib, cell, job)
         if run is None:
             raise KeyError(f"no schematic {lib}/{cell} and no finished LibreLane run of it: LVS needs a reference netlist")
         files = librelane.powered_netlists(run)
         key = (prj.pdk.id if prj.pdk else None, cell, tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files))
         with self.lock:
-            hit = self._RUN_NETLISTS.get(key)
+            hit = self.run_netlists.get(key)
         if hit is None:
-            text, _ = gatelevel.powered_spice([f.read_text(errors="replace") for f in files], cell,
-                                              lambda c: stdcells.pins(prj.pdk, c))
+            text, info = gatelevel.powered_spice([f.read_text(errors="replace") for f in files], cell,
+                                                 lambda c: stdcells.pins(prj.pdk, c))
+            note = "".join(f"* {m}: ports {a} and {b} are one net; {a} is left out\n"
+                           for m, sh in info.get("shorted_ports", {}).items() for a, b in sh.items())
             text, _ = stdcells.netgen_reference(f"* {lib}/{cell} from the powered netlists of LibreLane run {run.name}\n"
-                                                + text, prj.pdk)
+                                                + note + text, prj.pdk)
             hit = text
             with self.lock:
-                if len(self._RUN_NETLISTS) > 4:
-                    self._RUN_NETLISTS.clear()
-                self._RUN_NETLISTS[key] = hit
+                if len(self.run_netlists) > 4:
+                    self.run_netlists.clear()
+                self.run_netlists[key] = hit
         return hit, run
 
     def run_netlist_sha(self, project: str, lib: str, cell: str, job: str) -> str:
@@ -469,8 +489,9 @@ class Server:
             if mode != "netgen":
                 raise ValueError("a LibreLane run's netlist is a reference of Magic + Netgen LVS only")
             text, run = self.run_netlist(prj, lib, cell, librelane_run)
-            return text, f"LibreLane run {run.name}", {"view": "librelane-netlist", "lib": lib, "cell": cell,
-                                                       "job": run.name, "sha": provenance.text_sha(text)}
+            other = librelane.run_top_sha(run, cell) != self.layout_cell_sha(prj.path.name, lib, cell)
+            return text, f"LibreLane run {run.name}" + (" (its GDS is not this layout)" if other else ""), {
+                "view": "librelane-netlist", "lib": lib, "cell": cell, "job": run.name, "sha": provenance.text_sha(text)}
         if schematic_file:
             src = Path(schematic_file).expanduser().resolve()
             if not any(src.is_relative_to(r) for r in self.import_roots):
@@ -1031,7 +1052,7 @@ class Server:
                 add("KLayout LVS", lambda: self.prepare_lvs(project, lib, cell, options=lvs_opts))
             if d["magic"] and d["netgen"]:
                 add("Magic + Netgen LVS", lambda: self.prepare_netgen_lvs(project, lib, cell))
-        elif (run := librelane.cell_run(prj.path, lib, cell)) is not None:
+        elif (run := self.cell_run(project, lib, cell)) is not None:
             # hardened from RTL (a Caravel wrapper): Magic + Netgen against the run's powered netlists, as cf-precheck
             # compares the layout with verilog/gl
             if d["magic"] and d["netgen"]:
@@ -4393,7 +4414,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         template = _server_path(raw, "template: a caravel_user_project checkout", directory=True)
         if not (template / "openlane" / "user_project_wrapper").is_dir():
             raise ValueError(f"{template} is no caravel_user_project checkout (no openlane/user_project_wrapper)")
-        run = librelane.cell_run(prj.path, lib, cell, str(params.get("run") or "").strip() or None)
+        run = srv.cell_run(prj.path.name, lib, cell, str(params.get("run") or "").strip() or None)
         if run is None:
             raise ValueError(f"the repository tree takes the views from the LibreLane run of {lib}/{cell}, and it has "
                              "no finished run: run its flow, or export without template")

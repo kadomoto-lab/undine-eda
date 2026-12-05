@@ -172,6 +172,20 @@ LibreLane は、正式なインストール方法である Nix で入れます�
 Undine はそれを `nix-shell ~/librelane --run …` で実行します。別のコマンドは `UNDINE_LIBRELANE` で指定します。実行には、プロジェクトの PDK を
 インストールされたまま使います(`--manual-pdk`)。
 
+LibreLane はそのコンテナイメージでも動かせます。`UNDINE_LIBRELANE` に、rootless の podman(または rootless の docker)で
+それを実行するスクリプトを指定します。ホームフォルダは同じパスにマウントし、作業フォルダは実行のフォルダにします:
+
+```sh
+#!/bin/sh
+exec podman run --rm -i --init --userns=keep-id -v "$HOME:$HOME" -w "$PWD" -e HOME="$HOME" \
+  -e PDK_ROOT="${PDK_ROOT:-$HOME/.ciel}" ghcr.io/librelane/librelane:3.0.17 librelane "$@"
+```
+
+コンテナのプロセスは実行のプロセスグループに入りません(コンテナランタイムが起動します)。そのためグループを終わらせても
+(キャンセル、時間制限、サーバーの停止)それらは終わりません。そこで Undine は、別の PID 名前空間にあって作業フォルダが実行の中にある
+プロセスも終わらせます(SIGTERM、その後 SIGKILL)。これには上の `-w "$PWD"` と、あなたとして動くコンテナ(rootless)が必要です。
+`--init` があれば、`podman run` 自体への SIGTERM でもコンテナが終わります。
+
 エージェントはフローを読み(`list_flows`、`check_flow`)、実行を始め(`run_librelane`)、結果を読みます(`get_librelane_result`)。
 フロー設定は、エージェントが `write_flow` で自分の変更セットに提案します。ファイルは提案の一部で、レビューに出て(ビュー *flow*、
 トップのセルの下)、提案を採用するとプロジェクトに入ります。`check_flow` は保存前の設定(`config`)も確かめます。`export_verilog` は

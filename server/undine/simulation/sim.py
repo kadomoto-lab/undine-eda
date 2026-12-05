@@ -534,6 +534,7 @@ class Process(subprocess.Popen):
         """`job`: the job it runs for, whose status records it ("process": identity), so that a later server can stop
         what it left running (Jobs.interrupted: a server killed outright cannot); also its `proc`."""
         self.ended = os.name != "posix"
+        self.folder = job.path if job is not None else None      # its job's run: what a container runs there (stop)
         super().__init__(args, start_new_session=os.name == "posix", **kwargs)
         st = _proc_stat(self.pid)                        # the leader's start time: one given its pid later is another
         self.start = st[2] if st else None
@@ -681,7 +682,68 @@ def _signal(proc, sig: int) -> None:
 def stop(proc) -> None:
     """Ends a job's process (a Popen, or a Foreign one), and (a Process, an adopted one leading its group) all of its
     group: SIGTERM, then SIGKILL to what is still there after STOP_GRACE_S. Returns once they are gone (after a
-    SIGKILL, STOP_GRACE_S at most)."""
+    SIGKILL, STOP_GRACE_S at most). A Process started for a job also has what a container runs in the job's run ended
+    (stop_contained): a wrapper's `podman run` is in the group, the container's processes are not."""
+    _stop_group(proc)
+    if getattr(proc, "folder", None) is not None:
+        stop_contained(proc.folder)
+
+
+def _contained(folder: Path) -> list[tuple[int, int]]:
+    """The processes (pid, start time) whose working directory is `folder` or below it and which are in another PID
+    namespace than this process: a container's (LibreLane run by a `podman run` / `docker run` wrapper, the run's
+    folder mounted at its own path). Their container runtime (conmon) started them, outside the process group of the
+    job's process, so stopping that group leaves them running. Those of this namespace (a shell someone opened in the
+    run, the runtime's monitor) are never among them. Only processes this user may read are seen (Linux: /proc)."""
+    try:
+        ours = os.readlink(PROC / "self" / "ns" / "pid")
+    except OSError:
+        return []
+    found = []
+    try:
+        for p in _procs(folder):
+            try:
+                if os.readlink(PROC / str(p["pid"]) / "ns" / "pid") != ours and p["state"] not in "ZX":
+                    found.append((p["pid"], p["start"]))
+            except OSError:
+                continue
+    except OSError:
+        return []
+    return found
+
+
+def stop_contained(folder: Path, grace: float | None = None) -> list[int]:
+    """Ends what containers run in a job's run (_contained): SIGTERM, then SIGKILL to what is still there after
+    `grace` (STOP_GRACE_S; 0: SIGKILL at once). Once the processes in a container have gone, the container ends (and
+    `podman run --rm` removes it). The pids signalled."""
+    grace = STOP_GRACE_S if grace is None else grace
+    procs = _contained(folder)
+
+    def send(sig: int) -> None:
+        for pid, start in procs:
+            st = _proc_stat(pid)
+            if st is not None and st[2] == start and st[0] not in "ZX":     # that process still, not one given its pid
+                try:
+                    os.kill(pid, sig)
+                except OSError:                          # gone, or not ours to signal (a root container's)
+                    pass
+
+    def left() -> bool:
+        return any((st := _proc_stat(pid)) is not None and st[2] == start and st[0] not in "ZX" for pid, start in procs)
+
+    if not procs:
+        return []
+    if grace > 0:
+        send(signal.SIGTERM)
+        end = time.monotonic() + grace
+        while left() and time.monotonic() < end:
+            time.sleep(0.05)
+    if left():
+        send(signal.SIGKILL)
+    return [pid for pid, _ in procs]
+
+
+def _stop_group(proc) -> None:
     if not alive(proc):
         return
     _signal(proc, signal.SIGTERM)
@@ -1719,6 +1781,8 @@ def _stop_all() -> None:
             try:
                 if alive(proc):                          # not a group id that may be another's now
                     _signal(proc, signal.SIGKILL)
+                if getattr(proc, "folder", None) is not None:
+                    stop_contained(proc.folder, grace=0)     # a container's processes, outside its group
             except Exception:                    # one that cannot be ended keeps none of the others from it
                 pass
 

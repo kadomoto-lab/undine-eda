@@ -198,6 +198,87 @@ def test_a_run_end_to_end_with_a_stand_in(monkeypatch, tmp_path):
     shutil.rmtree(root)
 
 
+CONTAINER = """#!/bin/sh
+# a container wrapper's stand-in: the "container" (a PID namespace of its own) is started outside the job's process
+# group, as conmon starts podman's; the client in the group waits for it, as `podman run --rm -i` does
+[ "$1" = "--version" ] && { echo "LibreLane 0 (stand-in)"; exit 0; }
+setsid unshare --user --pid --fork sh -c 'sleep 300 & sleep 300' &
+wait
+"""
+
+
+def _in_run(run: Path) -> list[int]:
+    from undine.simulation import sim
+    return [p["pid"] for p in sim._procs(run) if p["state"] not in "ZX"]
+
+
+def test_cancelling_a_run_stops_what_a_container_runs_for_it(monkeypatch, tmp_path):
+    """LibreLane in a container (UNDINE_LIBRELANE a `podman run` wrapper): the container's processes are not in the job's
+    process group, so stopping the group left them running. A cancel ends them too (those in another PID namespace whose
+    folder is in the run)."""
+    import subprocess
+    from undine.simulation import sim
+    if subprocess.run(["unshare", "--user", "--pid", "--fork", "true"], capture_output=True).returncode != 0:
+        pytest.skip("no unprivileged user and PID namespaces here")
+    wrapper = tmp_path / "pod.sh"
+    wrapper.write_text(CONTAINER)
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("UNDINE_LIBRELANE", str(wrapper))
+    root, srv, cs, lib = _project()
+    fake_pdk = type("P", (), {"name": "sky130A", "root": tmp_path / "pdk" / "sky130A", "id": "sky130A@test", "family": "sky130",
+                              "version": "test", "lyp": None, "xschem_dir": None})()
+    monkeypatch.setattr(type(srv.project("p")), "pdk", property(lambda self: fake_pdk))
+    client = TestClient(create_app(srv, None))
+    assert client.put("/api/p/p/flows/counter", json={"top": {"lib": "l", "cell": "counter"}, "clock": {"port": "clk", "period_ns": 25}}).status_code == 200
+    ed = srv.intent_editor("p", "l", "counter")
+    for port in ("clk", "rst", "q"):
+        ed.set_port(port, {"side": "auto"})
+    st = client.post("/api/p/p/flows/counter/run").json()
+    job = srv.jobs.get(srv.project("p").path, st["id"])
+    try:
+        t0 = time.time()
+        while len(sim._contained(job.path)) < 3 and time.time() - t0 < 30:     # sh, and its two sleeps
+            time.sleep(0.1)
+        assert len(sim._contained(job.path)) == 3, _in_run(job.path)
+        assert client.post(f"/api/p/p/jobs/{st['id']}/cancel").status_code == 200
+        assert job.status()["state"] == "cancelled"
+        t0 = time.time()
+        while _in_run(job.path) and time.time() - t0 < 3 * sim.STOP_GRACE_S + 5:
+            time.sleep(0.1)
+        assert _in_run(job.path) == []           # the container ended, and the runtime's stand-in (unshare) with it
+    finally:
+        sim.stop_contained(job.path, grace=0)
+        srv.jobs.shutdown(stop_jobs=True)
+        shutil.rmtree(root)
+
+
+def test_only_a_containers_processes_in_the_run_are_stopped(tmp_path):
+    """A process of this namespace whose folder is in the run (a shell someone opened there) is not stopped as a
+    container's; one in another PID namespace is."""
+    import subprocess
+    from undine.simulation import sim
+    if subprocess.run(["unshare", "--user", "--pid", "--fork", "true"], capture_output=True).returncode != 0:
+        pytest.skip("no unprivileged user and PID namespaces here")
+    run = tmp_path / "run"
+    run.mkdir()
+    shell = subprocess.Popen(["sleep", "60"], cwd=run)
+    box = subprocess.Popen(["unshare", "--user", "--pid", "--fork", "sleep", "60"], cwd=run, start_new_session=True)
+    try:
+        t0 = time.time()
+        while not sim._contained(run) and time.time() - t0 < 10:
+            time.sleep(0.05)
+        inside = sim._contained(run)
+        assert len(inside) == 1 and shell.pid not in [p for p, _ in inside] and box.pid not in [p for p, _ in inside]
+        assert sim.stop_contained(run) == [inside[0][0]]
+        assert box.wait(10) is not None and shell.poll() is None             # the box's sleep gone, the shell not
+        assert sim.stop_contained(tmp_path / "elsewhere") == []
+    finally:
+        for p in (shell, box):
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+
+
 def test_librelane_runs_without_undines_environment(monkeypatch):
     own = str(Path(sys.prefix) / "bin")
     monkeypatch.setenv("PATH", f"{own}:/home/u/.pixi/envs/default/bin:/usr/bin:/bin")

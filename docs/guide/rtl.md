@@ -187,6 +187,20 @@ guide](https://librelane.readthedocs.io/en/latest/installation/nix_installation/
 `nix-shell ~/librelane --run …`; `UNDINE_LIBRELANE` sets another command. Runs use the project's PDK as it is
 installed (`--manual-pdk`).
 
+LibreLane can also run in its container image: set `UNDINE_LIBRELANE` to a script that runs it with rootless podman
+(or rootless docker), the home folder mounted at its own path and the run's folder as the working folder:
+
+```sh
+#!/bin/sh
+exec podman run --rm -i --init --userns=keep-id -v "$HOME:$HOME" -w "$PWD" -e HOME="$HOME" \
+  -e PDK_ROOT="${PDK_ROOT:-$HOME/.ciel}" ghcr.io/librelane/librelane:3.0.17 librelane "$@"
+```
+
+The container's processes are not in the run's process group (the container runtime starts them), so ending the
+group (a cancel, the time limit, the server stopping) does not end them. Undine therefore also ends the processes in
+another PID namespace whose working folder is in the run: SIGTERM, then SIGKILL. This needs the `-w "$PWD"` above and
+a container that runs as you (rootless); `--init` lets a SIGTERM to `podman run` itself end the container.
+
 The agent reads flows (`list_flows`, `check_flow`), starts runs (`run_librelane`) and reads their results
 (`get_librelane_result`). It proposes a flow configuration with `write_flow` in its changeset: the file is part of
 the proposal, the review shows it (view *flow*, under the top cell), and it reaches the project when you adopt the

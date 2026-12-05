@@ -152,7 +152,7 @@ ngspice はそれが起動したものと一緒に終了させます。1 つの�
 | `UNDINE_SIM_FULL_MODELS` | 無効 | `1` にすると、シミュレーションは PDK のモデルライブラリを、ネットリストが使うものだけに縮小したコピーではなく全体で読みます([PDK のモデル](../guide/verification.md#pdk-models-in-a-simulation)) |
 | `UNDINE_CACHE` | `$XDG_CACHE_HOME/undine`(`~/.cache/undine`) | 縮小したモデルライブラリ(`models/`)の置き場所。ライブラリのファイルが変わると作り直し、30 日使われなければ消します。コンパイルした Verilog-A モデルにはもう使いません。それはストア(`build/`。`UNDINE_STORE` を参照)に置きます。以前の Undine がここの `osdi/<PDK の id>/` にコンパイルしたモデルは、`./setup.sh osdi` がストアに移すまで、ここでも見つけます |
 | `UNDINE_SIM_TIMEOUT`、`UNDINE_SIM_TIMEOUT_MAX` | `3600`、`43200` | 呼び出し側が `time_limit_s` を指定しないときにシミュレーションが走れる秒数と、指定できる最大の秒数。超えると ngspice を止めます |
-| `UNDINE_LIBRELANE` | PATH 上の `librelane`、なければ `nix-shell ~/librelane --run` | LibreLane の実行方法。実行ファイル、または `--run` で終わるラッパー(例: `nix-shell /path/to/librelane --run`) |
+| `UNDINE_LIBRELANE` | PATH 上の `librelane`、なければ `nix-shell ~/librelane --run` | LibreLane の実行方法。実行ファイル、または `--run` で終わるラッパー(例: `nix-shell /path/to/librelane --run`)、またはそのコンテナを実行するスクリプト([LibreLane](../guide/rtl.ja.md#librelane-rtl-to-gds)) |
 | `UNDINE_HOME` | `~/.undine` | ユーザーごとのファイル: UI で追加した接続(`connections.json`、キーを含む)、起動役が起動したサーバーのログ、[ストア](data.ja.md#the-store) |
 | `UNDINE_STORE` | `$UNDINE_HOME/store` | ストアだけの場所: 依存関係のファイル、残した git リポジトリ、PDK のハッシュ、コンパイルした Verilog-A モデル([ストア](data.ja.md#the-store)) |
 | `UNDINE_STORE_LINK` | `link` | `copy`: 依存関係をストアへのハードリンクではなく読み取り専用のコピーで入れる |

@@ -1159,12 +1159,21 @@ class Server:
 
     def instantiated(self, project: str, lib: str, cell: str) -> dict | None:
         """The integration constraints and stand-ins of the cells `lib/cell`'s schematic places, at any depth
-        (integration.collect); None for a cell without a schematic."""
+        (integration.collect, a declared stand-in that a run's substitute would refuse marked invalid); None for a cell
+        without a schematic."""
         prj = self.project(project)
         sch = prj.library(lib).cell_path(cell, ".sch")
         if not sch.is_file():
             return None
-        return integration.collect(prj, xschem.SymbolResolver(prj.symbol_paths()), sch, cell)
+        res = xschem.SymbolResolver(prj.symbol_paths())
+
+        def check(old: str, new: str) -> str | None:
+            try:
+                self.standins(prj, res, {old: new})
+                return None
+            except ValueError as e:
+                return str(e)
+        return integration.collect(prj, res, sch, cell, check=check)
 
     def _testbench_measures(self, project: str, lib: str, model: dict) -> dict[str, dict]:
         """{testbench as a spec names it: the measures its schematic's code blocks give (intentmod.testbench_measures)}

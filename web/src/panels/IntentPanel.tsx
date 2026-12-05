@@ -178,10 +178,12 @@ function Instantiated({ v }: { v: IntentView }) {
       ))}
       {more > 0 && <div className="dim small">{t("intent:instantiated.more", { count: more })}</div>}
       {(inst.stand_ins ?? []).map((s) => (
-        <div key={`${s.cell}/${s.stand_in}`} className="dim small" title={s.accuracy}>
-          {t("intent:instantiated.standin", { cell: s.cell, standin: s.stand_in })}{s.accuracy ? ` (${s.accuracy})` : ""}
+        <div key={`${s.cell}/${s.stand_in}`} className={s.invalid ? "warnnote small" : "dim small"} title={s.invalid ?? s.accuracy}>
+          {t("intent:instantiated.standin", { cell: s.cell, standin: s.stand_in })}
+          {s.invalid ? ` (${t("intent:instantiated.invalid", { why: s.invalid })})` : s.accuracy ? ` (${s.accuracy})` : ""}
         </div>
       ))}
+      {inst.cut && <div className="dim small">{t("intent:instantiated.cut", { why: inst.cut })}</div>}
     </div>
   );
 }

@@ -46,8 +46,9 @@ describe("the cells placed here", () => {
       integration: [{ instance: "xp", cell: "pll/ana_pfd", id: "c1", strength: "must", text: "flush before use",
         ports: { UP: "up", DN: "dn" }, depth: 1, origin: "dep" },
       { instance: "xs.x1", cell: "l/div", id: "c1", strength: "should", text: "low impedance", depth: 2, origin: "project" }],
-      stand_ins: [{ cell: "pll/ana_pfd", stand_in: "pll/ana_pfd_beh", accuracy: "ideal edges", id: "x1", instances: ["xp"] }],
-      counts: { integration: 9, direct: 1, inside: 8 } } });
+      stand_ins: [{ cell: "pll/ana_pfd", stand_in: "pll/ana_pfd_beh", accuracy: "ideal edges", id: "x1", instances: ["xp"] },
+        { cell: "l/div", stand_in: "l/div_bad", id: "x1", instances: ["xs.x1"], invalid: "other pins" }],
+      counts: { integration: 9, direct: 1, inside: 8 }, cut: "more than 200 cells" } });
     render(<IntentPanel project="p" lib="l" cell="top" selection={[]} tick={0} toast={vi.fn()} />);
     await act(async () => {});
     expect(screen.getByText(t("intent:instantiated.title"))).toBeTruthy();
@@ -56,6 +57,8 @@ describe("the cells placed here", () => {
     expect(screen.getByText("l/div, inside")).toBeTruthy();
     expect(screen.getByText(t("intent:instantiated.more", { count: 7 }))).toBeTruthy();
     expect(screen.getByText(/Stand-in for pll\/ana_pfd: pll\/ana_pfd_beh \(ideal edges\)/)).toBeTruthy();
+    expect(screen.getByText(/Stand-in for l\/div: l\/div_bad \(not usable: other pins\)/)).toBeTruthy();
+    expect(screen.getByText(t("intent:instantiated.cut", { why: "more than 200 cells" }))).toBeTruthy();
   });
 
   it("shows nothing when the placed cells ask nothing", async () => {

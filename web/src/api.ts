@@ -943,7 +943,7 @@ export interface IntentIntegration {
 }
 export interface IntentInstantiated {
   integration?: IntentIntegration[];
-  stand_ins?: { cell: string; stand_in: string; accuracy?: string; id: string; instances: string[]; instances_not_shown?: number }[];
+  stand_ins?: { cell: string; stand_in: string; accuracy?: string; id: string; instances: string[]; count?: number; instances_not_shown?: number; invalid?: string }[];
   counts?: { integration: number; direct: number; inside: number };
   not_shown?: string; cut?: string; error?: string;
 }

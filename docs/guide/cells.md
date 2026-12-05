@@ -60,6 +60,9 @@ as a run's `substitute` would refuse it.
 The intent of a cell that places such cells (its own libraries' or a dependency's) shows them where you work: on the
 cell page and in the schematic's **Intent** tab, *Asked by the cells placed here* lists the integration constraints per
 instance with the nets at the named ports (`xp  pll/ana_pfd  must  has no reset ...  UP=up DN=dn`), also of cells
-placed inside other cells (`xs.x1`, *inside*), and the stand-ins. The agent gets the same list in its design context
+placed inside other cells (`xs.x1`, *inside*), and the stand-ins. A net is one of the cell you are designing: a port
+of a cell placed inside `xs` that is wired to a pin of `xs` shows the net at `xs`, and a net inside `xs` that reaches
+none of its pins is named by its path (`xs.n1`). A port is named as the symbol's pin is, with its bus range (`D[3:0]`,
+not `D`). A stand-in that a run would refuse is marked as not usable and never offered. The agent gets the same list in its design context
 and in `get_intent` (`instantiated`: a summary; `instantiated: all` for all of it). A stand-in is never used by
 itself: a run uses it only when given `substitute` (see [Stand-ins](verification.md#stand-ins)).

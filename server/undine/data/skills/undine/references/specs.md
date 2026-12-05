@@ -70,7 +70,8 @@ the worst case. The worst case is only ever taken from points that were measured
   `rule: {type: stand_in, cell: "lib/cell", accuracy: "..."}`, [intent.md](intent.md#for-whoever-places-the-cell)).
   When a run is slow (still going after the wait, stopped at its time limit, or over a minute) or you pass
   `stand_ins: true`, `run_simulation`, `check_specs` and `sweep` name the declared stand-ins the run did not use in
-  `stand_ins` (cell, model, accuracy, testbench, instances). Nothing is substituted by itself: pass `substitute` when
+  `stand_ins` (cell, model, accuracy, testbench, instances); a run started with a shorter wait than the default
+  (to collect later) is not counted as slow, and a declared stand-in a run would refuse is not named. Nothing is substituted by itself: pass `substitute` when
   the accuracy is enough for what you measure, and report the value as measured with the model.
 
 ```

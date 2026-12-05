@@ -16,7 +16,7 @@ import klayout.db as kdb
 
 from undine.store import provenance
 from undine import tools
-from undine.checks import verify
+from undine.checks import stdcells, verify
 from undine.pdks.pdk import Pdk
 from undine.simulation.sim import Job, Jobs, stop
 
@@ -220,7 +220,9 @@ def start_lvs(jobs: Jobs, project_path: Path, pdk: Pdk, layout: kdb.Layout, cell
                           {"cell": cell, "lib": lib, "tool": "netgen", "deck": "magic extract + netgen", "schematic": source_label,
                            **(meta or {})})
     with verify._launch_setup(jobs, job):
-        verify._export(layout, cell, job.path / "input.gds")
+        # the PDK's physical cells (decap, fill, tap, antenna diode) without their devices, as the reference leaves
+        # them out (stdcells.netgen_reference): what KLayout LVS does with them
+        verify._export(stdcells.layout_for_netgen(layout, cell, pdk) or layout, cell, job.path / "input.gds")
         (job.path / "schematic.spice").write_text(schematic_netlist)
         (job.path / "extract.tcl").write_text(_EXT_TCL.format(cell=cell))
         env = _env(pdk)

@@ -656,13 +656,33 @@ class ProjectStore:
         return prj
 
 
-def import_layout(lib: Library, src: Path) -> list[str]:
-    """Imports a GDS/OASIS file into the library's layout (cells are merged in); writes the cells that changed."""
+def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = ()) -> list[str]:
+    """Imports a GDS/OASIS file into the library's layout and writes the cells that changed; returns the cells added.
+    A cell the library has with the same content stays as it is; one it has with other content is refused (CellClash,
+    nothing imported), as LayoutDB.import_cells refuses it, unless `replace` names it (True: all): then it becomes the
+    file's cell. KLayout's own read would add the file's shapes and instances to the cell of the same name, two
+    layouts on top of each other. Replacing a cell changes only that cell: the cells its old version placed stay in the
+    library (each is a design cell of its own), also those the file's version no longer places."""
+    from undine.layouts.layout import CellClash, _content
     if lib.readonly or lib.layout_file:
         raise ValueError("library is read-only")
     ly = kdb.Layout()
     layoutstore.read(lib.path, ly)
     saved = layoutstore.snapshot(ly)
+    other = kdb.Layout()
+    other.read(str(src))
+    clash = sorted(c.name for c in other.each_cell() if not c.is_ghost_cell()
+                   and (have := ly.cell(c.name)) is not None and not have.is_ghost_cell()
+                   and replace is not True and c.name not in (replace or ())
+                   and _content(ly, have) != _content(other, c))
+    if clash:
+        raise CellClash(lib.name, clash)
+    # Each library cell the file also has is emptied (a replaced one, or one of the same content) and the file read
+    # into it (AddToCell, the default): the cell becomes the file's. Not OverwriteCell: that also deletes the old
+    # cell's child cells nothing else places, library cells nobody named.
+    for c in other.each_cell():
+        if not c.is_ghost_cell() and (have := ly.cell(c.name)) is not None and not have.is_ghost_cell():
+            have.clear()
     ly.read(str(src))
     layoutstore.write(lib.path, ly, saved)
     return sorted(set(layoutstore.snapshot(ly)) - set(saved))

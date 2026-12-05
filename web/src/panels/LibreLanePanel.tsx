@@ -3,7 +3,7 @@
 // intent (with their sources) and the intent entries a run does not use, runs with results, and the final GDS.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Download, Play, Save } from "lucide-react";
-import { api, type Flow, type FlowCheck, type LibreLaneAvailability, type LibreLaneResult, type LibreLaneSummary } from "../api";
+import { api, ApiError, type Flow, type FlowCheck, type LibreLaneAvailability, type LibreLaneResult, type LibreLaneSummary } from "../api";
 import { apiErrorText, msg, t, useI18n, type UiText } from "../i18n";
 import { useJobs } from "./SimPanel";
 
@@ -19,6 +19,7 @@ export function LibreLanePanel({ project, lib, cell, ports, source, onOpenIntent
   const [check, setCheck] = useState<FlowCheck | null>(null);
   const { jobs, refresh } = useJobs(project, "librelane", cell, lib);
   const [result, setResult] = useState<LibreLaneResult | null>(null);
+  const [clash, setClash] = useState<string[] | null>(null);   // an import's 409 cell_clash: the cells to replace
 
   const mine = flows?.find((f) => f.top.lib === lib && f.top.cell === cell);
   const name = mine?.name ?? cell;
@@ -59,11 +60,18 @@ export function LibreLanePanel({ project, lib, cell, ports, source, onOpenIntent
   const run = async () => {
     try { await api.runFlow(project, name); await refresh(); } catch (e) { toast(apiErrorText(e), "error"); }
   };
-  const importGds = async () => {
+  // the library has cells of the run's GDS with other content (an earlier run's): nothing imported; asks to replace them
+  const importGds = async (replace?: string[]) => {
     if (!job) return;
-    try { const r = await api.importGds(project, job.id); toast(msg("librelane:imported", { count: r.new_cells.length, lib }), "info"); onImported(); }
-    catch (e) { toast(apiErrorText(e), "error"); }
+    setClash(null);
+    try { const r = await api.importGds(project, job.id, replace); toast(msg("librelane:imported", { count: r.new_cells.length, lib }), "info"); onImported(); }
+    catch (e) {
+      const cells = e instanceof ApiError && e.code === "cell_clash" ? e.params?.cells : undefined;
+      if (!replace && Array.isArray(cells) && cells.length) setClash(cells.map(String));
+      else toast(apiErrorText(e), "error");
+    }
   };
+  useEffect(() => { setClash(null); }, [project, job?.id]);
   const summary = job?.summary as LibreLaneSummary | undefined;
   const derived = useMemo(() => check?.derived ?? [], [check]);
 
@@ -175,7 +183,14 @@ export function LibreLanePanel({ project, lib, cell, ports, source, onOpenIntent
           {summary?.gds && (
             <>
               <div className="dim small mono">{t("librelane:gds", { file: summary.gds })}</div>
-              <button className="ghost small" onClick={importGds}><Download size={13} /> {t("librelane:importGds")}</button>
+              <button className="ghost small" onClick={() => void importGds()}><Download size={13} /> {t("librelane:importGds")}</button>
+              {clash && (
+                <div className="note warnnote small">
+                  <div>{t("librelane:clash", { lib, cells: clash.join(", ") })}</div>
+                  <button className="small" onClick={() => void importGds(clash)}>{t("librelane:replace")}</button>
+                  <button className="ghost small" onClick={() => setClash(null)}>{t("librelane:cancel")}</button>
+                </div>
+              )}
             </>
           )}
         </>

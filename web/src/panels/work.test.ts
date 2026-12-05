@@ -8,6 +8,7 @@ describe("workTarget", () => {
     expect(workTarget("sync_layout", { lib: "l", cell: "ota" })?.view).toBe("layout");
     expect(workTarget("place_cell", { lib: "l", cell: "sar", child: "sky130_fd_sc_hd__inv_1" })?.view).toBe("layout");
     for (const tool of ["route", "add_via", "add_tap", "guard_ring", "swap_instances"]) expect(workTarget(tool, { lib: "l", cell: "sar_bootsw" })?.view).toBe("layout");
+    for (const tool of ["tt_frame", "tt_connect_pin", "tt_power", "tt_tie_row", "tt_antenna_diode"]) expect(workTarget(tool, { lib: "l", cell: "tt_um_x" })?.view).toBe("layout");
     expect(workTarget("move_instance", { lib: "l", cell: "ota", instance: "M1" })?.view).toBe("layout");
     expect(workTarget("move_instance", { lib: "l", cell: "ota", instance: "M1", view: "schematic" })?.view).toBe("schematic");
     expect(workTarget("create_cell", { lib: "l", cell: "ota" })?.view).toBe("schematic");

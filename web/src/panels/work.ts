@@ -5,7 +5,8 @@ import type { ViewKind } from "../api";
 export interface WorkTarget { lib: string; cell: string; view: ViewKind | "readme" }
 
 const LAYOUT_TOOLS = new Set(["add_box", "add_path", "add_label", "move_instance", "delete_shapes", "sync_layout", "place_cell",
-  "route", "add_via", "add_tap", "guard_ring", "swap_instances"]);
+  "route", "add_via", "add_tap", "guard_ring", "swap_instances",
+  "tt_frame", "tt_connect_pin", "tt_power", "tt_tie_row", "tt_antenna_diode"]);
 /** The cell view a tool call changed, from its name and arguments. */
 export function workTarget(name: string, input: Record<string, unknown> | undefined): WorkTarget | null {
   const lib = input?.lib, cell = input?.cell;

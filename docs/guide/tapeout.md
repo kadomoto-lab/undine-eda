@@ -21,7 +21,8 @@ is written without `vendor/`, `report.json` says why and the `vendor` check warn
 Its layout checks mirror the precheck of `tt-support-tools` (Apache-2.0) using the official pin table (`server/undine/data/tt_sky130A_analog.json`):
 exact 1x2 / 2x2 project area with a `prBoundary` (235/4), every template pin and power stripe on met4 (71/20) and its pin purpose (71/16)
 at its fixed position, `VGND` / `VDPWR` met4 stripes (>= 1.2 um, within 10 um of the bottom and top edge), no pin overlaps, no Metal 5,
-`ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing.
+`ua[n]` wired to metal exactly when `analog_pins` says so and described in `info.yaml`, nwell-to-urpm spacing, and
+the tile's metal connectivity (`tt_metal`, see [Assembling a tile](#assembling-a-tile); not part of the precheck).
 As in the precheck, which reads the top cell's own polygons, the pin purpose (71/16) of the pins and the power
 stripes and the labels that name the stripes are read from the top cell only. A hardened macro's own `VPWR` / `VGND`
 straps and pin labels are its own: they are no pins of the tile and do not go into the LEF.
@@ -81,6 +82,57 @@ The tile is checked on its own: the wires outside it, on the chip, are not count
 `examples/make_tt_inverter.py` builds a tile around the demo inverter (`tt_um_undine_inv`: inverter from `ua[0]` to `ua[1]`,
 power stripes, via stacks) that passes all of the above. `tt_um_undine_inv` was also run through the official precheck
 (`tt-support-tools`, Magic DRC, KLayout FEOL/BEOL/offgrid, pin, boundary, power, analog-pin and Yosys checks): all pass.
+
+### Assembling a tile
+
+An agent (or a script, with `undine call`) assembles a tile in a changeset with the `tt_` tools, after placing the
+blocks with `place_cell` (a hardened macro imported with `import_layout`, an analog cell of the library). Each one
+draws into the changeset's layout as one operation, takes `dry_run`, and, like `route`, refuses a shape that would
+touch another net or break a spacing, saying what and where:
+
+| Tool | What it draws |
+|---|---|
+| `tt_frame` | the cell's layout (made if missing): the `prBoundary` of the 1x2 or 2x2 area, every template pin on met4 and its pin purpose, and the `VGND` / `VDPWR` stripes (default 2 um wide, `VGND` 7 um and `VDPWR` 4 um from the east edge, 5 um from the bottom and top), labelled. Template pins get a label only when something connects them |
+| `tt_connect_pin` | a template pin to a placed cell's pin (`to: {instance, pin}`: a hardened macro's edge pin, to the centre of its pin shape) or to a point: a met4 drop to the run's height, a via stack, the run on `layer` (default met3), a via stack onto the target's metal, and the pin's label. `hop` makes the drop leave met4 for met2 at that height (an antenna jumper); `run_y` runs at another height and turns to the target |
+| `tt_power` | a cell's supply or rail at a point to the nearest stripe of its net (a via stack to met3, a met3 strap, a via3 array), or a hardened macro's vertical met4 straps (`instance`) to both stripes without met5: `VPWR` up to a met3 bus into `VDPWR`, `VGND` down to a met4 bus into `VGND` |
+| `tt_tie_row` | one `sky130_fd_sc_hd__conb_1` per unused output (`uo_out`, `uio_out`, `uio_oe` without a label, or a list), its `LO` under the pin on the 2.76 um pitch, a stack and a drop up to the pin, in one row under the top edge with taps and fill, its rails strapped to the stripes |
+| `tt_antenna_diode` | a tap and a `sky130_fd_sc_hd__diode_2` in a row of their own, its rails strapped to the stripes, and a stack from the diode up to `up_to` (default met2). Join the net to the point it answers (`tt_connect_pin` to it) |
+
+The standard cells come from the PDK's GDS. With `schematic` (the default), `tt_tie_row` and `tt_antenna_diode` also
+add their cells to the tile's schematic (`LO` on the pin's net, the diode on `net`, supplies `VDPWR` / `VGND`) and the
+output ports the ties drive, so that LVS compares the same devices. That is a second operation after the layout's:
+when it fails, the answer says so and the row stays drawn (add the cells by hand, or undo the operation). The rest of the schematic (the blocks, the ports
+they use) is drawn as usual.
+
+Two checks read a tile, before and after drawing:
+
+- **`tt_floorplan`** checks the blocks given (`blocks: [{name, cell, x, y, rot, mirror}]`, from their layouts, or
+  `{name, w, h, x, y}` as an estimate) or the cell's placed cells (standard cells left out): each inside the die, off
+  the stripes and the template pins (`on_pins`: a macro whose own pins sit on them), no two overlapping; the area
+  against the die (over `max_utilisation`, default 0.8, warns); a gap between two blocks narrower than `min_gap`
+  (default 2 um) unless they abut; that each link (`links: [{from, to}]` between `block.pin` and template pins, by
+  default the schematic's nets) leaves its block on the edge that faces its other end; the pitches of the pins two
+  blocks, or a block and the template pins of one edge, join (links that do not line up need a jog); and for each channel, the jogs it needs against its tracks on
+  `layers` (default met2 and met3: the channel's depth over the track pitch, the widest via pad plus the spacing).
+- **`tt_connectivity`** extracts the tile's metal only (li1 to met4 and their vias; no diffusion, wells or
+  substrate, which a flat LVS with the substrate as `VGND` would join) and checks that every ground label (`VGND`,
+  `VSS`, `vssd1`, ..., any case) anywhere in the hierarchy is on a `VGND` stripe's net and every power label (`VPWR`,
+  `VDD`, `vccd1`, ...) on `VDPWR`'s, that VGND and VDPWR are not one net, that no other label of a placed cell is on
+  a stripe's net (a strap across a cell's own route; labels inside the PDK's standard cells are not checked, metal
+  alone puts their pins on a rail where a tie or diode joins them), that no two top labels are one net, and that the
+  pins of each schematic net's bound cells are one metal net, the top label's of that name. `tied` names labels tied
+  to a supply or to each other by design (`uo_out[0]`, `xsar.VREFN` by instance or cell name), which those two rules
+  leave out. A via3 on a MIM capacitor's `capm` joins the plate, not the met3 under it. Without the schematic's nets
+  it is also the `tt_metal` check of the target, so the panel and the export run it; there, having no `tied`, a label
+  on a stripe's net and two top labels on one net only warn, and a supply off its stripe, a VGND-VDPWR short or a top
+  label on no metal fail.
+
+The HTTP API serves both checks: `POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan` and `.../connectivity`
+([HTTP API](../reference/api.md#tiny-tapeout-tile-checks)).
+
+Not covered: routes between blocks (draw them with `route`), tiles that need `VAPWR` (3.3 V), and a hardened macro
+whose supply straps are horizontal or unlabelled (join them with `tt_power` at a point each). A macro's own labels
+stay in its layout: the TT checks and the LEF read the top cell only, and LVS needs them.
 
 ## wafer.space - GF180MCU die
 

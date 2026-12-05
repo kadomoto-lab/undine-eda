@@ -5928,6 +5928,16 @@ TOOLS: list[dict] = [
                            "steps: 4, scale: log}}; options.<name> sweeps a simulator option (reltol, maxstep ...)"},
                            **SPEC_ARGS}, ["lib", "cell", "vary"])},
 ]
+
+
+def _tt_tools() -> list[dict]:
+    import sys
+
+    from undine.agents import tt_tools
+    return tt_tools.specs(sys.modules[__name__])
+
+
+TOOLS += _tt_tools()          # Tiny Tapeout tile assembly (agents/tt_tools.py)
 BY_NAME = {t["name"]: t for t in TOOLS}
 
 # The tools that read and check another agent's open changeset with `changeset` (call: _reader), as a verifier does:

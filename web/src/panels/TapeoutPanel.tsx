@@ -14,7 +14,7 @@ const ICON = {
 } as const;
 
 const PARAM_LABELS = ["top_module", "analog_pins", "ua", "ui", "uo", "uio", "clock_hz", "language", "title", "author", "description", "tiles", "slot", "cob", "wrapper", "golden_gds"] as const;
-const CHECK_TITLES = ["dbu", "cellnames", "origin", "zero_area", "tt_top", "tt_no_met5", "tt_cellnames", "tt_layers", "tt_power", "tt_overlap", "tt_analog", "tt_urpm", "tt_verilog",
+const CHECK_TITLES = ["dbu", "cellnames", "origin", "zero_area", "tt_top", "tt_no_met5", "tt_cellnames", "tt_layers", "tt_power", "tt_overlap", "tt_analog", "tt_urpm", "tt_metal", "tt_verilog",
   "ws_origin", "ws_5lm", "ws_seal_ring", "ws_density", "ws_id_cells", "ws_pad_mask",
   "cf_pdk", "cf_cellnames", "cf_prboundary", "cf_extent", "cf_gpio", "cf_oeb"] as const;
 const TARGET_KEYS: Record<string, "tt" | "generic" | "ws" | "cf" | undefined> = {

@@ -520,3 +520,30 @@ not flattened into it), for RTL `{"kind": "text", "do"}`, and `{"kind", "error"}
 names the object as the merge does (`inst:M2:prop:W`, `wire:<end points>`, `shape:<cell>:<layer>`, `item:<id>`, ...);
 `what` is the English `undine diff` prints; the panel words the ids it knows in the UI's language itself. Likewise
 `why` and `notes` of `verify` are merge-check's English, and `reason` and `note_codes` carry the same as data.
+
+
+## Tiny Tapeout tile checks
+
+The two checks of a Tiny Tapeout tile that the `tt_floorplan` and `tt_connectivity` agent tools give
+([Assembling a tile](../guide/tapeout.md#assembling-a-tile)), for a project's PDK of the sky130 family (else 400):
+
+```
+POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan
+     {"blocks"?: [{"name", "cell", "lib"?, "x", "y", "rot"?, "mirror"?} | {"name", "w", "h", "x", "y"}],
+      "links"?: [{"from", "to"} | [from, to]], "on_pins"?: [name], "tiles"?: "1x2" | "2x2",
+      "min_gap"?: um, "max_utilisation"?: 0.8, "layers"?: ["met2", "met3"]}
+  -> {"ok", "errors", "warnings", "area": {"die_um2", "blocks_um2", "utilisation_pct", "blocks"},
+      "placement": {name: box}, "pin_sides": [{"pin", "edge", "to_edge_um", "faces", "toward"}],
+      "groups": [{"between", "links", "jogs", "pitch_um", "max_offset_um"}],
+      "channels": [{"between", "box_um", "depth_um", "jogs", "tracks", "capacity"}],
+      "stripes", "tiles", "links", "links_from"?, "standard_cells_left_out"?}
+POST /api/p/{project}/l/{lib}/tapeout/{cell}/connectivity
+     {"ground"?: [name], "power"?: [name], "tied"?: ["pin" | "instance.pin" | "cell.pin"]}
+  -> {"ok", "errors" (the first 40), "error_count", "warnings", "warning_count", "labels", "ground_labels", "power_labels", "top_nets",
+      "expected", "schematic", "not_in_schematic"?}
+```
+
+Without `blocks`, the floorplan is the cell's placed cells (standard cells left out) and, without `links`, the links
+are the schematic's nets between them and the template pins. Boxes are in um. `ground` and `power` add label names
+to the built-in ones; `tied` names labels tied to a supply or to each other by design. A floorplan group or channel
+between a block and template pins names the edge (`tt:top`, `tt:bottom`). A changeset's working copy is the project `{project}~{changeset}`.

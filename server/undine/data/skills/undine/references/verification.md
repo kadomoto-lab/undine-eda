@@ -99,6 +99,10 @@ that does not match its schematic simulates the wrong circuit.
    - `floating_nets`: capacitors only (a victim wire, dummy metal); each gets 1 TΩ to the substrate;
    - `names`: where the inner nets' names come from (below);
    - `mim_shielding`: what a MIM's top plate shields that Magic counted (below);
+   - `diode_geometry`: diodes whose area / perimeter Magic's tech wrote 1e12 / 1e6 too large (sky130's antenna
+     diode_2 as area=4.347e+11), divided back to um2 / um; an extraction without it from before the fix still has
+     them: extract again. A transient that stops at an antenna diode ("timestep too small", the model's series
+     resistance) gets through with a smaller maximum time step;
    - `warning`: the layout's LVS does not match its schematic (or has not been run): the extraction is for diagnosis;
    - `runtime_s`: how long the extraction took (to extrapolate to a larger array).
    Long lists are cut with a count (`*_more`). `get_parasitics(lib, cell, net?)` reads it again, only one net's rows

@@ -1035,7 +1035,9 @@ class Server:
     def _signoff_jobs(self, path: Path, lib: str, cell: str, checks: list) -> list[tuple[dict | None, dict | None]]:
         """For each sign-off check ((item, run) of signoff): (the newest job on exactly its inputs, the newest job of
         that check of lib/cell), as full statuses or None, in one pass over the project's runs, newest first (Jobs._scan
-        reads a finished job's status once). It stops once every check has a job on its inputs."""
+        reads a finished job's status once). It stops once every check has a job on its inputs. A job left queued or
+        running by a gone process never finishes and is passed over (_scan), as the suite's reuse (Jobs.find) does;
+        Jobs.list, which this view used before, showed it as interrupted."""
         same: dict[int, dict] = {}
         prev: dict[int, dict] = {}
         for d, st in self.jobs._scan(path):

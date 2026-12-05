@@ -150,7 +150,7 @@ def test_export_bundle_renames_top_and_writes_template_files():
     assert "tt_um_demo.gds" in " ".join(zipfile.ZipFile(root / "tapeout" / "tt-sky130-analog" / r["zip"]).namelist())
     sub = (d / "SUBMIT.md").read_text()                     # what goes into the repository, what the template keeps
     assert "ttsky-analog-template" in sub and "`gds lef src docs info.yaml`" in sub and "`.github/`" in sub
-    assert "precheck.py --gds gds/tt_um_demo.gds" in sub and "1x2 tiles and\n   1 analog pin." in sub and rep["files"]["SUBMIT.md"]
+    assert "precheck/precheck.py --gds <repository>/gds/tt_um_demo.gds" in sub and "yowasp-yosys" in sub and "1x2 tiles and\n   1 analog pin." in sub and rep["files"]["SUBMIT.md"]
 
     def vendor(d):
         (d / "vendor").mkdir()
@@ -214,6 +214,27 @@ def test_export_writes_one_top_cell_and_prefixes_the_designs_own_sub_cells(monke
         assert run(ly)["tt_top"] == "fail"                         # and the TT check sees the second top cell
     finally:
         shutil.rmtree(root)
+
+
+def test_tt_checks_use_library_names_and_cellnames_the_submitted_ones():
+    """The TT checks run on the library's cell names (their details name cells the user can find); `cellnames` looks
+    at the names the GDS carries: the <top>__ prefix does not count towards its 32-character note, and an own cell
+    that keeps its generic name because <top>__<name> is already a cell warns."""
+    def extra(ly, top):
+        _subcells(ly, top)
+        c = ly.create_cell("a_macro_name_of_thirty_chars_x")                  # 30 characters, 42 with the prefix
+        c.shapes(ly.layer(68, 20)).insert(kdb.Box(0, 0, 400, 400))
+        top.insert(kdb.CellInstArray(c.cell_index(), kdb.Trans(90 * UM, 50 * UM)))
+    ly = tile(extra=extra)
+    c = {x["id"]: x for x in tapeout.run_checks(ly, "mycell", PDK, "tt-sky130-analog", P)}
+    # the PCell variant's own name is 39 characters; the prefixed macro's is not counted
+    assert c["cellnames"]["status"] == "warn" and c["cellnames"]["detail"].startswith("1 names longer than 32") \
+        and "3 sub-cells are named tt_um_demo__<name>" in c["cellnames"]["detail"], c
+    ly.create_cell("tt_um_demo__decap")                                      # taken: decap keeps its name in the GDS
+    c = {x["id"]: x for x in tapeout.run_checks(ly, "mycell", PDK, "tt-sky130-analog", P)}
+    assert c["cellnames"]["status"] == "warn" and c["cellnames"]["detail"].endswith("already a cell: decap"), c
+    assert tapeout.tt_cell_names(ly, "mycell", "tt_um_demo", PDK) == {
+        "ana_cdac8": "tt_um_demo__ana_cdac8", "a_macro_name_of_thirty_chars_x": "tt_um_demo__a_macro_name_of_thirty_chars_x"}
 
 
 def test_gds_check_finds_changed_geometry():

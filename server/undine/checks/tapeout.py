@@ -700,28 +700,55 @@ def stream_tops(layout: kdb.Layout) -> list[str]:
         return gds_top_cells(f)
 
 
-def tt_cell_names(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> dict[str, str]:
-    """{name: <top>__<name>} for every cell under `cell_name` that is the design's own: a library's cells (sar_decap),
-    a package's macros (ana_cdac8) and their own sub-cells. All projects of a shuttle are merged into one GDS, and
-    another project may have a cell of the same generic name with other content (another version of the same package,
-    its own `sar_decap`); Tiny Tapeout's precheck checks only the characters of cell names. The PDK's standard cells
-    (Profile.stdcell) and its generated PCell variants (meta information undine.pdks.pcell; their names end in a
-    hash of their parameters) keep their names, as do cells already named <top>__..."""
+def _tt_own_cells(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> list[str]:
+    """The names of the design's own cells under `cell_name` (see tt_cell_names)."""
     src = layout.cell(cell_name)
     if src is None:
         raise KeyError(f"no layout cell {cell_name}")
     prof = pdk.profile if pdk is not None else None
-    taken = {c.name for c in layout.each_cell()} | {top}
-    out = {}
+    out = []
     for ci in sorted(src.called_cells()):
         c = layout.cell(ci)
         name = c.name
         if name.startswith(top + "__") or (prof is not None and prof.stdcell(name) is not None) \
                 or any(m.name == "undine.pdks.pcell" for m in c.each_meta_info()):
             continue
-        if f"{top}__{name}" not in taken:
-            out[name] = f"{top}__{name}"
+        out.append(name)
     return out
+
+
+def tt_cell_names(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> dict[str, str]:
+    """{name: <top>__<name>} for every cell under `cell_name` that is the design's own: a library's cells (sar_decap),
+    a package's macros (ana_cdac8) and their own sub-cells. All projects of a shuttle are merged into one GDS, and
+    another project may have a cell of the same generic name with other content (another version of the same package,
+    its own `sar_decap`); Tiny Tapeout's precheck checks only the characters of cell names. The PDK's standard cells
+    (Profile.stdcell) and its generated PCell variants (meta information undine.pdks.pcell; their names end in a
+    hash of their parameters) keep their names, as do cells already named <top>__... and cells whose <top>__<name>
+    the layout already has (tt_names_check warns about those)."""
+    taken = {c.name for c in layout.each_cell()} | {top}
+    return {n: f"{top}__{n}" for n in _tt_own_cells(layout, cell_name, top, pdk) if f"{top}__{n}" not in taken}
+
+
+def tt_names_check(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> Check:
+    """generic_checks' `cellnames` on the names the GDS will carry: the top cell `top` and the cells under it, the
+    design's own as <top>__<name> (tt_cell_names). The <top>__ prefix does not count towards the 32-character note,
+    and an own cell that keeps its generic name because <top>__<name> is taken warns."""
+    names = tt_cell_names(layout, cell_name, top, pdk)
+    under = [layout.cell(ci).name for ci in layout.cell(cell_name).called_cells()]
+    bad = [n for n in [top] + under if not re.fullmatch(r"[A-Za-z0-9_$.+-]+", n)]
+    long = [n for n in [top] + under if len(n) > 32]
+    kept = [n for n in _tt_own_cells(layout, cell_name, top, pdk) if n not in names]
+    title = "Cell names use plain characters"
+    if bad:
+        return Check("cellnames", title, "fail", f"illegal: {', '.join(bad[:5])}")
+    if kept:
+        return Check("cellnames", title, "warn", f"keep their generic names in the GDS because {top}__<name> is "
+                     f"already a cell: {', '.join(kept[:5])}")
+    pre = f"; {len(names)} sub-cells are named {top}__<name> in the GDS" if names else ""
+    if long:
+        return Check("cellnames", title, "warn",
+                     f"{len(long)} names longer than 32 characters (fine for GDSII-2, old tools truncate){pre}")
+    return Check("cellnames", title, "pass", pre[2:])
 
 
 def tt_submitted(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> tuple[kdb.Layout, kdb.Cell, dict]:
@@ -791,8 +818,13 @@ def run_checks(layout: kdb.Layout, cell_name: str, pdk: Pdk | None, target: str,
     max_metal = t["max_metal"] or params.get("max_metal") or None
     if target == "tt-sky130-analog":
         top = (params.get("top_module") or "").strip() or cell_name
-        sub, cell, _ = tt_submitted(layout, cell_name, top, pdk)        # check what would be submitted
-        return [c.public() for c in generic_checks(sub, cell, pdk, max_metal) + tt_checks(sub, cell, pdk, {**params, "top_module": top})]
+        # the submitted GDS also names the design's own sub-cells <top>__<name> (tt_submitted): only the names
+        # differ, so the checks run on the library's names, which their details then use, and only `cellnames`
+        # looks at the submitted ones; gds_written checks the written file's geometry
+        sub, cell = renamed_copy(layout, cell_name, top)
+        names = tt_names_check(layout, cell_name, top, pdk)
+        return [(names if c.id == "cellnames" else c).public() for c in generic_checks(sub, cell, pdk, max_metal)] + \
+            [c.public() for c in tt_checks(sub, cell, pdk, {**params, "top_module": top})]
     if target == "chipfoundry-caravel":
         sub, cell = renamed_copy(layout, cell_name, cf_top(params))
         # the wrapper's power rings lie below and left of the origin by design: cf_extent checks the extent instead
@@ -905,10 +937,12 @@ https://tinytapeout.com/specs/analog/ first: shuttles, templates and prices chan
 3. Complete `docs/info.md` (how it works, how to test, external hardware): the docs workflow checks it.
 4. Turn on GitHub Actions and Pages, push, and wait until the `gds` and `docs` workflows pass. The `gds` workflow
    runs the precheck with the tools tt-support-tools pins (precheck/default.nix, precheck/tool-versions.json).
-   To run it before pushing, check out tt-support-tools and run
-   `python3 precheck/precheck.py --gds gds/{top}.gds --tech sky130A` with PDK_ROOT holding sky130A at the version
-   the template's precheck action pins; with other Magic or KLayout versions than the pinned ones, the workflow's
-   result still decides.
+   To run it before pushing, check out tt-support-tools (the ref the template's workflow uses) and, from anywhere,
+   run `python3 <tt-support-tools>/precheck/precheck.py --gds <repository>/gds/{top}.gds --tech sky130A`: it reads
+   `info.yaml` and `lef/{top}.lef` next to the GDS's directory. It needs PDK_ROOT holding sky130A at the version the
+   template's precheck action pins, Python with the packages of precheck/requirements.txt (gdstk, klayout,
+   yowasp-yosys) and Magic on PATH; with other Magic or KLayout versions than the pinned ones, the workflow's result
+   still decides.
 5. Submit the repository at https://app.tinytapeout.com/: an analog project with {tiles} tiles and
    {analog_pins} analog pin{"" if analog_pins == 1 else "s"}.
 """

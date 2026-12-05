@@ -131,7 +131,8 @@ def test_freshness_follows_edits():
 
 def test_signoff_finds_jobs_behind_other_cells():
     """The sign-off view finds a cell's jobs however many newer runs other cells have (Jobs.list shows 100): a clean
-    suite stays found while other libraries' sweeps run, and the export's report.json does not read it as not run."""
+    suite stays found while other libraries' sweeps run, and the export's report.json does not read it as not run. A
+    job that a gone process left queued or running never finishes and is passed over, as Jobs.find does."""
     pdks = discover(default_pdk_roots())
     pdk = next((p for p in pdks.values() if p.family == "sky130" and verify.decks(p)["lvs"]), None)
     if pdk is None:                                                         # needs a PDK with KLayout decks
@@ -154,6 +155,9 @@ def test_signoff_finds_jobs_behind_other_cells():
         d = other / f"20260102-000000-{k:04x}"
         d.mkdir()
         (d / "status.json").write_text(json.dumps({"id": d.name, "kind": "sim", "lib": "l2", "cell": "tb", "state": "done"}))
+    _fake_job(root / "p", "20260101-000001-bbbb", run)                     # a newer one left "running" by a gone process
+    st = root / "p/runs/20260101-000001-bbbb/status.json"
+    st.write_text(json.dumps({**json.loads(st.read_text()), "state": "running", "summary": None}))
     assert len(srv.jobs.list(root / "p")) == 100 and all(j["cell"] == "tb" for j in srv.jobs.list(root / "p"))
     checks = {x["name"]: x for x in c.get("/api/p/p/l/l/signoff/inv").json()["checks"]}
     lvs = checks["KLayout LVS"]

@@ -64,7 +64,9 @@ template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and
   project may have a cell of the same generic name with other content; the PDK's standard cells and its generated PCell
   variants keep their names, and so do the cells in the library. After writing, the export reads the GDS back and checks
   it against the layout (`gds_written`: one top cell, the same shapes and texts on every layer by XOR); it writes no
-  bundle when that fails. `report.json` lists the renamed cells (`renamed_cells`).
+  bundle when that fails. `report.json` lists the renamed cells (`renamed_cells`). The checks and their details use
+  the library's cell names; only `cellnames` looks at the names in the GDS (the `<top>__` prefix does not count towards
+  its 32-character note) and warns when a cell keeps its generic name because `<top>__<name>` is already a cell.
   `report.json` also holds the content hash of the exported cell (`layout`) and the sign-off status (`signoff`): for each
   check the job, its result, and whether it ran on the exported design (`fresh`) or what has changed since.
 - Yosys syntax checking and the shuttle's own precheck are not part of Undine: they are reported as `manual`, never `pass`.

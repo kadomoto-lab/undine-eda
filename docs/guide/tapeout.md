@@ -53,7 +53,9 @@ template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and
   runs, so a suite stays found however many runs other cells have made since.
 - **Export bundle** (`<project>/tapeout/<target>/<top>-<time>/`, also as a zip): `gds/<top>.gds` with the top cell renamed,
   `lef/<top>.lef` with all template pins, `src/project.v` and `gds/<top>.v` port stubs, `info.yaml`, `docs/info.md`, and
-  `report.json` with check results, PDK and tool versions and SHA-256 of every file. The export is refused while a check fails.
+  `report.json` with check results, PDK and tool versions and SHA-256 of every file, and `SUBMIT.md`: how to make the
+  project repository from the template with it (what to copy, `vendor/` for the licences of packaged cells, what the
+  template keeps) and how to run the precheck before pushing. The export is refused while a check fails.
 - **The GDS** has exactly one top cell. KLayout's context information (the `$$$CONTEXT_INFO$$$` structure that holds
   PCell and meta information) is not written: KLayout hides it, but gdstk, which the precheck uses, reads it as a second
   top cell and fails *GDS top level not unique*. `tt_top` counts the top cells of the GDS as the export writes it, the

@@ -148,6 +148,17 @@ def test_export_bundle_renames_top_and_writes_template_files():
     rep = json.loads((d / "report.json").read_text())
     assert rep["design_revision"] == "rev1" and rep["files"]["gds/tt_um_demo.gds"] and rep["checks"]
     assert "tt_um_demo.gds" in " ".join(zipfile.ZipFile(root / "tapeout" / "tt-sky130-analog" / r["zip"]).namelist())
+    sub = (d / "SUBMIT.md").read_text()                     # what goes into the repository, what the template keeps
+    assert "ttsky-analog-template" in sub and "`gds lef src docs info.yaml`" in sub and "`.github/`" in sub
+    assert "precheck.py --gds gds/tt_um_demo.gds" in sub and "1x2 tiles and\n   1 analog pin." in sub and rep["files"]["SUBMIT.md"]
+
+    def vendor(d):
+        (d / "vendor").mkdir()
+        (d / "vendor" / "LICENSES.md").write_text("x")
+        return {"entries": [], "pdk": None, "licenses": {"entries": []}}
+    r = tapeout.export_bundle(root / "v", ly, "lib", "mycell", PDK, "tt-sky130-analog", P, "rev1", vendor=vendor)
+    sub = (root / "v" / r["dir"] / "SUBMIT.md").read_text()
+    assert "`gds lef src docs info.yaml vendor`" in sub and "licences and notices of the packages" in sub
     shutil.rmtree(root)
 
 

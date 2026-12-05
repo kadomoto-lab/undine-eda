@@ -308,6 +308,8 @@ zip is next to it. It holds:
 | `info.yaml` | The project information from step 4, in Tiny Tapeout's format (`yaml_version: 6`) |
 | `docs/info.md` | A datasheet page to complete: *How it works*, *How to test* (with the clock and a table of the pins you described), *External hardware* |
 | `report.json` | The record of the export: PDK and tool versions, check results, sign-off status, file hashes |
+| `vendor/` | The project's locked dependencies with their licences (`LICENSES.md`), when it has any |
+| `SUBMIT.md` | The steps below, for this bundle |
 
 [Tapeout](../guide/tapeout.md#tiny-tapeout-sky130-analog) describes `report.json` in full.
 
@@ -333,11 +335,13 @@ precheck is the judge. The steps below follow Tiny Tapeout's
     unzip tt_um_undine_inv-<date>-<time>.zip
     cd my-tt-project                               # your repository
     cp -r ../tt_um_undine_inv-<date>-<time>/{gds,lef,src,docs,info.yaml} .
+    cp -r ../tt_um_undine_inv-<date>-<time>/vendor .   # if the bundle has it: the licences of packaged cells
     ```
 
     This replaces the template's `info.yaml`, `src/project.v` and `docs/info.md`. Compare `info.yaml` with the
     template's version before you commit: the template's comments explain each key, and the generated file asks you to
-    check it against the current template. Leave `report.json` out of the repository, or keep it for your own records.
+    check it against the current template. Leave `report.json` and `SUBMIT.md` out of the repository, or keep them for
+    your own records. Keep the template's own files: `.github/` (the workflows), `test/`, `LICENSE` and `.gitignore`.
 3. **Complete the datasheet.** Edit `docs/info.md`: say how the circuit works, how to test it (which pins, which
    levels) and what external hardware it needs.
 4. **Turn on GitHub Actions and Pages** for the repository (see

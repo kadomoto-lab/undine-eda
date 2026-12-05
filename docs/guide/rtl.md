@@ -242,6 +242,14 @@ caravel:
 Undine's own build of a counter macro into the wrapper passes LibreLane's Magic / KLayout DRC and LVS, and the
 **ChipFoundry** target's layout checks (see [Tapeout](tapeout.md)).
 
+**After the wrapper run.** Import its GDS into the wrapper's library (**Import layout**, or `POST .../jobs/{job}/import-gds`).
+It brings each macro's copies of the standard cells under LibreLane's prefix; when you import a later run, `prune: true`
+deletes the copies of the earlier one that nothing places any more
+([Importing a run with macros](tapeout.md#importing-a-run-with-macros)). Then run the **ChipFoundry** target's sign-off
+suite on `user_project_wrapper`: with no schematic, its LVS compares the layout with the run's powered netlists
+([LVS of a hardened wrapper](tapeout.md#lvs-of-a-hardened-wrapper)). Export with **template** set to the same
+caravel_user_project checkout to get the repository to submit ([The repository tree](tapeout.md#the-repository-tree)).
+
 ## The agent
 
 The agent reads and writes RTL in its proposals: `get_rtl`, `write_rtl` (the whole file; the result includes the lint),

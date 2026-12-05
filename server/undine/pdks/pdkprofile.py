@@ -64,6 +64,10 @@ class LvsElement:
 # the standard cells a place-and-route run adds for the layout alone, by name (sky130_fd_sc_hd__decap_3, _fill_1,
 # _tapvpwrvgnd_1, _diode_2, sky130_ef_sc_hd__decap_12, gf180's filltie / endcap, sg13g2_fill_1 / antennanp)
 PHYSICAL_CELLS = r"(^|_)(tapvpwrvgnd|tapvgnd|tapvpwr|filltie|fill|decap|decapkapwr|diode|fakediode|endcap|antenna\w*)(_\d+)?$"
+# the prefix Magic's GDS writer gives the cells of a read-only macro GDS when LibreLane streams out a design that places
+# macros (a Caravel wrapper): each macro's copies of the standard cells as SB_sky130_fd_sc_hd__decap_3, KW_..., so that
+# two macros' cells of one name stay apart
+STREAMOUT_PREFIX = r"[A-Z0-9]{2}_"
 
 
 @dataclass(frozen=True)
@@ -362,6 +366,16 @@ class Profile:
                 lib = m.expand(lib)
                 return lib, self.stdcell_gds.format(lib=lib)
         return None
+
+    def stdcell_base(self, name: str) -> str | None:
+        """The standard cell a layout cell is: `name` itself when it is one, the cell's name without LibreLane's
+        stream-out prefix when it is a macro's prefixed copy of one (STREAMOUT_PREFIX: SB_sky130_fd_sc_hd__decap_3 is
+        sky130_fd_sc_hd__decap_3), else None."""
+        import re
+        if self.stdcell(name):
+            return name
+        m = re.fullmatch(STREAMOUT_PREFIX + r"(.+)", name or "")
+        return m.group(1) if m and self.stdcell(m.group(1)) else None
 
     def lvs_netlist(self, text: str) -> str:
         """`text` (a reference netlist for LVS) with the calls of lvs_elements rewritten as elements. ValueError when an

@@ -3337,6 +3337,15 @@ def _import_layout(c: ToolCtx, a: dict):
         raise ToolError(str(e).strip("'\"")) from e
     c.writes += 1
     out = {"ok": True, **res}
+    from undine.store.project import stdcell_copies
+    with db.lock:
+        copies = stdcell_copies(db.layout, db.pdk)
+        unplaced = sorted(n for n in stdcell_copies(db.layout, db.pdk, prefixed=True)
+                          if not any(True for _ in db.layout.cell(n).each_parent_cell()) and n not in res["top"])
+    if copies & set(res["added"]):
+        out["stdcell_copies"] = len(copies & set(res["added"]))     # a run with macros: each macro's, prefixed
+    if unplaced:
+        out["unplaced_stdcell_copies"] = unplaced[:50]
     if not res["added"] and not res["replaced"] and not res["stdcells"]:
         out["note"] = f"{lib} has every cell of the file already, the same: nothing changed"
     else:

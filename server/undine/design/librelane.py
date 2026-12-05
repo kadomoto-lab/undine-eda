@@ -209,6 +209,93 @@ def macro_views(run: Path) -> dict | None:
             "lib": {p.parent.name: p for p in one("lib", "*/*.lib")}}
 
 
+def cell_run(project_path: Path, lib: str, cell: str, job: str | None = None,
+             layout_sha: str | None = None) -> Path | None:
+    """The run of a layout cell's LVS reference (powered_netlists) and repository tree: LibreLane job `job` (KeyError
+    unless it is a successful run with that top cell), else, of the successful runs whose top cell is `lib/cell`, the
+    newest whose final GDS has the layout's top cell (`layout_sha`: top_sha of the library's cell; run_top_sha), else
+    the newest; None when there is none. A later run that was never imported does not replace the
+    one the layout came from."""
+    runs = project_path / "runs"
+    if job and not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", job):
+        raise KeyError(f"{job!r} is no job id")
+    newest = None
+    for d in ([runs / job] if job else sorted(runs.iterdir(), reverse=True) if runs.is_dir() else []):
+        try:
+            st = json.loads((d / "status.json").read_text())
+        except (OSError, ValueError):
+            st = {}
+        ok = st.get("kind") == "librelane" and st.get("state") == "done" and (st.get("lib"), st.get("cell")) == (lib, cell)
+        if ok and powered_netlists(d):
+            if job or layout_sha is None or run_top_sha(d, cell) == layout_sha:
+                return d
+            newest = newest or d
+        elif job:
+            raise KeyError(f"job {job} is no finished LibreLane run of {lib}/{cell} with a powered netlist")
+    return newest
+
+
+_TOP_SHAS: dict = {}
+
+
+def top_sha(layout, cell) -> str:
+    """A hash of what a layout cell itself places and draws, the same for a run's GDS and the library cell its import
+    made: instances by cell name and transformation, shapes per layer as polygons without redundant points, texts by
+    string and position (the import's OASIS keeps neither a text's size and orientation nor collinear points)."""
+    import hashlib
+    import klayout.db as kdb
+    h = hashlib.sha256(f"{cell.name}\n{layout.dbu:.12g}\n".encode())
+    for info, li in sorted((str(layout.get_info(li)), li) for li in layout.layer_indexes()):
+        shapes = cell.shapes(li)
+        if shapes.is_empty():
+            continue
+        items = []
+        for sh in shapes.each():
+            if sh.is_text():
+                t = sh.text
+                items.append(f"T {t.string} {t.x} {t.y}")
+            elif (poly := sh.polygon) is not None:
+                poly.compress(True)
+                items.append(f"P {poly}")
+        h.update(f"L {info}\n".encode() + "\n".join(sorted(items)).encode())
+    insts = []
+    for i in cell.each_inst():
+        a = f" {i.a} {i.b} {i.na} {i.nb}" if i.is_regular_array() else ""
+        insts.append(f"{i.cell.name} {i.cplx_trans}{a}")
+    h.update(("\nI " + "\nI ".join(sorted(insts))).encode())
+    return h.hexdigest()
+
+
+def run_top_sha(run: Path, cell: str) -> str | None:
+    """top_sha of the top cell `cell` (else the file's top cell) in a run's final GDS: what the library's cell is when
+    that GDS was imported. Kept per file (a wrapper's GDS is over 100 MB); None without a GDS."""
+    import klayout.db as kdb
+    final = run / "runs" / TAG / "final" / "gds"
+    gds = final / f"{cell}.gds"
+    if not gds.is_file():
+        gds = next(iter(sorted(final.glob("*.gds"))), None)
+    if gds is None:
+        return None
+    key = (str(gds), (st := gds.stat()).st_mtime_ns, st.st_size, cell)
+    if key not in _TOP_SHAS:
+        ly = kdb.Layout()
+        ly.read(str(gds))
+        c = ly.cell(cell) or ly.top_cell()
+        if len(_TOP_SHAS) > 16:
+            _TOP_SHAS.clear()
+        _TOP_SHAS[key] = top_sha(ly, c) if c is not None else None
+    return _TOP_SHAS[key]
+
+
+def powered_netlists(run: Path) -> list[Path]:
+    """A run's powered gate-level netlists (supply pins connected): the top's (final/pnl/<top>.pnl.v) last, after
+    those of the macros it placed (macros/<flow>/, as the run copied them); [] without the top's."""
+    top = sorted((run / "runs" / TAG / "final" / "pnl").glob("*.pnl.v"))
+    if not top:
+        return []
+    return sorted((run / "macros").glob("*/*.pnl.v")) + top[:1]
+
+
 def save_flow(project_path: Path, name: str, flow: dict) -> dict:
     if not NAME.match(name):
         raise ValueError(f"bad flow name {name!r}")

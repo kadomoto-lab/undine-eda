@@ -330,6 +330,8 @@ def recompute(srv, project: str, inp: dict) -> dict:
                 e["sha"] = symbolcheck.design_entry(prj, e["lib"], e["cell"], e["view"])["sha"]
             elif e["view"] == "extraction":
                 e["sha"] = srv.extraction_sha(project, e["lib"], e["cell"], e.get("job") or e.get("mode"))
+            elif e["view"] == "librelane-netlist":
+                e["sha"] = srv.run_netlist_sha(project, e["lib"], e["cell"], e["job"])
         except (KeyError, OSError):
             e["sha"] = None
         design.append(e)
@@ -360,6 +362,8 @@ def _name(e: dict) -> str:
         return f"netlist file {e['path']}"
     what = {"netlist": "schematic netlist", "schematic-interface": "schematic interface",
             "symbol-interface": "symbol interface", "extraction": "extracted view"}.get(e["view"], e["view"])
+    if e["view"] == "librelane-netlist":
+        return f"netlist of LibreLane run {e.get('job')} of {e['lib']}/{e['cell']}"
     return f"{what} of {e['lib']}/{e['cell']}"
 
 

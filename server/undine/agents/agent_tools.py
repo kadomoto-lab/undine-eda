@@ -3443,9 +3443,11 @@ def _intent_on(c: ToolCtx, a: dict, names: list[str]) -> list[str]:
 
 
 INSTANTIATED_NOTE = ("the cells this cell places say what their integrator must respect (integration: per instance, "
-                     "with the nets at the ports named; depth 1 is placed here, deeper inside another cell) and which "
+                     "with this cell's nets at the ports named, a net inside a placed cell that does not reach its pins "
+                     "named by its path, xs.n1; depth 1 is placed here, deeper inside another cell) and which "
                      "behavioural models of the same pins may stand in for them in a run (stand_ins: pass "
-                     "substitute {cell: stand_in} to run_simulation / check_specs; never applied by itself)")
+                     "substitute {cell: stand_in} to run_simulation / check_specs; never applied by itself; one with "
+                     "invalid cannot be used)")
 
 
 def get_intent(c: ToolCtx, a: dict):
@@ -3727,7 +3729,9 @@ def run_simulation(c: ToolCtx, a: dict):
         return {"stand_ins": got} if got else {}
     if st["state"] in ("queued", "running"):                  # not an error: it goes on, and is collected later
         out = simresults.pending(job, lib, cell, c.srv.jobs.limit, c.changeset if c.reading else None)
-        return {**out, **hint("asked" if asked else "the run is still going")}
+        if asked or wait >= WAIT_S:     # a short wait (start now, collect later) is not a slow run
+            out.update(hint("asked" if asked else f"not finished within the wait ({wait:.0f} s)"))
+        return out
     if st["state"] != "done":
         f = simresults.failure(job, st)
         if st["state"] == "interrupted":
@@ -3770,7 +3774,7 @@ def _stand_ins(c: ToolCtx, testbenches: dict[tuple[str, str], set], why: str) ->
         except Exception:                      # a stand-in hint must never fail the run's answer
             continue
         for st in got.get("stand_ins") or []:
-            if st["cell"] in used or (st["cell"], st["stand_in"]) in seen:
+            if st.get("invalid") or st["cell"] in used or (st["cell"], st["stand_in"]) in seen:
                 continue
             seen.add((st["cell"], st["stand_in"]))
             found.append({"cell": st["cell"], "stand_in": st["stand_in"],

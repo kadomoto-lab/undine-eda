@@ -124,14 +124,14 @@ def test_the_constraints_of_placed_cells_per_instance_own_library_and_dependency
     assert rows[("xp", "ip/pfd", "c1")] == {"instance": "xp", "cell": "ip/pfd", "id": "c1", "strength": "must",
                                            "text": "flush with one edge on each input first", "ports": {"in": "ref"},
                                            "depth": 1, "origin": "dep"}
-    inside = rows[("xs.x1", "l/div", "c1")]          # inside stage: the nets there
-    assert inside["depth"] == 2 and inside["ports"] == {"in": "in", "out": "out"} and inside["why"] == "R1 loads it"
+    inside = rows[("xs.x1", "l/div", "c1")]          # inside stage, on stage's ports: top's nets at xs
+    assert inside["depth"] == 2 and inside["ports"] == {"in": "up", "out": "o"} and inside["why"] == "R1 loads it"
     assert {(s["cell"], s["stand_in"], tuple(s["instances"])) for s in found["stand_ins"]} == \
         {("ip/pfd", "ip/pfd_beh", ("xp",)), ("l/div", "l/div_alt", ("xs.x1",))}
     # the testbench: div directly (x2) and inside the stage (x1.x1); one stand-in for both instances
     tb = srv.instantiated("p", "l", "tb")
     assert sorted((r["instance"], r["depth"], json.dumps(r["ports"])) for r in tb["integration"]) == \
-        [("x1.x1", 2, '{"in": "in", "out": "out"}'), ("x2", 1, '{"in": "in", "out": "o2"}')]
+        [("x1.x1", 2, '{"in": "in", "out": "o1"}'), ("x2", 1, '{"in": "in", "out": "o2"}')]
     assert [s["instances"] for s in tb["stand_ins"]] == [["x1.x1", "x2"]]
     # a cell that places nothing with such rules, and one without a schematic
     assert srv.intent_view("p", "l", "div")["instantiated"] is None
@@ -154,7 +154,7 @@ def test_get_intent_and_the_design_context_name_them():
     assert not err, res
     assert "## Constraints of the cells top places (for you as their integrator: 1 on instances placed here, 1 inside" in res
     assert "xp (ip/pfd) c1 [must]: flush with one edge on each input first | ports in=ref" in res
-    assert "xs.x1 (l/div, inside) c1 [must]: drive in from a low impedance | ports in=in, out=out | why: R1 loads it" in res
+    assert "xs.x1 (l/div, inside) c1 [must]: drive in from a low impedance | ports in=up, out=o | why: R1 loads it" in res
     assert "stand-in for ip/pfd (1 instance): ip/pfd_beh, ideal edges (substitute {'ip/pfd': 'ip/pfd_beh'})" in res
     # a long list is cut, with the way to get all
     many = {"integration": [{"instance": f"x{i}", "cell": "l/div", "id": "c1", "strength": "must", "text": "t",
@@ -184,3 +184,62 @@ def test_run_simulation_names_the_standins_when_asked():
     assert r["stand_ins"]["available"][0]["stand_in"] == "l/div_alt" and r["stand_ins"]["why"] == "asked"
     assert "stand_ins" not in _op(ctx)                                      # quick, not asked: nothing
     assert "stand_ins" not in _op(ctx, stand_ins=True, substitute={"l/div": "l/div_alt"})    # already used
+
+
+def test_a_wide_hierarchy_reads_each_cell_once_and_is_bounded():
+    """h1 places 8 div, h2 8 h1, ... h5 8 h4: 32768 div instances. Each cell's contents are read once and reused per
+    instance; the rows kept are bounded (cut says so); nets inside a placed cell that do not reach its pins are named
+    by their path."""
+    import time
+    root, srv, lib, ctx = _world()
+    prev = "div"
+    for k in range(1, 6):
+        cellfiles.at(lib, f"h{k}.sch").write_text(_sch([(f"l/{prev}/{prev}.sym", {"name": f"x{i}"},
+                                                         {"in": "in", "out": f"o{i}", "vss": "vss"}) for i in range(8)],
+                                                       ("in", "out", "vss")))
+        cellfiles.at(lib, f"h{k}.sym").write_text(_sym(PINS))
+        prev = f"h{k}"
+    rows = {r["instance"]: r for r in srv.instantiated("p", "l", "h2")["integration"]}
+    assert len(rows) == 64 and rows["x0.x1"]["ports"] == {"in": "in", "out": "x0.o1"} and rows["x0.x1"]["depth"] == 2
+    t = time.time()
+    found = srv.instantiated("p", "l", "h5")
+    view = srv.intent_view("p", "l", "h5")["instantiated"]
+    assert time.time() - t < 10
+    assert len(found["integration"]) == integration.MAX_ROWS and "more than" in found["cut"]
+    assert found["stand_ins"][0]["count"] == 8 ** 5 and len(found["stand_ins"][0]["instances"]) == integration.MAX_PATHS
+    assert view["cut"] == found["cut"] and view["stand_ins"][0]["instances_not_shown"] == 8 ** 5 - 8
+    assert integration.lines(found)[-1].startswith("(not complete: ")
+
+
+def test_a_standin_that_a_run_would_refuse_is_marked_and_not_offered():
+    root, srv, lib, ctx = _world()
+    _write_intent(lib, "div", {"items": [{"id": "x1", "kind": "context", "text": "m",
+                                          "rule": {"type": "stand_in", "cell": "l/div_bad", "accuracy": "a"}}]})
+    st = srv.instantiated("p", "l", "tb")["stand_ins"]
+    assert len(st) == 1 and "pins are not those of l/div" in st[0]["invalid"]
+    assert "declared but not usable" in integration.lines({"integration": [], "stand_ins": st})[0]
+    probes = [{"id": "s1", "lib": "l", "testbench": "tb", "substitute": {}}]
+    assert T._spec_stand_ins(ctx, {"stand_ins": True}, probes, {"rows": [], "pending": [], "failures": []}) == {}
+
+
+def test_slow_runs_name_the_standins(monkeypatch):
+    _need()
+    root, srv, lib, ctx = _world()
+    r = _op(ctx)
+    st = T._job_status(ctx, r["job"])                    # the job status the spec hint reads
+    assert st["state"] == "done" and "seconds" in st
+    monkeypatch.setattr(T, "SLOW_S", 0.0)
+    assert _op(ctx)["stand_ins"]["why"].startswith("the run took ")
+    probes = [{"id": "s1", "lib": "l", "testbench": "tb", "substitute": {}}]
+    got = T._spec_stand_ins(ctx, {}, probes, {"rows": [{"runs": [{"job": r["job"]}]}], "pending": [], "failures": []})
+    assert got["stand_ins"]["why"].startswith("a run took ")
+    monkeypatch.setattr(T, "SLOW_S", 1e9)
+    srv.jobs.get(srv.project("p").path, r["job"]).set(timed_out=True)
+    got = T._spec_stand_ins(ctx, {}, probes, {"rows": [], "pending": [], "failures": [{"job": r["job"]}]})
+    assert got["stand_ins"]["why"] == "a run reached its time limit"
+    # started with a short wait to collect later: not slow, no hint unless asked
+    monkeypatch.setattr(T, "WAIT_S", 150)
+    monkeypatch.setattr(srv.jobs, "status", lambda job: {"state": "running"})
+    pending = _op(ctx, wait_s=0)
+    assert pending.get("state") in ("running", "queued", None) and "stand_ins" not in pending
+    assert _op(ctx, wait_s=0, stand_ins=True)["stand_ins"]["why"] == "asked"

@@ -33,10 +33,13 @@ Two rules of the cell intent are for the integrator, not for the cell's own desi
   reports one that does not exist or whose pins differ.
 
 When you design a cell that places such cells (from your libraries or a dependency's), its design context and
-`get_intent` (`instantiated`) list their integration constraints per instance, with the nets at the named ports
-there (`depth` 1: placed in this cell; more: inside another cell, `xs.x1`), and their stand-ins. Respect them like
-the cell's own `must`s, and say in your reply how the design meets each. `instantiated: "all"` lists every one when
-the summary is cut. A stand-in is never used by itself: pass `substitute` to a run ([specs.md](specs.md)).
+`get_intent` (`instantiated`) list their integration constraints per instance, with your cell's nets at the named
+ports (`depth` 1: placed in this cell; more: inside another cell, `xs.x1`; a net inside that cell which does not reach
+its pins is named by its path, `xs.n1`), and their stand-ins. Respect them as their strength says (`must` like the
+cell's own `must`s), and say in your reply how the design meets each. `instantiated: "all"` lists every one when the
+summary is cut (`cut` says when even that is not complete: at most 2000 constrained instances per cell). A port given
+without its bus range (`D` for `D[3:0]`) is not matched: name the pin as the symbol does. A stand-in is never used by
+itself: pass `substitute` to a run ([specs.md](specs.md)); one marked `invalid` (missing, other pins) cannot be.
 
 ## Read
 

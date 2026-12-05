@@ -338,9 +338,10 @@ Tools that Undine runs itself (for example an analog placer and router, if the l
   ports: [UP, DN, REF, FB]}` (`ports` optional: the cell's ports it concerns), so they travel with the cell, also in a
   package. A behavioural model of the cell is declared there too, as a context item with `rule: {type: stand_in,
   cell: lib/cell, accuracy: "what it models, how close, checked on which specs"}`: the model must exist and have the
-  cell's pins in their order (what `substitute` would refuse is an error in the intent). The intent and the design
-  context of a cell that places such cells, from its own libraries or from a dependency's, list the integration
-  constraints per instance with the nets at the named ports there, directly and inside other cells, and the stand-ins
+  cell's pins in their order (the existence and pin checks of `substitute` report an error in the intent). The intent
+  and the design context of a cell that places such cells, from its own libraries or from a dependency's, list the
+  integration constraints per instance with its own nets at the named ports, directly and inside other cells, and the
+  stand-ins
   (a summary; `get_intent` with `instantiated: all` lists them all); a slow run names the stand-ins it could use, and
   never uses one by itself. See [What a cell asks of its integrator](../guide/cells.md#what-a-cell-asks-of-its-integrator).
 

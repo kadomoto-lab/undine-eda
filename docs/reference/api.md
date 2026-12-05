@@ -29,8 +29,8 @@ Conventions:
 - `GET .../c/{cell}/intent` (and each intent edit) returns the intent with its `problems`, `requirements`, `refs` and
   `instantiated`: what the cells the schematic places ask of their integrator, at any depth
   (`{integration: [{instance, cell, id, strength, text, why?, ports?: {port: net}, depth, origin}], stand_ins: [{cell,
-  stand_in, accuracy?, id, instances}], counts: {integration, direct, inside}, not_shown?, cut?}`, at most 20
-  constraints; null when they ask nothing; `{error}` when a schematic cannot be read). See
+  stand_in, accuracy?, id, instances, count, invalid?}], counts: {integration, direct, inside}, not_shown?, cut?}`, at most 20
+  constraints; `ports` names the cell's own nets; null when they ask nothing; `{error}` when a schematic cannot be read). See
   [What a cell asks of its integrator](../guide/cells.md#what-a-cell-asks-of-its-integrator).
 - `GET /api/projects` lists a project whose `project.json` cannot be read (a git merge left conflict markers in it)
   as `{"name", "error"}`; opening it is a 400 that says so.

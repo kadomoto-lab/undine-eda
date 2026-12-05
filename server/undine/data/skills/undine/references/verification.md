@@ -41,6 +41,11 @@ changes after it.
   `edges` a spacing or width rule measured, or a `polygon`, in the cell's coordinates (a violation inside a PCell
   variant is where that cell is placed). Magic merges a violation's error tiles into one marker.
   `render_layout(lib, cell, markers: true)` (or a list of rules) draws them over the layout, one colour per rule.
+  A Magic antenna finding whose description says the metal "reaches the gate only through a higher layer"
+  (`process_order.antenna_rect: not_connected` in the job's violations, with `on_gate_um` / `on_net_um`) is metal
+  Magic counts that is not on the gate while its plane is etched (a router's jumper or layer change). It still
+  counts: confirm it with OpenROAD's antenna result of the same layout (`get_librelane_result`) and say so, or
+  re-route; never call the check clean.
 - `get_lvs_report(lib, cell)` gives what does not match (devices, pins, nets), the extracted netlist and the reference
   netlist. Read it to find why LVS fails. On a mismatch, `why` says it in counts and names: devices by class in the
   layout and the schematic, devices and pins without a counterpart, layout nets with one connection, or that KLayout

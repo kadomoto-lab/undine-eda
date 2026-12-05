@@ -71,6 +71,24 @@ Magic が報告するプレーン(`metal1` ... `metal5`、`locali` など)、比
 `signoff` の `Magic antenna` の項目の `summary.violations` に一覧が入ります。直すには、ゲートの近くでネットにダイオードを置くか
 (大きいものや複数でもかまいません)、ゲートの近くで層を変えて、長い配線をゲートに届く層より上の層に載せます。
 
+**上の層を通ってだけゲートにつながるメタル。** Magic の `antennacheck` はこのメタルも数えます。met4 の乗り換え(配線ツールの層の変更や、
+アンテナ修正のジャンパ)を通ってだけゲートのネットにつながる長い met3 の配線は、met3 をエッチングするときにはゲートにつながっていません。
+工程順にたどるチェック(LibreLane のアンテナのレポートと修正が使う OpenROAD のもの)はこれを数えませんが、Magic の比には入ります。
+Undine はどの違反がそれかを示します。各違反の `process_order` で、`antenna_rect` は Magic が報告するアンテナの矩形がそのプレーンと
+それより下の層でゲートにつながっていなければ `not_connected`(つながっていれば `connected`)、`on_gate_um` はその工程でゲートに
+つながっているそのプレーンのメタルの周囲長、`on_net_um` はネット全体のそのプレーンのメタルの周囲長です。要約は `not_connected` の数を
+数え、その DRC マーカーもそう示します。それでも違反は違反として数え、チェックは不合格のままです。同じレイアウトに対する OpenROAD の
+アンテナチェック(LibreLane の実行の `antenna__violating__nets` とアンテナのレポート)で確かめてから、その根拠を添えて免除するか、
+配線をやり直してください。Caravel のラッパーでは、1 件の違反(met3、比 2157.6)で、その工程でゲートにつながる met3 は、ネット上の
+21,784 um のうち 2.2 um でした。OpenROAD の違反は 0 件でした。
+
+**LibreLane のアンテナ修正。** Undine は、ダイオードのセルを置く行がない Caravel のラッパーに `DRT_ANTENNA_REPAIR_JUMPER_ONLY: true` を
+設定するので、詳細配線はアンテナをジャンパだけで直します。ジャンパは OpenROAD のチェックには合格しますが、Magic が数える、上の層の
+向こうのメタルそのものです。ラッパーに行(タップ、フィル、セルの電源)を持たせるラッパーのフローでは、ダイオードだけで直せます。
+`variables` に `GRT_ANTENNA_REPAIR_DIODE_ONLY: true`、`DRT_ANTENNA_REPAIR_DIODE_ONLY: true`、`DRT_ANTENNA_REPAIR_JUMPER_ONLY: false`
+を書きます。`..._DIODE_ONLY` と `..._JUMPER_ONLY` の両方が true だと、実行は GRT-0294 で止まります。そのラッパーでは、ダイオードだけの
+修正で Magic の違反が 44 件(すべてジャンパの位置)から上の 1 件になりました。
+
 タイルは単体でチェックします。チップ上でタイルの外にある配線は数えません。
 
 `examples/make_tt_inverter.py` は、デモのインバータを入れたタイル(`tt_um_undine_inv`: `ua[0]` から `ua[1]` へのインバータ、電源ストライプ、

@@ -76,6 +76,26 @@ DRC results show one marker per violation, on the gate, and `report.json` has th
 the `Magic antenna` entry in `signoff`. To fix one, put a diode on the net next to the gate (or a larger one, or
 several), or change layer near the gate, so that the long run is on a layer above the one that reaches the gate.
 
+**Metal that reaches the gate only through a higher layer.** Magic's `antennacheck` also counts such metal: a long met3
+wire that joins the gate's net only through a met4 hop (a router's layer change, or a jumper of the router's antenna
+repair) is not on the gate while met3 is etched. A check in the process order (OpenROAD's, which LibreLane's antenna
+report and repair use) leaves it out; Magic's ratio includes it. Undine says which findings these are. Each violation
+has `process_order`: `antenna_rect` is `not_connected` when the antenna rectangle Magic reports is not connected to the
+gate through its plane and the layers below it (else `connected`), `on_gate_um` the perimeter of that plane's metal on
+the gate at that step, and `on_net_um` that of the whole net's metal on the plane. The summary counts the
+`not_connected` ones and their DRC markers say so. Such a finding still counts, and the check stays failed: confirm it
+with OpenROAD's antenna check of the same layout (the LibreLane run's `antenna__violating__nets` and antenna report),
+then waive it with that evidence or route the wire again. On a Caravel wrapper, one finding (met3, ratio 2157.6) had
+2.2 um of met3 on the gate at that step out of 21,784 um on the net; OpenROAD reported 0 violations.
+
+**LibreLane's antenna repair.** Undine sets `DRT_ANTENNA_REPAIR_JUMPER_ONLY: true` for a Caravel wrapper, which has no
+rows for diode cells, so detailed routing repairs antennas with jumpers only. Jumpers satisfy OpenROAD's check but are
+the metal behind a higher layer that Magic counts. A wrapper flow that gives the wrapper rows (taps, fill and the
+cells' supplies) can repair with diodes only: `GRT_ANTENNA_REPAIR_DIODE_ONLY: true`, `DRT_ANTENNA_REPAIR_DIODE_ONLY:
+true` and `DRT_ANTENNA_REPAIR_JUMPER_ONLY: false` in its `variables`. Both `..._DIODE_ONLY` and `..._JUMPER_ONLY` true
+stop the run with GRT-0294. On that wrapper, diode-only repair took Magic's findings from 44 (all at jumpers) to the one
+above.
+
 The tile is checked on its own: the wires outside it, on the chip, are not counted.
 
 `examples/make_tt_inverter.py` builds a tile around the demo inverter (`tt_um_undine_inv`: inverter from `ua[0]` to `ua[1]`,

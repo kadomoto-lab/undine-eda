@@ -150,7 +150,7 @@ ngspice はそれが起動したものと一緒に終了させます。1 つの�
 | `UNDINE_SIM_JOBS` | コア数から 2 を引いた数 | サーバーが同時に走らせるシミュレーション(ngspice)の数。それ以外は順番に待ちます(`queued`、待ち順は `queue_position`) |
 | `UNDINE_SIM_THREADS` | `1` | シミュレーション 1 つあたりの ngspice のスレッド数(`num_threads`、`OMP_NUM_THREADS`)。`0` で ngspice 自身の設定のまま(8 に設定したビルドがあり、共有のマシンを遅くします) |
 | `UNDINE_SIM_FULL_MODELS` | 無効 | `1` にすると、シミュレーションは PDK のモデルライブラリを、ネットリストが使うものだけに縮小したコピーではなく全体で読みます([PDK のモデル](../guide/verification.md#pdk-models-in-a-simulation)) |
-| `UNDINE_CACHE` | `$XDG_CACHE_HOME/undine`(`~/.cache/undine`) | 縮小したモデルライブラリ(`models/`)の置き場所。ライブラリのファイルが変わると作り直し、30 日使われなければ消します。コンパイルした Verilog-A モデルにはもう使いません。それはストア(`build/`。`UNDINE_STORE` を参照)に置きます。以前の Undine がここの `osdi/<PDK の id>/` にコンパイルしたモデルは、`./setup.sh osdi` がストアに移すまで、ここでも見つけます |
+| `UNDINE_CACHE` | `$XDG_CACHE_HOME/undine`(`~/.cache/undine`) | 縮小したモデルライブラリ(`models/`)と、直したスタンダードセルの SPICE(`cells/`。[SKY130 のアンテナダイオード](../guide/verification.ja.md#pdk-models-in-a-simulation))の置き場所。ライブラリのファイルが変わると作り直し、30 日使われなければ消します。コンパイルした Verilog-A モデルにはもう使いません。それはストア(`build/`。`UNDINE_STORE` を参照)に置きます。以前の Undine がここの `osdi/<PDK の id>/` にコンパイルしたモデルは、`./setup.sh osdi` がストアに移すまで、ここでも見つけます |
 | `UNDINE_SIM_TIMEOUT`、`UNDINE_SIM_TIMEOUT_MAX` | `3600`、`43200` | 呼び出し側が `time_limit_s` を指定しないときにシミュレーションが走れる秒数と、指定できる最大の秒数。超えると ngspice を止めます |
 | `UNDINE_LIBRELANE` | PATH 上の `librelane`、なければ `nix-shell ~/librelane --run` | LibreLane の実行方法。実行ファイル、または `--run` で終わるラッパー(例: `nix-shell /path/to/librelane --run`)、またはそのコンテナを実行するスクリプト([LibreLane](../guide/rtl.ja.md#librelane-rtl-to-gds)) |
 | `UNDINE_HOME` | `~/.undine` | ユーザーごとのファイル: UI で追加した接続(`connections.json`、キーを含む)、起動役が起動したサーバーのログ、[ストア](data.ja.md#the-store) |

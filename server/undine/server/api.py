@@ -1000,22 +1000,21 @@ class Server:
 
     def signoff(self, project: str, lib: str, cell: str, target: str | None = None) -> list[dict]:
         """For each sign-off check: the job that ran on the design as it is now, or else the latest one and what has
-        changed since, or nothing."""
-        jobs = self.jobs.list(self.project(project).path)
-        out = []
+        changed since, or nothing. The jobs are looked for among all of the project's runs (Jobs._scan), not the newest
+        100 that Jobs.list shows: in a busy project other cells' runs push a cell's sign-off jobs behind those."""
+        path = self.project(project).path
+        out, checks = [], []
         for name, run in self.suite(project, lib, cell, target):
             if isinstance(run, Exception):
                 out.append({"name": name, "error": str(run).strip("'\"")})
                 continue
             item = {"name": name, "kind": run.kind, "tool": run.tool, "deck": run.deck, "key": provenance.key(run.inputs)}
-            same = next((j for j in jobs if j.get("key") == item["key"]), None)     # newest first; a failed run counts too
-            prev = same or next((j for j in jobs if j.get("kind") == run.kind and j.get("tool", "klayout") == run.tool
-                                 and j.get("lib") == lib and j.get("cell") == cell
-                                 # Magic DRC's earlier job is not Magic's antenna check (a deck of its own)
-                                 and (j.get("deck") == run.deck if run.deck else j.get("deck") != magicflow.ANTENNA_DECK)
-                                 # a target's density / antenna runs of the same deck are other checks
-                                 and ((j.get("inputs") or {}).get("options") or {}).get("decks") == run.inputs["options"].get("decks")),
-                                None)
+            out.append(item)
+            checks.append((item, run))
+        found = self._signoff_jobs(path, lib, cell, checks)
+        for i, (item, run) in enumerate(checks):
+            same = found[i][0]                           # newest first; a failed run counts too
+            prev = same or found[i][1]
             # what the job ran without that it would read now (a Magic DRC job from before the mask hints)
             missed = provenance.unrecorded(run.kind, run.tool, prev["inputs"], self.project(project).pdk) \
                 if prev and prev.get("inputs") else []
@@ -1031,8 +1030,38 @@ class Server:
                     changed = ["ran before inputs were recorded"]
                 item.update(job=prev["id"], state=prev["state"], fresh=bool(same), changed=changed,
                             summary=prev.get("summary"), passed=_passed(prev))
-            out.append(item)
         return out
+
+    def _signoff_jobs(self, path: Path, lib: str, cell: str, checks: list) -> list[tuple[dict | None, dict | None]]:
+        """For each sign-off check ((item, run) of signoff): (the newest job on exactly its inputs, the newest job of
+        that check of lib/cell), as full statuses or None, in one pass over the project's runs, newest first (Jobs._scan
+        reads a finished job's status once). It stops once every check has a job on its inputs."""
+        same: dict[int, dict] = {}
+        prev: dict[int, dict] = {}
+        for d, st in self.jobs._scan(path):
+            todo = [i for i in range(len(checks)) if i not in same]
+            if not todo:
+                break
+            full = None
+            for i in todo:
+                item, run = checks[i]
+                if st.get("key") == item["key"]:
+                    same[i] = full = full or self._job_status(d)
+                elif i not in prev and st.get("kind") == run.kind and (st.get("tool") or "klayout") == run.tool \
+                        and st.get("lib") == lib and st.get("cell") == cell \
+                        and (st.get("deck") == run.deck if run.deck else st.get("deck") != magicflow.ANTENNA_DECK):
+                    # Magic DRC's earlier job is not Magic's antenna check (a deck of its own); a target's density /
+                    # antenna runs of the same deck are other checks
+                    full = full or self._job_status(d)
+                    if ((full.get("inputs") or {}).get("options") or {}).get("decks") == run.inputs["options"].get("decks"):
+                        prev[i] = full
+        return [(same.get(i), prev.get(i)) for i in range(len(checks))]
+
+    def _job_status(self, d: Path) -> dict:
+        """A run's full status, as Jobs.list tells it for one not finished (adopted, or interrupted)."""
+        job = sim.Job(d)
+        st = job.status()
+        return self.jobs.status(job) if st.get("state") in ("queued", "running") else st
 
     def oplog(self, project: str, lib: str) -> OpLog:
         p = self.project(project).path / "history" / f"{lib}.jsonl"

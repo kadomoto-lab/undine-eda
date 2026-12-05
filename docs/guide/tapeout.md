@@ -49,7 +49,8 @@ template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and
   check (see [Antenna check](#antenna-check)), and LVS with KLayout (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
   is for the design as it is now (`outdated` with what changed, or `not run`); running the suite starts only the checks
   that are outdated or missing, and keeps the ones that already ran on exactly these inputs (design, PDK, deck, tool
-  versions, options). **Rerun all** runs everything again.
+  versions, options). **Rerun all** runs everything again. Each check's job is looked for among all of the project's
+  runs, so a suite stays found however many runs other cells have made since.
 - **Export bundle** (`<project>/tapeout/<target>/<top>-<time>/`, also as a zip): `gds/<top>.gds` with the top cell renamed,
   `lef/<top>.lef` with all template pins, `src/project.v` and `gds/<top>.v` port stubs, `info.yaml`, `docs/info.md`, and
   `report.json` with check results, PDK and tool versions and SHA-256 of every file. The export is refused while a check fails.

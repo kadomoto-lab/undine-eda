@@ -129,8 +129,45 @@ def test_freshness_follows_edits():
     shutil.rmtree(root)
 
 
+def test_signoff_finds_jobs_behind_other_cells():
+    """The sign-off view finds a cell's jobs however many newer runs other cells have (Jobs.list shows 100): a clean
+    suite stays found while other libraries' sweeps run, and the export's report.json does not read it as not run."""
+    pdks = discover(default_pdk_roots())
+    pdk = next((p for p in pdks.values() if p.family == "sky130" and verify.decks(p)["lvs"]), None)
+    if pdk is None:                                                         # needs a PDK with KLayout decks
+        return
+    root = Path(tempfile.mkdtemp())
+    srv = Server(root, pdks, [root])
+    c = TestClient(create_app(srv, None))
+    assert c.post("/api/projects", json={"name": "p", "pdk": pdk.id}).status_code == 200
+    assert c.post("/api/p/p/libs", json={"name": "l"}).status_code == 200
+    lib = root / "p/libs/l"
+    for name, f in _inverter_views().items():
+        cellfiles.at(lib, name).write_text(xschem.dump(f))
+    assert c.post("/api/p/p/l/l/cells", json={"name": "inv", "views": ["layout"]}).status_code == 200
+    met1 = next(x["id"] for x in c.get("/api/p/p/l/l/layout/inv/layers").json() if x["source"] == "68/20")
+    c.post("/api/p/p/l/l/layout/inv/create", json={"kind": "box", "layer": met1, "pts": [0, 0, 1, 1]})
+    run = srv.prepare_lvs("p", "l", "inv")
+    _fake_job(root / "p", "20260101-000000-aaaa", run)
+    other = root / "p" / "runs"
+    for k in range(150):                                                    # another cell's sweep, all newer
+        d = other / f"20260102-000000-{k:04x}"
+        d.mkdir()
+        (d / "status.json").write_text(json.dumps({"id": d.name, "kind": "sim", "lib": "l2", "cell": "tb", "state": "done"}))
+    assert len(srv.jobs.list(root / "p")) == 100 and all(j["cell"] == "tb" for j in srv.jobs.list(root / "p"))
+    checks = {x["name"]: x for x in c.get("/api/p/p/l/l/signoff/inv").json()["checks"]}
+    lvs = checks["KLayout LVS"]
+    assert lvs["job"] == "20260101-000000-aaaa" and lvs["fresh"] is True and lvs["passed"] is True
+    assert all("job" not in x for n, x in checks.items() if n != "KLayout LVS" and "error" not in x)
+    c.post("/api/p/p/l/l/layout/inv/create", json={"kind": "box", "layer": met1, "pts": [5, 5, 6, 6]})
+    lvs = {x["name"]: x for x in c.get("/api/p/p/l/l/signoff/inv").json()["checks"]}["KLayout LVS"]
+    assert lvs["job"] == "20260101-000000-aaaa" and lvs["fresh"] is False and lvs["changed"] == ["layout of l/inv changed"]
+    shutil.rmtree(root)
+
+
 if __name__ == "__main__":
     test_layout_sha_is_about_content()
     test_diff_in_words()
     test_freshness_follows_edits()
+    test_signoff_finds_jobs_behind_other_cells()
     print("ok")

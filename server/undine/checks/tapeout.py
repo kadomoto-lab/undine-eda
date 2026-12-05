@@ -474,18 +474,25 @@ def tt_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> lis
 def _tt_metal(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk) -> Check:
     """The supplies and pins in metal alone (layouts/ttassembly.connectivity: li1 to met4, no diffusion or substrate,
     which the flat LVS with VGND as the substrate joins): every ground / power label of the hierarchy on a VGND /
-    VDPWR stripe's net, no other label of a placed cell on a stripe's net, no two top labels on one net."""
+    VDPWR stripe's net, VGND and VDPWR not one net, every top label on metal. A label of a placed cell on a stripe's
+    net and two top labels on one net warn: a pin tied to a supply, or outputs tied together, can be the design (the
+    tt_connectivity tool takes those as `tied` and fails the rest)."""
     from undine.layouts import ttassembly
 
     title = "Supplies and pins connected in metal (no open to a stripe, no short)"
     prof = pdk.profile if pdk is not None else None
     if prof is None or prof.stack is None:
         return Check("tt_metal", title, "manual", "the PDK has no layer stack in Undine")
-    res = ttassembly.connectivity(layout, cell, prof, limit=6)
-    if res["ok"]:
-        return Check("tt_metal", title, "pass", f"{res['labels']} labels: {res['ground_labels']} ground, "
-                     f"{res['power_labels']} power, {res['top_nets']} top nets")
-    return Check("tt_metal", title, "fail", f"{res['error_count']} problems: " + "; ".join(res["errors"][:4]))
+    res = ttassembly.connectivity(layout, cell, prof, limit=6, strict=False)
+    many = lambda n, what: f"{n} {what}" + ("" if n == 1 else "s")      # noqa: E731
+    if not res["ok"]:
+        return Check("tt_metal", title, "fail", many(res["error_count"], "problem") + ": " + "; ".join(res["errors"][:4]))
+    summary = (f"{res['labels']} labels: {res['ground_labels']} ground, {res['power_labels']} power, "
+               f"{res['top_nets']} top nets")
+    if res["warning_count"]:
+        return Check("tt_metal", title, "warn", many(res["warning_count"], "label") + " on a supply or shared net (by "
+                     "design? tt_connectivity with tied fails the rest): " + "; ".join(res["warnings"][:4]))
+    return Check("tt_metal", title, "pass", summary)
 
 
 def _unknown_layers(layout: kdb.Layout, pdk: Pdk) -> list[str]:

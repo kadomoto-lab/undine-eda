@@ -165,6 +165,68 @@ def test_floorplan_pitches_that_do_not_line_up_need_jogs_and_the_channel_their_t
     assert out["ok"] and out["channels"] == [] and out["groups"][0]["jogs"] == 0
 
 
+def test_floorplan_keeps_a_blocks_top_and_bottom_template_links_apart():
+    """i0 / i1 under ui_in[0] / ui_in[1] (top edge, lined up) and o 3 um off ua[1] (bottom edge): two groups, the jog
+    in the channel below the block; 0.3 um above the ua pins that channel has no track for it."""
+    ly, top, r, tpl, stripes = _framed()
+    x = lambda n: tpl.x(n) / UM                                                        # noqa: E731
+    ua = tpl.pin("ua[1]")
+
+    def blk(bottom):
+        return _block("a", 105, bottom, 145, 120, {"i0": (x("ui_in[0]"), 120), "i1": (x("ui_in[1]"), 120),
+                                                   "o": (x("ua[1]") + 3, bottom)})
+    links = [{"from": "ui_in[0]", "to": "a.i0"}, {"from": "ui_in[1]", "to": "a.i1"}, {"from": "ua[1]", "to": "a.o"}]
+    out = _plan([blk(80)], links)
+    assert out["ok"] and out["warnings"] == [], out
+    g = {tuple(x["between"]): x for x in out["groups"]}
+    assert g[("a", "tt:top")]["jogs"] == 0 and g[("a", "tt:bottom")]["jogs"] == 1, g
+    assert [c["between"] for c in out["channels"]] == [["a", "tt:bottom"]]
+    ch = out["channels"][0]
+    assert ch["box_um"][1] == round(ua.top / UM, 3) and ch["box_um"][3] == 80.0, ch
+    low = ua.top / UM + 0.3
+    out = _plan([blk(low)], links)
+    assert any("between a and tt:bottom" in e and "has 0" in e for e in out["errors"]), out
+
+
+def test_floorplan_takes_an_explicit_zero():
+    assert _plan([_block("a", 10, 10, 50, 50), _block("b", 50.5, 10, 90, 50)], min_gap_um=0)["ok"]
+
+
+# ------------------------------------------------------------------------------------------ refusals of the geometry
+
+
+def test_macro_power_row_power_and_hop_refuse_what_they_cannot_draw():
+    ly, top, r, tpl, stripes = _framed()
+    v = [_box(110, 50, 111.6, 70)]
+    g = [_box(120, 50, 121.6, 70)]
+    mac = _box(105, 50, 130, 70)
+    mp = lambda bbox=mac, vp=v, vg=g, yt=75, yb=45, st=stripes: tt.macro_power(r, st, bbox, vp, vg, yt * UM, yb * UM,
+                                                                              1200)   # noqa: E731
+    assert mp()
+    with pytest.raises(tt.AssemblyError, match="needs vertical met4 straps of both supplies"):
+        mp(vg=[])
+    with pytest.raises(tt.AssemblyError, match="overlaps the VGND stripe"):
+        mp(bbox=_box(105, 50, 155, 70))
+    with pytest.raises(tt.AssemblyError, match="y_top is above the macro"):
+        mp(yt=60)
+    with pytest.raises(tt.AssemblyError, match="supply straps are horizontal"):
+        mp(vp=[_box(106, 60, 128, 61.6)])
+    swapped = {"VGND": stripes["VDPWR"], "VDPWR": stripes["VGND"]}                  # VDPWR between the macro and VGND
+    with pytest.raises(tt.AssemblyError, match="would cross the VDPWR stripe"):
+        mp(st=swapped)
+    with pytest.raises(tt.AssemblyError, match="lies over the VGND stripe"):
+        tt.row_power(r, stripes, 150 * UM, 155 * UM, 100 * UM)
+    with pytest.raises(tt.AssemblyError, match="ends 1 um from the VGND stripe"):
+        tt.row_power(r, stripes, 140 * UM, 153 * UM, 100 * UM)
+    assert tt.row_power(r, stripes, 140 * UM, 150 * UM, 100 * UM)
+    tgt = _pt(tpl.x("ui_in[0]") / UM - 10, 150)
+    with pytest.raises(tt.AssemblyError, match="hop is a height between the pin and the run"):
+        tt.connect_pin(r, tpl, "ui_in[0]", tgt, "met3", "met3", 300, hop=140 * UM)
+    with pytest.raises(tt.AssemblyError, match="hop is too close to the run's height"):
+        tt.connect_pin(r, tpl, "ui_in[0]", tgt, "met3", "met3", 300, hop=150 * UM + 500)
+    assert tt.connect_pin(r, tpl, "ui_in[0]", tgt, "met3", "met3", 300, hop=190 * UM)
+
+
 # ------------------------------------------------------------------------------------------ the connectivity check
 
 
@@ -228,6 +290,41 @@ def test_connectivity_takes_a_via3_on_a_mim_plate_as_the_plates_not_the_met3_und
         assert (errs == []) is not joined
 
 
+def test_connectivity_ties_by_design_standard_cells_and_the_target_check():
+    """A sub-cell input tied to VGND (VREFN of a CDAC), a standard cell's input tied off inside a macro, outputs tied
+    to VGND in metal: the standard cell is never an error; the other two are errors of tt_connectivity unless tied,
+    and only warnings of the target's tt_metal."""
+    ly, top, r, tpl, stripes = _framed()
+    vg = stripes["VGND"][0]
+    cdac = _sub(ly, "cdac", [("met4", _box(0, 0, 2, 10))], [("met4.label", "VREFN", _pt(1, 5))])
+    std = _sub(ly, "sky130_fd_sc_hd__dlygate4sd3_1", [("met4", _box(0, 0, 2, 10))], [("met4.label", "A", _pt(1, 5))])
+    mac = _sub(ly, "mac", [], [])
+    mac.insert(kdb.CellInstArray(std.cell_index(), kdb.Trans(0, 0)))
+    i = top.insert(kdb.CellInstArray(cdac.cell_index(), kdb.Trans(100 * UM, 50 * UM)))
+    i.set_property("undine_inst", "xc")
+    top.insert(kdb.CellInstArray(mac.cell_index(), kdb.Trans(100 * UM, 80 * UM)))
+    _put(ly, top, [("met4", _box(101, 58, vg.left / UM + 1, 59)), ("met4", _box(101, 88, vg.left / UM + 1, 89))])
+    out = tt.connectivity(ly, top, PROF)
+    assert out["errors"] == ["signal label VREFN of cdac at 101.000,55.000 is on the VGND net"], out
+    for tied in (["xc.VREFN"], ["cdac.VREFN"], ["VREFN"]):
+        assert tt.connectivity(ly, top, PROF, tied=tied)["ok"], tied
+    tm = lambda: next(c for c in tapeout.run_checks(ly, "tt_um_t", PDK, "tt-sky130-analog", P) if c["id"] == "tt_metal")
+    c = tm()
+    assert c["status"] == "warn" and c["detail"].startswith("1 label on a supply or shared net"), c
+    # an output tied to VGND in metal: a top label on the VGND net
+    _put(ly, top, [("met4", _box(140, 120, vg.left / UM + 1, 121))], [("met4.label", "uo_out[7]", _pt(141, 120.5))])
+    out = tt.connectivity(ly, top, PROF, tied=["xc.VREFN"])
+    assert out["errors"] == ["top labels ['VGND', 'uo_out[7]'] are one metal net (short)"], out
+    assert tt.connectivity(ly, top, PROF, tied=["xc.VREFN", "uo_out[7]"])["ok"]
+    c = tm()
+    assert c["status"] == "warn" and c["detail"].startswith("2 labels"), c
+    # what is always wrong still fails the target: a supply label off its stripe
+    blk = _sub(ly, "blk", [("met4", _box(0, 0, 2, 10))], [("met4.label", "VSS", _pt(1, 5))])
+    top.insert(kdb.CellInstArray(blk.cell_index(), kdb.Trans(20 * UM, 50 * UM)))
+    c = tm()
+    assert c["status"] == "fail" and c["detail"].startswith("1 problem: ground label VSS of blk"), c
+
+
 def test_the_http_api_serves_both_checks_of_a_tile(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
@@ -254,6 +351,41 @@ def test_the_http_api_serves_both_checks_of_a_tile(monkeypatch, tmp_path):
                                              "net"] and cn["schematic"] is False, cn
     assert c.post(url + "connectivity", json={"ground": []}).status_code == 200
     assert c.post("/api/p/p/l/l/tapeout/none/connectivity", json={}).status_code == 404
+
+
+def test_the_tools_refuse_a_busy_cell_an_odd_boundary_unlabelled_straps_and_used_pins():
+    """Through the tools (a sky130 profile without its files is enough: nothing here needs a standard cell)."""
+    import test_layout_drawing as D
+    root, srv, ctx = D._server(PDK)
+    try:
+        lib = "l"
+        on = lambda cell: (lambda tool, **a: D._call(ctx, tool, lib=lib, cell=cell, **a))      # noqa: E731
+        ref = lambda tool, cell, **a: D._refused(ctx, tool, lib=lib, cell=cell, **a)          # noqa: E731
+        # a macro whose supply straps are met4 pin shapes without labels
+        gds = kdb.Layout()
+        gds.dbu = 0.001
+        m = gds.create_cell("mac")
+        for x in (2, 8):
+            m.shapes(gds.layer(*PROF.layers["met4"])).insert(_box(x, 0, x + 1.6, 20))
+            m.shapes(gds.layer(*PROF.layers["met4.pin"])).insert(_box(x, 0, x + 1.6, 20))
+        m.shapes(gds.layer(*PROF.layers["prBoundary"])).insert(_box(0, 0, 12, 20))
+        # a cell with a met4 box where the stripes go, one with a prBoundary of no TT size
+        gds.create_cell("tt_um_b").shapes(gds.layer(*PROF.layers["met4"])).insert(_box(150, 100, 160, 101))
+        gds.create_cell("tt_um_c").shapes(gds.layer(*PROF.layers["prBoundary"])).insert(_box(0, 0, 50, 50))
+        gds.write(str(root / "mac.gds"))
+        D._call(ctx, "import_layout", lib=lib, path=str(root / "mac.gds"))
+        t = on("tt_um_t")
+        t("tt_frame")
+        t("place_cell", child="mac", x=100, y=100, name="xm")
+        assert "2 met4 pin shape(s) without a label" in ref("tt_power", "tt_um_t", instance="xm")
+        t("tt_connect_pin", pin="uo_out[0]", to=[60, 150], to_layer="met3")
+        assert "uo_out[0] has a label already" in ref("tt_tie_row", "tt_um_t", pins=["uo_out[0]", "uo_out[1]"])
+        assert t("tt_floorplan", min_gap=0, max_utilisation=0)["min_gap_um"] == 0
+        # the frame over something drawn already, and a prBoundary of no TT size
+        assert "the frame not drawn" in ref("tt_frame", "tt_um_b")
+        assert "is not a 1x2 or 2x2 TT die" in ref("tt_connect_pin", "tt_um_c", pin="ua[0]", to=[10, 30])
+    finally:
+        shutil.rmtree(root)
 
 
 # ------------------------------------------------------------------------------------------ a real tile

@@ -136,8 +136,63 @@ GDS のリンクを渡し、プラットフォームの事前チェックに合�
 サインオフ一式では、cf-precheck が実行する sky130 のデッキ(FEOL、BEOL、offgrid、クリアエリア密度、ピンラベル、面積ゼロ)、
 Magic の DRC、Magic の[アンテナチェック](#antenna-check)、LVS を実行します。
 
-バンドルには `gds/<wrapper>.gds`、`report.json`、`SUBMIT.md` が入ります。`SUBMIT.md` には、`caravel_user_project` のリポジトリで GDS の横に
-追加するファイルと、ChipFoundry CLI での 2 つの手順(`cf precheck` のあと `cf push`)を書いてあります。
+### ハード化したラッパーの LVS { #lvs-of-a-hardened-wrapper }
+
+RTL からハード化したラッパーには回路図がありません。その LVS は、cf-precheck が `verilog/gl` と比べるのと同じく、レイアウトを
+LibreLane の実行の電源付きネットリストと比べます。サインオフ一式は、レイアウトのセルを最上位とする終了済みの最新の実行を選び、
+その `final/pnl/<top>.pnl.v` と、実行がコピーしたマクロの `.pnl.v`(`macros/<flow>/`)を読んで、PDK の標準セル付きの SPICE にします
+(Magic + Netgen。これには KLayout の LVS は実行しません)。ですから、その実行の GDS をインポートしてください。サインオフのパネルは
+その実行をチェックの参照として示し、より新しい実行があるとチェックは古くなります。`POST .../netgen-lvs` に `librelane_run` を
+指定すると、別の実行と比べます。
+
+実行がレイアウトのためだけに加えるセル(fill、tap、decap、アンテナダイオード)は、マクロの中のものも含めて両側から除きます。
+LibreLane のストリームアウトは、各マクロの標準セルのコピーに 2 文字のプレフィックスを付けます(`SB_sky130_fd_sc_hd__decap_3`)。
+Undine はそれを、Magic 用のコピーでも KLayout 用のコピーでも PDK のセルとして読みます。
+
+比較はフラットです。マクロを 2 つ持つ RV32I マイコンの `user_project_wrapper`(708k デバイス、368k ネット)では、チェックに 38 分かかりました。Magic の抽出が 2 分、
+Netgen の比較が 36 分です。参照の準備は最初の 1 回に 10 秒かかり、実行のネットリストが変わらないあいだは保持します。このチェックは
+ほかと同じくバックグラウンドで、Magic + Netgen のジョブの各ステップの 3 時間の制限内で動くので、サインオフ一式はほかのチェックと一緒に
+開始します。それが動いているあいだに、ほかのチェックは終わります。
+
+### マクロを持つ実行のインポート { #importing-a-run-with-macros }
+
+マクロを配置した実行は、各マクロの標準セルのコピーを、そのプレフィックス付きでライブラリに持ち込みます。上の 2 つのマクロでは
+`SB_` のセルが 99 個、`KW_` のセルが 44 個で、それぞれがレイアウトだけのセルになります(ライブラリはセルごとに 1 ファイルで保存します)。
+インポートの応答はその数を示します(`stdcell_copies`)。マクロのセルを置き換えて後の実行をインポートすると、前の実行のセットはどこにも
+配置されなくなります。応答はそれを挙げ(`unplaced_stdcell_copies`)、`prune: true`(`undine import --prune`)を付けたインポートはそれらの
+コピーを削除します。削除するのは、どのセルも配置しておらず、フォルダにレイアウトしかない標準セルのコピーだけです。
+
+### リポジトリのツリー { #the-repository-tree }
+
+**template** に、サーバー上の [chipfoundry/caravel_user_project](https://github.com/chipfoundry/caravel_user_project) の
+チェックアウト(ラッパーのフローがハード化に使うもの)のパスを指定すると、バンドルには提出するリポジトリ `caravel_user_project/` も入ります:
+
+- テンプレートのファイル。ただしその例の設計は除きます: `user_proj_example` の RTL、ビュー、OpenLane の設定、そのテスト
+  (`verilog/dv/io_ports`、`la_test1`、`la_test2`、`mprj_stimulus`、`wb_port`、`dv/cocotb/user_proj_tests`。`cocotb_tests.py` からも除く)、
+  それらをハード化して検証する CI のワークフロー
+- エクスポートした GDS を `gds/user_project_wrapper.gds` として。ラッパーの LibreLane の実行(終了済みの最新のもの、または `run`)から、
+  ラッパーとマクロの LEF、DEF、SDC、電源付きネットリスト(`verilog/gl/`)、SPEF、タイミングビュー
+- `verilog/rtl/`: ラッパーの RTL と、ラッパーが配置したマクロを作った実行の各マクロのソース(依存関係の RTL を含む)、
+  それらを挙げる `uprj_netlists.v` と `verilog/includes/`
+- `openlane/user_project_wrapper/config.json`: 実行の LibreLane の設定。パスはツリーの中に書き換えます
+- cf-precheck の LVS のための、設計のネットリストを書いた `lvs/user_project_wrapper/lvs_config.json`
+- `signoff/user_project_wrapper/`: 実行のメトリクス、解決済みの設定、STA の要約、LVS・DRC・アンテナのレポート。SDF とコーナーごとの
+  タイミングレポートは実行に残します(数百 MB)
+- `design_info.yaml` のクロックを実行のクロック周期に
+
+あなたの設計に固有のものは、サーバー上のパスで渡します: **user_defines**(`verilog/rtl/user_defines.v`、GPIO の電源投入時のモード。
+指定しないとテンプレートのものが残り、エクスポートが警告します)と **dv**(テストのディレクトリをカンマ区切りで。`verilog/dv/` にコピーし、
+その Makefile が実行します)。エクスポートは、実行の GDS がエクスポートした最上位セルを持つことを確かめます(`cf_tree_run`。違えば警告)。
+`report.json` はツリーを記録します(`caravel_user_project`): 実行、テンプレートのコミット、その Makefile がプリチェック用に
+(`OPEN_PDKS_COMMIT`)とその LVS 用に(`OPEN_PDKS_COMMIT_LVS`)固定する open_pdks のコミットです。ビューは、ファイルシステムが許せば
+実行のファイルへのハードリンクです。zip にはコピーが入り、大きなマクロを持つラッパーでは数百 MB になります。
+
+バンドルには `gds/<wrapper>.gds`、`report.json`、`SUBMIT.md` が入ります。ツリーがないとき、`SUBMIT.md` には `caravel_user_project` の
+リポジトリで GDS の横に追加するファイルと、ChipFoundry CLI での 2 つの手順(`cf precheck` のあと `cf push`)を書いてあります。
+ツリーがあるとき、`SUBMIT.md` には、ChipFoundry のイメージの中でプリチェックをローカルに実行する cf-precheck のコマンドを書いてあります
+(`--magic-drc`、イメージにあるゴールデンの Caravel、テンプレートが固定する PDK のバージョンとその LVS が使うバージョン)。
+`cf precheck` そのものは結果をアップロードします。Undine は cf-precheck を実行しません。ChipFoundry のコンテナ、2 つの PDK のバージョン、
+1 時間以上が必要だからです。
 
 ## Layout hygiene only (any shuttle)
 

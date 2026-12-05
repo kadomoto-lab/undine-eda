@@ -32,6 +32,11 @@ Magic + Netgen LVS (netgen_reference, layout_for_netgen): Magic extracts flat, a
 SPICE (transistor and resistor calls as the PDK writes them) with it, flattening what has no extracted subcircuit. The
 physical cells are handled as above: out of the reference, and without their devices in the copy Magic reads; the
 copy's other changes are for KLayout's deck alone.
+
+In both copies a standard cell is also known under the prefix LibreLane's stream-out gives the cells of each macro a
+design places (Profile.stdcell_base: SB_sky130_fd_sc_hd__decap_3 in a Caravel wrapper), so a macro's decaps and diodes
+lose their devices as the design's own do, and a reference that leaves out every physical cell (a run's powered
+netlist, gatelevel.powered_spice) matches.
 """
 from __future__ import annotations
 
@@ -181,6 +186,13 @@ def _definition(pdk, name: str, lib: str) -> tuple[tuple[list[str], list[str]] |
     return None, looked
 
 
+def pins(pdk, name: str) -> list[str] | None:
+    """The SPICE pins of the PDK's standard cell `name`, in order; None when it is none, or the PDK has no SPICE of it."""
+    hit = pdk.profile.stdcell(name) if pdk is not None else None
+    d = _definition(pdk, name, hit[0])[0] if hit else None
+    return list(d[0]) if d else None
+
+
 def _calls(lines: list[str], pdk) -> dict[str, tuple[str, str]]:
     """{lower name: (name, its library)} of the PDK's standard cells netlist `lines` calls and does not define."""
     defined = {ln.split()[1].lower() for ln in lines if ln.strip().lower().startswith(".subckt") and len(ln.split()) > 1}
@@ -327,8 +339,8 @@ def has_stdcells(layout: kdb.Layout, cell: str, pdk) -> bool:
     c = layout.cell(cell)
     if c is None or pdk is None or not pdk.profile.stdcells:
         return False
-    return any(pdk.profile.stdcell(layout.cell(i).name) for i in c.each_child_cell()) or \
-        any(pdk.profile.stdcell(layout.cell(i).name) for i in c.called_cells())
+    return any(pdk.profile.stdcell_base(layout.cell(i).name) for i in c.each_child_cell()) or \
+        any(pdk.profile.stdcell_base(layout.cell(i).name) for i in c.called_cells())
 
 
 def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
@@ -348,7 +360,7 @@ def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
     own = [li for li in (find(n) for n in rules.keep) if li is not None]
     phys = re.compile(rules.physical, re.I)
     for c in ly.each_cell():
-        if not pdk.profile.stdcell(c.name):
+        if not (base := pdk.profile.stdcell_base(c.name)):      # a macro's prefixed copy is the PDK's cell too
             continue
         if clip and c.child_cells() == 0 and not (box := kdb.Region(c.shapes(outline))).is_empty():
             keep = box + sum((kdb.Region(c.shapes(li)) for li in own), kdb.Region())
@@ -363,7 +375,7 @@ def layout_for_lvs(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
         for li in drop:
             for sh in [x for x in c.shapes(li).each() if x.is_text()]:
                 c.shapes(li).erase(sh)
-        if phys.search(c.name):
+        if phys.search(base):
             for li in strip:
                 c.shapes(li).clear()
         else:
@@ -438,7 +450,7 @@ def layout_for_netgen(layout: kdb.Layout, cell: str, pdk) -> kdb.Layout | None:
         return None
     top = layout.cell(cell)
     under = {top.cell_index(), *top.called_cells()}
-    hits = [ci for ci in under if pdk.profile.stdcell(layout.cell(ci).name) and phys.search(layout.cell(ci).name)]
+    hits = [ci for ci in under if (base := pdk.profile.stdcell_base(layout.cell(ci).name)) and phys.search(base)]
     if not hits:
         return None
     ly = layout.dup()

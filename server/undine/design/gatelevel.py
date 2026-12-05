@@ -306,3 +306,239 @@ def rtl_inputs(prj, lib: str, top: str) -> dict:
         out["defines"] = list(pdk.profile.stdcell_verilog_defines)
         out["stdcells"] = len(used)
     return out
+
+
+# ------------------------------------------------------------------ a run's powered netlist as an LVS reference
+
+_VTOK = re.compile(r"\\\S+|[A-Za-z_][\w$]*|\d+'[sS]?[bBhHdDoO][0-9a-fA-FxXzZ_?]+|\d+|\S")
+_DECL = {"input", "output", "inout", "wire", "reg", "tri", "supply0", "supply1", "logic"}
+
+
+class _Module:
+    def __init__(self, name: str):
+        self.name, self.ports, self.ranges, self.insts, self.assigns = name, [], {}, [], []
+
+    def bits(self, name: str) -> list[str]:
+        r = self.ranges.get(name)
+        if r is None:
+            return [name]
+        hi, lo = r
+        step = -1 if hi >= lo else 1
+        return [f"{name}[{i}]" for i in range(hi, lo + step, step)]
+
+
+def _vident(t: str) -> str:
+    return t[1:] if t.startswith("\\") else t
+
+
+def _vparse(text: str) -> dict[str, _Module]:
+    """The modules of a structural Verilog netlist (what LibreLane writes as <top>.pnl.v): ports with their ranges,
+    instances with their named connections, assigns. Directives are dropped (an `ifdef'd block is read)."""
+    text = re.sub(r"//[^\n]*|/\*.*?\*/|\(\*.*?\*\)", " ", text, flags=re.S)
+    text = re.sub(r"(?m)^\s*`.*$", " ", text)
+    t = _VTOK.findall(text)
+    mods: dict[str, _Module] = {}
+    i, n = 0, len(t)
+
+    def rng(k: int) -> tuple[tuple[int, int], int]:
+        if not (t[k + 1].isdigit() and t[k + 2] == ":" and t[k + 3].isdigit() and t[k + 4] == "]"):
+            raise ValueError(f"cannot read the range {' '.join(t[k:k + 5])}: a netlist with numeric ranges only")
+        return (int(t[k + 1]), int(t[k + 3])), k + 5
+
+    while i < n:
+        if t[i] != "module":
+            i += 1
+            continue
+        m = _Module(_vident(t[i + 1]))
+        i += 2
+        if t[i] == "#":                                  # module parameters: not in a netlist, skipped
+            depth, i = 0, i + 1
+            while True:
+                depth += {"(": 1, ")": -1}.get(t[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+        if t[i] == "(":                                  # the header: names, or ANSI declarations with ranges
+            cur = None
+            i += 1
+            while t[i] != ")":
+                if t[i] in _DECL or t[i] == "signed":
+                    if t[i] in ("input", "output", "inout"):
+                        cur = None
+                    i += 1
+                elif t[i] == "[":
+                    cur, i = rng(i)
+                elif t[i] == ",":
+                    i += 1
+                else:
+                    m.ports.append(_vident(t[i]))
+                    if cur:
+                        m.ranges[_vident(t[i])] = cur
+                    i += 1
+            i += 1
+        i += 1                                           # ;
+        while t[i] != "endmodule":
+            kw = t[i]
+            if kw in _DECL:
+                i += 1
+                cur = None
+                while t[i] != ";":
+                    if t[i] == "[":
+                        cur, i = rng(i)
+                        continue
+                    if t[i] not in (",", "signed") and t[i] not in _DECL:
+                        if cur:
+                            m.ranges[_vident(t[i])] = cur
+                        if t[i] == "=":                  # wire a = b;
+                            raise ValueError(f"{m.name}: a declaration with an assignment is not read; use assign")
+                    i += 1
+                i += 1
+            elif kw == "assign":
+                j = t.index(";", i)
+                eq = t.index("=", i)
+                m.assigns.append((t[i + 1:eq], t[eq + 1:j]))
+                i = j + 1
+            else:                                        # CELL [#(...)] NAME ( .PIN(expr), ... );
+                cell = _vident(kw)
+                i += 1
+                if t[i] == "#":
+                    depth, i = 0, i + 1
+                    while True:
+                        depth += {"(": 1, ")": -1}.get(t[i], 0)
+                        i += 1
+                        if depth == 0:
+                            break
+                name = _vident(t[i])
+                i += 1
+                if t[i] != "(":
+                    raise ValueError(f"{m.name}: cannot read the statement at {cell} {name} {t[i]}")
+                conns: dict[str, list[str]] = {}
+                k = i + 1
+                while t[k] != ")":
+                    if t[k] == ".":
+                        pin = _vident(t[k + 1])
+                        if t[k + 2] != "(":
+                            raise ValueError(f"{m.name}/{name}: pin {pin} without a connection")
+                        d, e = 1, k + 3
+                        while d:
+                            d += {"(": 1, ")": -1}.get(t[e], 0)
+                            e += 1
+                        conns[pin] = t[k + 3:e - 1]
+                        k = e
+                    elif t[k] == ",":
+                        k += 1
+                    else:
+                        raise ValueError(f"{m.name}/{name} ({cell}): connections by position are not read, only by name")
+                m.insts.append((cell, name, conns))
+                i = k + 2                                # ) ;
+        mods[m.name] = m
+        i += 1
+    return mods
+
+
+def _vbits(m: _Module, toks: list[str]) -> list[str]:
+    """The nets of a connection expression, MSB first."""
+    if not toks:
+        return []
+    if toks[0] == "{":
+        out, cur, depth = [], [], 0
+        for x in toks[1:-1]:
+            if x == "," and depth == 0:
+                out += _vbits(m, cur)
+                cur = []
+                continue
+            depth += {"{": 1, "}": -1}.get(x, 0)
+            cur.append(x)
+        return out + _vbits(m, cur)
+    if re.match(r"\d+'", toks[0]) or toks[0].isdigit():
+        raise ValueError(f"{m.name}: a constant ({''.join(toks)}) on a pin; a powered netlist takes constants from tie "
+                         "cells")
+    name = _vident(toks[0])
+    if len(toks) == 1:
+        return m.bits(name)
+    if toks[1] == "[" and len(toks) == 4 and toks[2].isdigit():
+        return [f"{name}[{toks[2]}]"]
+    if toks[1] == "[" and len(toks) == 6 and toks[3] == ":":
+        hi, lo = int(toks[2]), int(toks[4])
+        step = -1 if hi >= lo else 1
+        return [f"{name}[{x}]" for x in range(hi, lo + step, step)]
+    raise ValueError(f"{m.name}: cannot read the connection {' '.join(toks)}")
+
+
+def powered_spice(texts: list[str], top: str, pins_of) -> tuple[str, dict]:
+    """A SPICE netlist of the structural Verilog `texts` (a LibreLane run's powered netlists: the top's
+    final/pnl/<top>.pnl.v and those of the macros it places) for LVS: one .subckt per module under `top` (children
+    first), its ports bit-blasted (`io_in[3]`, the names of the layout's pin labels), one X line per standard cell with
+    its nets in the order of the cell's SPICE pins (`pins_of(cell)`: the pins, None when it is no standard cell), one
+    per macro in the order of its module's port bits, an assign's two sides one net (a port keeps its name), an open pin
+    a net of its own. The standard cells stay calls: the LVS reference adds their definitions and leaves out the
+    physical ones (checks/stdcells.py). Returns the text and {"modules": [...], "instances": n}. ValueError for a cell
+    that is neither a module of `texts` nor a standard cell, a constant on a pin, a construct a netlist does not have."""
+    mods: dict[str, _Module] = {}
+    for text in texts:
+        mods.update(_vparse(text))
+    if top not in mods:
+        raise ValueError(f"the netlists define no module {top}")
+    order: list[str] = []
+
+    def visit(name: str, stack: tuple[str, ...]) -> None:
+        if name in order:
+            return
+        if name in stack:
+            raise ValueError(f"module {name} instantiates itself ({' > '.join(stack)})")
+        for cell, inst, _ in mods[name].insts:
+            if cell in mods:
+                visit(cell, stack + (name,))
+        order.append(name)
+    visit(top, ())
+    pins_cache: dict[str, list[str] | None] = {}
+    out, count = [], 0
+    for name in order:
+        m = mods[name]
+        up: dict[str, str] = {}
+
+        def find(x: str) -> str:
+            while up.get(x, x) != x:
+                x = up[x]
+            return x
+        for lhs, rhs in m.assigns:
+            lb, rb = _vbits(m, lhs), _vbits(m, rhs)
+            if len(lb) != len(rb):
+                raise ValueError(f"{name}: assign of {len(rb)} bits to {len(lb)}")
+            for a, b in zip(lb, rb):
+                ra, rb_ = find(a), find(b)
+                if ra != rb_:
+                    up[ra] = rb_
+        portbits = [b for p in m.ports for b in m.bits(p)]
+        isport = set(portbits)
+        for b in portbits:                               # a net joined with a port takes the port's name
+            r = find(b)
+            if r != b and r not in isport:
+                up[r] = b
+                up[b] = b
+        out.append(f".subckt {name} " + " ".join(portbits))
+        for cell, inst, conns in m.insts:
+            if cell in mods:
+                nets = []
+                for p in mods[cell].ports:
+                    want = mods[cell].bits(p)
+                    got = _vbits(m, conns[p]) if conns.get(p) else [None] * len(want)
+                    if len(got) != len(want):
+                        raise ValueError(f"{name}/{inst}: {len(got)} nets on port {p} of {cell}, which has {len(want)} bits")
+                    nets += [find(x) if x else f"nc_{inst}_{w}" for x, w in zip(got, want)]
+            else:
+                if cell not in pins_cache:
+                    pins_cache[cell] = pins_of(cell)
+                pins = pins_cache[cell]
+                if pins is None:
+                    raise ValueError(f"{name}/{inst}: {cell} is neither a module of the netlists nor a standard cell of the PDK")
+                nets = []
+                for p in pins:
+                    got = _vbits(m, conns[p]) if conns.get(p) else [f"nc_{inst}_{p}"]
+                    if len(got) != 1:
+                        raise ValueError(f"{name}/{inst}: {len(got)} nets on pin {p} of {cell}")
+                    nets.append(find(got[0]) if conns.get(p) else got[0])
+            out.append(f"X{inst} " + " ".join(nets) + f" {cell}")
+            count += 1
+        out.append(f".ends {name}")
+    return "\n".join(out) + "\n", {"modules": order, "instances": count}

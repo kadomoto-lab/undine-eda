@@ -209,6 +209,34 @@ def macro_views(run: Path) -> dict | None:
             "lib": {p.parent.name: p for p in one("lib", "*/*.lib")}}
 
 
+def cell_run(project_path: Path, lib: str, cell: str, job: str | None = None) -> Path | None:
+    """The run of a layout cell's LVS reference (powered_netlists): LibreLane job `job` (KeyError unless it is a
+    successful run with that top cell), else the newest successful run whose top cell is `lib/cell`, else None."""
+    runs = project_path / "runs"
+    if job and not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}", job):
+        raise KeyError(f"{job!r} is no job id")
+    for d in ([runs / job] if job else sorted(runs.iterdir(), reverse=True) if runs.is_dir() else []):
+        try:
+            st = json.loads((d / "status.json").read_text())
+        except (OSError, ValueError):
+            st = {}
+        ok = st.get("kind") == "librelane" and st.get("state") == "done" and (st.get("lib"), st.get("cell")) == (lib, cell)
+        if ok and powered_netlists(d):
+            return d
+        if job:
+            raise KeyError(f"job {job} is no finished LibreLane run of {lib}/{cell} with a powered netlist")
+    return None
+
+
+def powered_netlists(run: Path) -> list[Path]:
+    """A run's powered gate-level netlists (supply pins connected): the top's (final/pnl/<top>.pnl.v) last, after
+    those of the macros it placed (macros/<flow>/, as the run copied them); [] without the top's."""
+    top = sorted((run / "runs" / TAG / "final" / "pnl").glob("*.pnl.v"))
+    if not top:
+        return []
+    return sorted((run / "macros").glob("*/*.pnl.v")) + top[:1]
+
+
 def save_flow(project_path: Path, name: str, flow: dict) -> dict:
     if not NAME.match(name):
         raise ValueError(f"bad flow name {name!r}")

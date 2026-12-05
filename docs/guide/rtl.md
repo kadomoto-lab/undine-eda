@@ -132,6 +132,10 @@ top: {lib: sky130_dig_ip, cell: dig_ram_sp}
 ports: {clk: {side: W}, addr: S, wdata: S, rdata: N}     # a side alone is short for {side: ...}
 ```
 
+A pin order file of your own (the variable `IO_PIN_ORDER_CFG`, e.g. `dir::../../flows/top.pin_order.cfg`, which
+LibreLane resolves against the run's folder) is passed as it is. LibreLane reads every `#` in it as a side (`#N`,
+`#SR`, `#BUS_SORT`), so it cannot hold comments: the check refuses a `#` line that is not a side, with its line number.
+
 Before a run the tab lists what is missing (the clock, a side for each port) and the **derived settings**: every
 setting the run passes to LibreLane with the flow or intent entries it comes from. They are derived again for each run
 and kept with it (`config.json`, `pin_order.cfg`, `constraints.json`); change them in the flow or the intent, not in

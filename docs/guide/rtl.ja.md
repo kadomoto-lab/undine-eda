@@ -122,6 +122,10 @@ top: {lib: sky130_dig_ip, cell: dig_ram_sp}
 ports: {clk: {side: W}, addr: S, wdata: S, rdata: N}     # 辺だけを書くと {side: ...} の省略形
 ```
 
+自分で書いたピン順のファイル(変数 `IO_PIN_ORDER_CFG`。例: `dir::../../flows/top.pin_order.cfg`。LibreLane は実行のフォルダを基準に解決する)は
+そのまま渡します。LibreLane はその中の `#` をすべて辺として読む(`#N`、`#SR`、`#BUS_SORT`)ので、コメントは書けません。チェックは、辺でない `#` の行を
+その行番号とともに拒否します。
+
 実行の前に、タブは足りないもの(クロック、各ポートの辺)と **導出した設定** を並べます。実行時に LibreLane に渡すすべての設定と、それぞれの元に
 なったフローや意図の項目です。設定は実行のたびに導出し直して、その実行と一緒に保存します(`config.json`、`pin_order.cfg`、`constraints.json`)。
 変更は実行の側ではなく、フローや意図の側で行います。実行はジョブ(`runs/<id>/`)で、実行中は LibreLane のログを、終わると主な結果(セル数、

@@ -434,6 +434,55 @@ def requirements(flow: dict, lib_dir: Path | None, model: dict | None, project_p
     """What the flow configuration and the top's intent are missing for a LibreLane run: [{entry, message}]. `gate`:
     gate_netlist's answer for a flow with source schematic; `deps`: the dependency libraries the top's RTL may take
     modules from (flow_deps)."""
+    return _requirements(flow, lib_dir, model, project_path, gate, deps) + _pin_order_requirements(flow, project_path)
+
+
+PIN_ORDER_VARIABLES = ("IO_PIN_ORDER_CFG", "FP_PIN_ORDER_CFG")       # LibreLane's name, and OpenLane's that it still takes
+PIN_ORDER_SIDE = re.compile(r"#\s*([NEWS]R?|BUS_SORT)(\s.*)?")
+
+
+def _pin_order_file(value, project_path: Path) -> Path | None:
+    """The file a flow variable's path names, as LibreLane resolves it in a run (`dir::` against runs/<job>/, `~` as
+    Undine expands it); None for one that names no file of the project's here (pdk:: and the like)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    v = value.strip()
+    if v.startswith("dir::"):
+        return Path(os.path.normpath(project_path / "runs" / "_" / v[len("dir::"):]))     # "_": a run's folder
+    if "::" in v:
+        return None
+    f = Path(v).expanduser()
+    return f if f.is_absolute() else None
+
+
+def _pin_order_requirements(flow: dict, project_path: Path | None) -> list[dict]:
+    """A pin order file the flow's variables give in place of the derived one: LibreLane's parser takes every `#` token
+    as a side (`#N`, `#SR`, `#BUS_SORT`), so a comment line is not allowed in it. "# North: the RAM's order" even reads
+    as side N with the pins "orth:", "the" ...; any other `#` line fails the run once it reaches IO placement. Refused
+    here, with the line, before the run."""
+    need = []
+    for k in PIN_ORDER_VARIABLES:
+        value = (flow.get("variables") or {}).get(k)
+        f = _pin_order_file(value, project_path) if project_path is not None else None
+        if f is None:
+            continue
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            need.append({"entry": f"flow.variables.{k}", "message": f"the pin order file {value} ({f}: not found)"})
+            continue
+        for i, line in enumerate(text.splitlines(), 1):
+            ln = line.strip()
+            if ln.startswith("#") and not PIN_ORDER_SIDE.fullmatch(ln):
+                need.append({"entry": f"flow.variables.{k}", "message": f"{value} line {i} ({ln[:60]!r}) is not a side "
+                             "(#N, #S, #E, #W, #NR ... or #BUS_SORT): LibreLane's pin order has no comments; remove "
+                             "the line (or let Undine derive the pin order from the port sides: flow ports or intent)"})
+                break
+    return need
+
+
+def _requirements(flow: dict, lib_dir: Path | None, model: dict | None, project_path: Path | None,
+                  gate: dict | None, deps: dict[str, Path] | None = None) -> list[dict]:
     need = []
     top = flow.get("top") or {}
     if not top.get("lib") or not top.get("cell"):

@@ -87,10 +87,15 @@ def _is_cell_spice(statement: str, pdk: Pdk | None) -> bool:
     """Whether an .include names a file of one of the PDK's standard-cell libraries (libs.ref/<library>/spice/...):
     subcircuits made of the PDK's devices, no models."""
     parts = statement.split()
-    if pdk is None or len(parts) < 2:
+    return len(parts) >= 2 and _is_cell_file(parts[1].strip("'\""), pdk)
+
+
+def _is_cell_file(path: str, pdk: Pdk | None) -> bool:
+    """Whether `path` is a file of one of the PDK's standard-cell libraries (_is_cell_spice)."""
+    if pdk is None:
         return False
     try:
-        rel = Path(parts[1].strip("'\"")).resolve().relative_to(pdk.root.resolve()).parts
+        rel = Path(path).resolve().relative_to(pdk.root.resolve()).parts
     except (ValueError, OSError):
         return False
     return len(rel) == 4 and rel[0] == "libs.ref" and rel[2] == "spice" and \
@@ -139,7 +144,7 @@ def _cell_fixes(text: str, pdk: Pdk | None) -> tuple[str, list[str]]:
     notes: list[str] = []
 
     def repl(m):
-        if not _is_cell_spice(m.group(0), pdk):
+        if not _is_cell_file(m.group(3).strip("'\""), pdk):
             return m.group(0)
         hit = cellfix.corrected(Path(m.group(3).strip("'\"")))
         if hit is None:
@@ -152,7 +157,9 @@ def _cell_fixes(text: str, pdk: Pdk | None) -> tuple[str, list[str]]:
         return f"{m.group(1)}{m.group(2)}{q}{copy}{q}"
     if pdk is None:
         return text, notes
-    return re.sub(r"^([ \t]*\.(?:include|inc))(\s+)(\S+)[ \t]*$", repl, text, flags=re.M | re.I), notes
+    # the include's path on its own line: quoted (spaces in it), or one word
+    return re.sub(r"^([ \t]*\.(?:include|inc))([ \t]+)(\"[^\"\n]+\"|'[^'\n]+'|\S+)[ \t]*$", repl, text,
+                  flags=re.M | re.I), notes
 
 
 def _dep_hash(project_path: Path, name: str) -> str | None:

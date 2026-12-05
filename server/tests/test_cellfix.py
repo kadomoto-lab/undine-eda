@@ -51,6 +51,23 @@ def test_the_copy_is_made_once_and_a_physical_file_is_read_as_it_is(tmp_path, mo
     assert cellfix.corrected(ok) is None and cellfix.corrected(tmp_path / "none.spice") is None
 
 
+def test_only_an_include_with_its_path_on_its_line_is_redirected(tmp_path, monkeypatch):
+    """A testbench's .include of a PDK cell library: one word or a quoted path with spaces is pointed at the copy; a
+    bare `.include` is not joined with the next line."""
+    from types import SimpleNamespace
+    from undine.server.api import _cell_fixes
+    monkeypatch.setenv("UNDINE_CACHE", str(tmp_path / "cache"))
+    root = tmp_path / "my pdk"
+    f = root / "libs.ref" / "lib" / "spice" / "lib.spice"
+    f.parent.mkdir(parents=True)
+    f.write_text(LIB)
+    pdk = SimpleNamespace(root=root, profile=SimpleNamespace(stdcell=lambda name: ("lib",) if name.startswith("lib__") else None))
+    copy, _ = cellfix.corrected(f)
+    text, notes = _cell_fixes(f'* tb\n.include "{f}"\n.INC \'{f}\'\n.include\n{f}\n', pdk)
+    assert text == f'* tb\n.include {copy}\n.INC {copy}\n.include\n{f}\n' and len(notes) == 2
+    assert _cell_fixes(f".include {f}\n", None) == (f".include {f}\n", [])
+
+
 @pytest.mark.skipif(SKY is None or not tools.find("ngspice"), reason="sky130A with its standard cells, or ngspice, is not installed")
 def test_a_net_with_sky130s_antenna_diode_on_it_is_not_pinned(monkeypatch, tmp_path):
     """0.5 V through 1 MΩ onto a diode_2 (reverse biased): with the library's own values the diode sank the current and

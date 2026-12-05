@@ -1330,7 +1330,8 @@ class Changesets:
         server, its own or one it adopted from an earlier server; another live server on the root, which runs or queues
         it, or which handed it over to this one), or its process or anything that process started is still there
         (sim.alive: a cancelled build's compiler, until the cancel has stopped it; an adopted ngspice's group too),
-        also once the job has ended (sim.left: the group its status recorded; cancel_job stops it)."""
+        also once the job has ended (sim.left: the group its status recorded, or a container in its run; cancel_job
+        stops it)."""
         jobs = self.srv.jobs
         for _, _, src in sources:
             for path in (src / "runs").glob("*/status.json"):
@@ -1343,11 +1344,12 @@ class Changesets:
                            f" (job {path.parent.name} is worked on by the other Undine server on this projects root, "
                            "the one that holds its simulations; if it never ends there, apply or discard from that "
                            "server)"))
-                if (rest := sim.left(Job(path.parent).status())) is not None:
+                if (rest := sim.left(Job(path.parent).status(), path.parent)) is not None:
                     raise ChangesetError(
                         f"wait for the changeset's running jobs to finish before applying or discarding: job "
-                        f"{path.parent.name} has ended, but processes it started still run (process group {rest.pid}); "
-                        "cancel_job stops them")
+                        f"{path.parent.name} has ended, but processes it started still run ("
+                        + (f"process group {rest.pid}" if sim.alive(rest) else "a container in its run")
+                        + "); cancel_job stops them")
 
     @staticmethod
     def _copied_runs(sources: list) -> set[str]:

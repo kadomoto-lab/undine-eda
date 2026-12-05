@@ -438,7 +438,32 @@ def requirements(flow: dict, lib_dir: Path | None, model: dict | None, project_p
 
 
 PIN_ORDER_VARIABLES = ("IO_PIN_ORDER_CFG", "FP_PIN_ORDER_CFG")       # LibreLane's name, and OpenLane's that it still takes
-PIN_ORDER_SIDE = re.compile(r"#\s*([NEWS]R?|BUS_SORT)(\s.*)?")
+PIN_ORDER_SIDE = re.compile(r"#\s*([NEWS]R?|BUS_SORT)")                  # LibreLane's direction token (ioplace_parser)
+PIN_ORDER_ANNOTATION = re.compile(r"@\s*\w+(?:\s*=\s*[0-9]+(?:.[0-9]+)?)?")
+
+
+def _pin_order_comment(line: str) -> str | None:
+    """Why a line of a pin order file reads as a comment that LibreLane would take otherwise (its parser reads the file
+    token by token: a `#` starts a side, any other word is a pin regex), or None. Refused: a `#` token that is not a
+    side ("# generated ...", "clk  # the clock": "#", "the", "clock" pin regexes), a side token running into a word
+    ("#North": side N and the pin "orth"), and words after a side written apart from its `#` ("# N the RAM's pins": side
+    N with the pins "the", "RAM's" ...). A side's own pins on its line ("#N clk rst") and annotations are LibreLane's."""
+    rest, spaced = line, False
+    while rest:
+        if (m := re.match(r"\s+", rest)) or (m := PIN_ORDER_ANNOTATION.match(rest)) or (m := re.match(r"\$\s*\d+", rest)):
+            rest = rest[m.end():]
+        elif m := PIN_ORDER_SIDE.match(rest):
+            if rest[m.end():m.end() + 1].strip():
+                return f"the side {m[0]!r} runs into the word after it (LibreLane reads the rest as a pin)"
+            spaced, rest = bool(re.match(r"#\s", rest)), rest[m.end():]
+        elif rest.startswith("#"):
+            return "a '#' that is not a side (#N, #S, #E, #W, #NR ... or #BUS_SORT)"
+        else:
+            m = re.match(r"\S+", rest)
+            if spaced:
+                return f"words after the side written apart from its '#' ({m[0]!r} would be a pin regex)"
+            rest = rest[m.end():]
+    return None
 
 
 def _pin_order_file(value, project_path: Path) -> Path | None:
@@ -457,9 +482,10 @@ def _pin_order_file(value, project_path: Path) -> Path | None:
 
 def _pin_order_requirements(flow: dict, project_path: Path | None) -> list[dict]:
     """A pin order file the flow's variables give in place of the derived one: LibreLane's parser takes every `#` token
-    as a side (`#N`, `#SR`, `#BUS_SORT`), so a comment line is not allowed in it. "# North: the RAM's order" even reads
-    as side N with the pins "orth:", "the" ...; any other `#` line fails the run once it reaches IO placement. Refused
-    here, with the line, before the run."""
+    as a side (`#N`, `#SR`, `#BUS_SORT`), so a comment is not allowed in it (_pin_order_comment). "# North: the RAM's
+    order" even reads as side N with the pins "orth:", "the" ...; a `#` word that is no side fails the run once it
+    reaches IO placement when no side came before it, and after one it is silently taken as pin regexes. Refused here,
+    with the line, before the run."""
     need = []
     for k in PIN_ORDER_VARIABLES:
         value = (flow.get("variables") or {}).get(k)
@@ -472,11 +498,11 @@ def _pin_order_requirements(flow: dict, project_path: Path | None) -> list[dict]
             need.append({"entry": f"flow.variables.{k}", "message": f"the pin order file {value} ({f}: not found)"})
             continue
         for i, line in enumerate(text.splitlines(), 1):
-            ln = line.strip()
-            if ln.startswith("#") and not PIN_ORDER_SIDE.fullmatch(ln):
-                need.append({"entry": f"flow.variables.{k}", "message": f"{value} line {i} ({ln[:60]!r}) is not a side "
-                             "(#N, #S, #E, #W, #NR ... or #BUS_SORT): LibreLane's pin order has no comments; remove "
-                             "the line (or let Undine derive the pin order from the port sides: flow ports or intent)"})
+            why = _pin_order_comment(line)
+            if why:
+                need.append({"entry": f"flow.variables.{k}", "message": f"{value} line {i} ({line.strip()[:60]!r}): "
+                             f"{why}; LibreLane's pin order has no comments: remove it (or let Undine derive the pin "
+                             "order from the port sides: flow ports or intent)"})
                 break
     return need
 
@@ -740,6 +766,23 @@ def derive(flow: dict, lib_dir: Path, model: dict | None, pdk: str, project_path
             "dep_rtl": dep}
 
 
+# LibreLane's STA corners for a PDK (its pdk_compat; sky130_fd_sc_hd's): a Caravel wrapper's, unless its flow or the
+# template sets STA_CORNERS
+STA_CORNERS = {"sky130": [f"{m}_{pvt}" for m in ("nom", "min", "max")
+                          for pvt in ("tt_025C_1v80", "ss_100C_1v60", "ff_n40C_1v95")]}
+
+
+def _nearest_corner(corner: str, have: list[str]) -> str:
+    """The corner of `have` (a macro's timing views, "<rc>_<pvt>": nom_ss_100C_1v60) to time a macro with at `corner`,
+    which it has no view of: one of the same process, voltage and temperature (nom's first, then max, min), else its
+    nominal typical one, else the first."""
+    pvt = corner.split("_", 1)[-1]
+    for rc in ("nom", "max", "min"):
+        if f"{rc}_{pvt}" in have:
+            return f"{rc}_{pvt}"
+    return next((c for c in have if c.startswith("nom_tt")), have[0])
+
+
 def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | None,
                     deps: dict[str, Path] | None = None) -> dict:
     """user_project_wrapper: the template's configuration (outline, pins, PDN, constraints) with the wrapper's RTL and
@@ -766,6 +809,10 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
     cfg["FP_DEF_TEMPLATE"] = put("FP_DEF_TEMPLATE", str(files["def"]), "caravel.template")
     cfg["SIGNOFF_SDC_FILE"] = put("SIGNOFF_SDC_FILE", str(files["sdc"]), "caravel.template")
     cfg["PNR_SDC_FILE"] = put("PNR_SDC_FILE", str(files["sdc"]), "caravel.template")
+    # the corners the wrapper's STA times: its flow's, the template's, or LibreLane's for the PDK
+    corners = (flow.get("variables") or {}).get("STA_CORNERS") or base.get("STA_CORNERS") \
+        or STA_CORNERS.get(pdk.rstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), [])
+    corners = [c for c in corners if isinstance(c, str)] if isinstance(corners, list) else []
     macros, conns, copies = {}, [], []
     for m in car["macros"]:
         views = macro_views(latest_run(project_path, m["flow"]))
@@ -782,7 +829,10 @@ def _derive_wrapper(flow: dict, lib_dir: Path, pdk: str, project_path: Path | No
         if len(views["lib"]) > 1:
             # each corner the macro was signed off at its own timing view (LibreLane takes every key that matches a
             # corner, so no "*" beside them): the wrapper's ss corners time the macro as it is at ss, not at tt
-            entry["lib"] = {c: f"dir::{dest}/lib_{c}_{p.name}" for c, p in views["lib"].items()}
+            libs = {c: f"dir::{dest}/lib_{c}_{p.name}" for c, p in views["lib"].items()}
+            # a wrapper corner the macro has no view of (its flow set fewer STA_CORNERS) gets the nearest one by name,
+            # not none: without a view OpenSTA leaves the macro out of the paths, an optimistic result and no error
+            entry["lib"] = {**libs, **{c: libs[_nearest_corner(c, list(libs))] for c in corners if c not in libs}}
         elif views["lib"]:                             # one view only: for every corner, as the template's example does
             (c, p), = views["lib"].items()
             entry["lib"] = {"*": f"dir::{dest}/lib_{c}_{p.name}"}

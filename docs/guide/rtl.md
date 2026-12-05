@@ -134,7 +134,10 @@ ports: {clk: {side: W}, addr: S, wdata: S, rdata: N}     # a side alone is short
 
 A pin order file of your own (the variable `IO_PIN_ORDER_CFG`, e.g. `dir::../../flows/top.pin_order.cfg`, which
 LibreLane resolves against the run's folder) is passed as it is. LibreLane reads every `#` in it as a side (`#N`,
-`#SR`, `#BUS_SORT`), so it cannot hold comments: the check refuses a `#` line that is not a side, with its line number.
+`#SR`, `#BUS_SORT`) and every other word as a pin, so it cannot hold comments. The check refuses a line with a `#`
+that is not a side (also one after a pin: `clk  # the clock`), a side that runs into a word (`#North`), and words after
+a side written apart from its `#` (`# N the RAM's pins`), with the line number. A side's own pins on its line
+(`#N clk rst`) are fine.
 
 Before a run the tab lists what is missing (the clock, a side for each port) and the **derived settings**: every
 setting the run passes to LibreLane with the flow or intent entries it comes from. They are derived again for each run
@@ -212,7 +215,10 @@ exec podman run --rm -i --init --userns=keep-id -v "$HOME:$HOME" -w "$PWD" -e HO
 The container's processes are not in the run's process group (the container runtime starts them), so ending the
 group (a cancel, the time limit, the server stopping) does not end them. Undine therefore also ends the processes in
 another PID namespace whose working folder is in the run: SIGTERM, then SIGKILL. This needs the `-w "$PWD"` above and
-a container that runs as you (rootless); `--init` lets a SIGTERM to `podman run` itself end the container.
+a container that runs as you (rootless); `--init` lets a SIGTERM to `podman run` itself end the container. A job left
+behind by a server that was killed is stopped the same way by the next server or a cancel, even once `podman run` has
+gone. A shell of your own inside another container (a dev container) whose working folder is in that run is ended too,
+so leave the run's folder before cancelling.
 
 The agent reads flows (`list_flows`, `check_flow`), starts runs (`run_librelane`) and reads their results
 (`get_librelane_result`). It proposes a flow configuration with `write_flow` in its changeset: the file is part of
@@ -262,7 +268,10 @@ caravel:
 - Each macro comes from the latest successful run of its flow. The run copies the macro's views into
   `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets). The
   wrapper's timing analysis reads the macro's timing view of each corner (`max_ss_100C_1v60` at that corner, not the
-  typical one at every corner); a run with one view only uses it at every corner.
+  typical one at every corner); a run with one view only uses it at every corner. A corner the wrapper times that the
+  macro's run has no view of (its flow set fewer `STA_CORNERS`) gets the macro's nearest view: the one of the same
+  process, voltage and temperature, else the typical one. With no view at all, OpenSTA would leave the macro out of the
+  timing paths without an error.
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.
 
 Undine's own build of a counter macro into the wrapper passes LibreLane's Magic / KLayout DRC and LVS, and the

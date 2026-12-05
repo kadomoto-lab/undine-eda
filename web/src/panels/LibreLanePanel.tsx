@@ -84,6 +84,9 @@ export function LibreLanePanel({ project, lib, cell, ports, source, onOpenIntent
           <div className="section">{t("librelane:flow")} <span className="mono">{name}</span></div>
           {draft.source === "schematic" && <div className="note small">{t("librelane:fromSchematic")}</div>}
           {draft.caravel?.role === "macro" && <div className="note small">{t("librelane:caravelMacro")}</div>}
+          {!!Object.keys(draft.ports ?? {}).length && (
+            <div className="note small mono">{t("librelane:flowPorts", { ports: Object.entries(draft.ports ?? {}).map(([p, v]) => `${p} ${v.side}`).join(", ") })}</div>
+          )}
           {draft.caravel?.role === "wrapper" && (
             <div className="note small">{t("librelane:caravelWrapper", { template: draft.caravel.template ?? "" })}
               {(draft.caravel.macros ?? []).map((m) => (

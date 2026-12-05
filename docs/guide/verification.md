@@ -470,4 +470,5 @@ ngspice it sinks amperes at 0.5 V reverse and pins the net it is on near ground.
 (included by Undine or by the testbench) reads it from a copy in `~/.cache/undine/cells` with those lines divided back to
 the cell's size, `area=0.4347 perim=2.64` (43 pA at 0.5 V reverse, 15 µA at 0.6 V forward, at 125 °C), and the job's
 notes say so. Only diode lines with an area above 10⁶ µm² are changed; a library whose values are already physical is
-read as it is.
+read as it is. Only an `.include` / `.inc` in the testbench itself (its path on the same line) is redirected: one inside
+another file the testbench includes reads the PDK's file as it is, so include the cell library from the testbench.

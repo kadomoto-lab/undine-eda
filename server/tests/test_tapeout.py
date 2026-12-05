@@ -238,6 +238,23 @@ def test_flatten_spice_inlines_subcircuits_and_keeps_element_letters():
     assert "R1.x1 y x1.n1 1k" in out                                              # internal nets are made unique per instance
 
 
+def test_flatten_spice_renames_every_node_of_a_multi_terminal_element():
+    # a 3-terminal poly resistor's bulk, a diode's and a capacitor's nodes are the tokens before the model / value;
+    # a fixed count of 2 left the resistor's bulk as the subcircuit's own VSS instead of the parent's net
+    from undine.schematics import schematic
+    txt = (".subckt top a b gnd\nx1 a b gnd res\n.ends\n"
+           ".subckt res P M VSS\nR1 P M VSS sky130_fd_pr__res_xhigh_po_1p41 L=10 W=1.41 m=1\n"
+           "R2 P n1 2k\nR3 n1 M r=1k\nC1 P M VSS sky130_fd_pr__cap_mim_m3_1 W=5 L=5\nC2 n1 VSS 1p m=2\n"
+           "D1 VSS P sky130_fd_pr__diode_pw2nd_05v5 area=0.4347 pj=2.64\nL1 P n1 1n\n"
+           "Q1 VSS VSS P sky130_fd_pr__pnp_05v5_W0p68L0p68 m=1\nQ2 M P VSS VSS npn_sub area=1\n.ends\n.end\n")
+    out = schematic.flatten_spice(txt, "top").splitlines()
+    assert "R1.x1 a b gnd sky130_fd_pr__res_xhigh_po_1p41 L=10 W=1.41 m=1" in out
+    assert "R2.x1 a x1.n1 2k" in out and "R3.x1 x1.n1 b r=1k" in out
+    assert "C1.x1 a b gnd sky130_fd_pr__cap_mim_m3_1 W=5 L=5" in out and "C2.x1 x1.n1 gnd 1p m=2" in out
+    assert "D1.x1 gnd a sky130_fd_pr__diode_pw2nd_05v5 area=0.4347 pj=2.64" in out and "L1.x1 a x1.n1 1n" in out
+    assert "Q1.x1 gnd gnd a sky130_fd_pr__pnp_05v5_W0p68L0p68 m=1" in out and "Q2.x1 b a gnd gnd npn_sub area=1" in out
+
+
 def test_generic_zero_area_and_dbu():
     ly = kdb.Layout()
     ly.dbu = 0.005

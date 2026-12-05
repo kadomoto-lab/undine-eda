@@ -521,6 +521,27 @@ def pins_differ(a: list[str], b: list[str]) -> str | None:
 _LVS_PREFIX = {"nmos": "M", "pmos": "M", "npn": "Q", "pnp": "Q", "diode": "D"}
 
 
+def element_nodes(t: list[str]) -> int:
+    """How many of a primitive element's tokens (after its name `t[0]`) are nodes. M: 4 (d g s b), J: 3. R, C, L, D
+    and Q have no fixed count: their nodes are every token before the parameters (x=...) but the last, which is the
+    value or the model (R1 a b 10k, R1 a b VSS sky130_fd_pr__res_xhigh_po_1p41 L=.., Q1 c b e [s] model); at least 2
+    (Q: 3), so R1 a b r=1k keeps both. Every other element: 2."""
+    kind = t[0][:1].upper()
+    if kind == "M":
+        return 4
+    if kind == "J":
+        return 3
+    if kind not in "RCLDQ":
+        return 2
+    least = 3 if kind == "Q" else 2
+    args = 0
+    for x in t[1:]:
+        if "=" in x:
+            break
+        args += 1
+    return max(least, args - 1) if args > least else args
+
+
 def flatten_spice(text: str, top: str) -> str:
     """Inlines every subcircuit call (x...) below `top`; what a flat layout extraction is compared with."""
     subs: dict[str, tuple[list[str], list[str]]] = {}
@@ -561,7 +582,7 @@ def flatten_spice(text: str, top: str) -> str:
                 ports = subs[callee][0]
                 out += expand(callee, {p: nets.get(n, f"{prefix}{n}") for p, n in zip(ports, args[:-1])}, f"{prefix}{t[0]}.", stack + (callee,))
                 continue
-            nn = 4 if t[0][:1].upper() == "M" else 3 if t[0][:1].upper() in "QJ" else 2
+            nn = element_nodes(t)       # a 3-terminal resistor's bulk is a node too, renamed like the others
             nodes = [nets.get(n, f"{prefix}{n}") if n != "0" else "0" for n in t[1:1 + nn]]
             out.append(" ".join([f"{t[0]}.{prefix[:-1]}" if prefix else t[0], *nodes, *t[1 + nn:]]))   # the first letter keeps the element type
         return out

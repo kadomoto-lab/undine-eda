@@ -106,7 +106,7 @@ writer's runs are. Do not `open_changeset id=...` a changeset you only verify.
 | Connecting, the shell and Python client, sessions | [connect.md](references/connect.md) |
 | Schematic: devices, wires, nets, the netlist view, re-wiring and rearranging, symbols and port order | [schematic.md](references/schematic.md) |
 | Layout: schematic-driven devices, terminals, routes, vias, taps and guard rings, shapes, labels | [layout.md](references/layout.md) |
-| Design intent: cell and view intent, ports, supplies, specs | [intent.md](references/intent.md) |
+| Design intent: cell and view intent, ports, supplies, specs, what placed cells ask of their integrator | [intent.md](references/intent.md) |
 | Design rationale: the library README, a section per cell | [readme.md](references/readme.md) |
 | DRC / LVS, parasitic extraction, ngspice simulation (also post-layout) | [verification.md](references/verification.md) |
 | Specs, sweeps, corners, sizing against the intent | [specs.md](references/specs.md) |

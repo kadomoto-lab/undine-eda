@@ -131,7 +131,7 @@ def cell_probes(srv, work: str, lib: str, cell: str, ids: list[str] | None = Non
     """The probes of lib/cell's intent specs in project `work` (probes), each spec's own corners checked
     (check_corners); [] when the intent has none. SpecError: a spec that cannot run as written; KeyError: no such
     library or cell."""
-    model = srv.intent_view(work, lib, cell)["intent"]
+    model = srv.intent_view(work, lib, cell, instantiated=False)["intent"]
     found = probes(model, lib, [ids] if isinstance(ids, str) else ids)
     prj = srv.project(work)
     profile = prj.pdk.profile if prj.pdk else None

@@ -188,20 +188,39 @@ def _intent(srv, project, lib, cell) -> str:
     try:
         model = srv.intent_editor(project, lib, cell).model()
         refs = srv.design_refs(project, lib, cell, model)
+        standins = srv.stand_in_problems(project, lib, cell, model)
     except Exception as e:  # a broken file must not hide the rest of the context
         return f"\n## Design intent of {cell}\n(the intent file could not be read: {e})"
+    placed = _instantiated(srv, project, lib, cell)
     if intent.is_empty(model):
         return (f"\n## Design intent of {cell}\nNo design intent is recorded for this cell yet. Lasting requirements, "
-                "priorities and constraints the user states belong there (add_intent).")
+                "priorities and constraints the user states belong there (add_intent)." + placed)
     out = [f"\n## Design intent of {cell} (what the designer wants; work from it, never relax a must silently)",
            intent.summary(model)]
-    probs = intent.validate(model, refs)
+    probs = intent.validate(model, refs, standins)
     if probs:
         out.append("problems: " + "; ".join(f"{p['entry']}: {p['message']}" for p in probs[:8]))
     for step, missing in intent.requirements(model, refs).items():
         if missing:
             out.append(f"missing for {intent.STEPS[step].lower()}: " + "; ".join(m["message"] for m in missing[:8]))
-    return "\n".join(out)
+    return "\n".join(out) + placed
+
+
+def _instantiated(srv, project, lib, cell) -> str:
+    """What the cells `cell` places ask of their integrator (design/integration.py), as a short section; "" when they
+    ask nothing."""
+    from undine.design import integration
+    try:
+        found = srv.instantiated(project, lib, cell)
+    except Exception as e:  # a broken child must not hide the rest of the context
+        return f"\n## Constraints of the cells {cell} places\n(could not be read: {e})"
+    if not found or not (found["integration"] or found["stand_ins"]):
+        return ""
+    direct = sum(1 for r in found["integration"] if r["depth"] == 1)
+    head = (f"\n## Constraints of the cells {cell} places (for you as their integrator: {direct} on instances placed "
+            f"here, {len(found['integration']) - direct} inside them; stand-ins are never used unless a run passes "
+            "substitute)")
+    return "\n".join([head, *integration.lines(found)])
 
 
 README_START = 1500       # of a README without a section on the cell

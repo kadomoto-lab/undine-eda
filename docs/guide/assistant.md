@@ -716,7 +716,9 @@ past it, so nothing is missed or shown twice.
 
 Undine ships a guide for agents as an [Agent Skill](https://agentskills.io): a short `SKILL.md` covers the loop (read,
 open a changeset, edit, verify, hand over) and the rules. One reference per task covers connecting, schematic,
-layout, intent, verification, RTL / LibreLane, and dependencies. An agent reads only the one it needs.
+layout, intent, verification, RTL / LibreLane, dependencies, and planning long simulations and LibreLane runs (explore
+at the block level and with stand-ins, run corners and trials side by side, wait with `wait_for` instead of polling,
+verify by reading the jobs before rerunning). An agent reads only the one it needs.
 
 - **MCP clients** get it as resources (`undine://skills/undine/SKILL.md` and its references); the server's
   instructions point there. `mcp-stdio` serves the guide even when the server is not running.

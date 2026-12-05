@@ -71,6 +71,36 @@ Magic が報告するプレーン(`metal1` ... `metal5`、`locali` など)、比
 `signoff` の `Magic antenna` の項目の `summary.violations` に一覧が入ります。直すには、ゲートの近くでネットにダイオードを置くか
 (大きいものや複数でもかまいません)、ゲートの近くで層を変えて、長い配線をゲートに届く層より上の層に載せます。
 
+**上の層を通ってだけゲートにつながるメタル。** Magic の `antennacheck` はこのメタルも数えます。met4 の乗り換え(配線ツールの層の変更や、
+アンテナ修正のジャンパ)を通ってだけゲートのネットにつながる長い met3 の配線は、met3 をエッチングするときにはゲートにつながっていません。
+工程順にたどるチェック(LibreLane のアンテナのレポートと修正が使う OpenROAD のもの)はこれを数えませんが、Magic の比には入ります。
+Undine はどの違反がそれかを示します。各違反の `process_order` で、`antenna_rect` は Magic が報告するアンテナの矩形がそのプレーンと
+それより下の層でゲートにつながっていなければ `not_connected`(つながっていれば `connected`)、`on_gate_um` はその工程でゲートに
+つながっているそのプレーンのメタルの周囲長、`on_net_um` はネット全体のそのプレーンのメタルの周囲長です(ネットがサブセルの中でだけ
+別のネットとつながっていて、この比較では決められないときは `unknown`)。`connected` は、報告された矩形がゲートにつながっていることしか
+意味しません。`on_net_um` に対する `on_gate_um` の割合が小さければ、そのプレーンのメタルの大部分はまだつながっていないということで、
+読むべきはこの数です。要約は `not_connected` の数を数え、その DRC マーカーもそう示します。これには違反のあるプレーンごとに KLayout の
+抽出を 1 回ずつ行い、Caravel のラッパーで約 1 分かかります。1 GiB を超える GDS では省き(`process_order_skipped`)、違反はそれなしで
+そのまま残ります。それでも違反は違反として数え、チェックは不合格のままです。同じレイアウトに対する OpenROAD の
+アンテナチェック(LibreLane の実行の `antenna__violating__nets` とアンテナのレポート)で確かめてから、その根拠を添えて免除するか、
+配線をやり直してください。Caravel のラッパーでは、1 件の違反(met3、比 2157.6)で、その工程でゲートにつながる met3 は、ネット上の
+21,784 um のうち 2.2 um でした。OpenROAD の違反は 0 件でした。
+
+**LibreLane のアンテナ修正。** Undine は、ダイオードのセルを置く行がない Caravel のラッパーに `DRT_ANTENNA_REPAIR_JUMPER_ONLY: true` を
+設定するので、詳細配線はアンテナをジャンパだけで直します。ジャンパは OpenROAD のチェックには合格しますが、Magic が数える、上の層の
+向こうのメタルそのものです。Caravel のテンプレートのラッパーの設定は、アンテナ修正と行を切っています(`RUN_ANTENNA_REPAIR`、
+`RUN_TAP_ENDCAP_INSERTION`、`FP_PDN_ENABLE_RAILS`、`RUN_FILL_INSERTION` がすべて false)。Undine はそれをそのまま渡します。
+ダイオードだけで直すラッパーのフローは、`variables` に次のすべてを書きます。
+- ダイオードのセルを置く行: `RUN_TAP_ENDCAP_INSERTION: true`、`FP_PDN_ENABLE_RAILS: true`(セルの電源)、
+  `RUN_FILL_INSERTION: true`、それに `DECAP_CELLS` と `FILL_CELLS`
+- 修正: `RUN_ANTENNA_REPAIR: true`(これがないとグローバル配線は修正しません)、`GRT_ANTENNA_REPAIR_DIODE_ONLY: true`、
+  `DRT_ANTENNA_REPAIR_DIODE_ONLY: true`、`DRT_ANTENNA_REPAIR_JUMPER_ONLY: false`。`..._DIODE_ONLY` と `..._JUMPER_ONLY` の両方が
+  true だと、実行は GRT-0294 で止まります。
+
+ユーザー領域全体に行を置くとインスタンス(フィルとタップ)が約 87 万になり、Magic のチェックに 28 分以上かかりました。行は必要な
+セルの近くだけに置いてください(残りは `FP_OBSTRUCTIONS` で覆います)。そのラッパーでは、ダイオードだけの修正で Magic の違反が
+44 件(すべてジャンパの位置)から上の 1 件になりました。
+
 タイルは単体でチェックします。チップ上でタイルの外にある配線は数えません。
 
 `examples/make_tt_inverter.py` は、デモのインバータを入れたタイル(`tt_um_undine_inv`: `ua[0]` から `ua[1]` へのインバータ、電源ストライプ、
@@ -123,7 +153,8 @@ GDS のリンクを渡し、プラットフォームの事前チェックに合�
 - 電源リングの外縁 (-43.63, -38.27) から (2963.25, 3557.95) um より外に何もないこと。
 - **ラッパーの縁の XOR:** ユーザー領域の外にあるもの(ピンの突き出しと電源リング)が、Caravel の空ラッパーと同一であること。
   cf-precheck と同じく、ラベルは除き、ピンの図形は描画レイヤーとして扱います。また、左右の met5 と上下の met4 を消してから比べるので、
-  ストラップがリングに入り込んでいてもかまいません。
+  ストラップがリングに入り込んでいてもかまいません。cf-precheck の Magic の消去と同じく、消すメタル上のビアも消えます(左右では via4、上下では
+  via3 と via4)。
 
     Undine は Caravel のファイルを同梱していないので、XOR には参照ファイルが必要です。
     [chipfoundry/caravel](https://github.com/chipfoundry/caravel) から `gds/user_project_wrapper_empty.gds.gz`(またはアナログ用)を

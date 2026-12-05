@@ -213,6 +213,15 @@ unless it is a port. A label the schematic does not have names an inner net. A n
 like `a_0_0#`) keeps its capacitance in mode `rc` too: `extresist` renames its nodes `a_0_0.t0`, `a_0_0.n1`, and its
 capacitance goes to them.
 
+**Diode geometry.** sky130's Magic tech writes a diode's area and perimeter multiplied by 1e12 and 1e6 (`a=area*1E12
+p=perim*1E6`, meant for an extraction in metres), but the extraction is in microns, as the PDK's models read them. A
+`sky130_fd_sc_hd__diode_2` (the antenna diode, 0.4347 um2) would come out as `area=4.347e+11 perim=2.64e+06`, which
+sinks 0.86 mA at 0.9 V reverse in ngspice instead of 0.9 pA. Undine reads those factors from the tech file and divides
+them back out where a value is unphysical (an area above 1 mm2), and the summary's `diode_geometry` counts the devices
+per model. An extraction made before this keeps the wrong values: extract again. The PDK's diode model keeps its series
+resistance (2.26 kOhm on diode_2, on a 0.68 fF junction), a stiff node: if a transient stops with "timestep too small"
+at an antenna diode, a smaller maximum time step gets through.
+
 **Net names.** The extracted subcircuit keeps the schematic's net names, also for nets that have no label. When an
 LVS run of the same layout (the same layout hash) matched the layout's nets to the schematic's, the extraction labels
 each net without a label with its schematic name, at the centre of one of its contacts or vias, on the label layer of
@@ -297,6 +306,7 @@ Magic's own `flatten` disconnects a MIM capacitor from a via4 drawn above it. Th
 - whether the ports match the schematic (missing pins, pins shorted to another pin, extra labels);
 - floating nets: nets with capacitors only, which get 1 TΩ to the substrate so that ngspice finds an operating point;
 - where the inner nets' names come from (`names`), and what a MIM capacitor's top plate shields (`mim_shielding`);
+- the diodes whose area and perimeter were brought back to microns (`diode_geometry`, above);
 - `warning` when the layout's LVS does not match its schematic (the extraction runs anyway, for diagnosis; names
   says why devices keep Magic's names), and `runtime_s`, how long it took.
 

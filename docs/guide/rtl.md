@@ -238,6 +238,8 @@ caravel:
 - Each macro comes from the latest successful run of its flow. The run copies the macro's views into
   `macros/<flow>/` and connects its `vccd1` / `vssd1` to the wrapper's power grid (`power` names other nets).
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.
+  Magic's antenna check counts the metal behind a jumper; a wrapper flow that adds rows can repair with diodes only
+  ([Antenna check](tapeout.md#antenna-check) has the settings).
 
 Undine's own build of a counter macro into the wrapper passes LibreLane's Magic / KLayout DRC and LVS, and the
 **ChipFoundry** target's layout checks (see [Tapeout](tapeout.md)).

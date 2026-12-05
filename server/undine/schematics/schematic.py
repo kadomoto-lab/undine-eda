@@ -521,6 +521,42 @@ def pins_differ(a: list[str], b: list[str]) -> str | None:
 _LVS_PREFIX = {"nmos": "M", "pmos": "M", "npn": "Q", "pnp": "Q", "diode": "D"}
 
 
+_SPICE_TOKEN = re.compile(r"""(?:[^\s{'"]|\{[^}]*\}|'[^']*'|"[^"]*")+""")
+_SPICE_VALUE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?[a-z]*$", re.I)
+
+
+def spice_tokens(line: str) -> list[str]:
+    """A netlist line's tokens; an expression in {} or quotes is one token even when it contains spaces."""
+    return _SPICE_TOKEN.findall(line)
+
+
+def _is_value(x: str) -> bool:
+    return bool(_SPICE_VALUE.match(x)) or x[:1] in "{'\""
+
+
+def element_nodes(t: list[str]) -> int:
+    """How many of a primitive element's tokens (after its name `t[0]`) are nodes. M: 4 (d g s b), J: 3, D, L and
+    every other element: 2. R and C have a third node (a 3-terminal poly resistor's or a MIM cap's bulk: R1 a b VSS
+    sky130_fd_pr__res_xhigh_po_1p41 L=..) only when the two positional tokens after a b are both names, not a value
+    (R1 a b 1k rmod keeps 2). Q: the tokens before the model, 3 or 4 (Q1 c b e [s] model [area])."""
+    kind = t[0][:1].upper()
+    if kind == "M":
+        return 4
+    if kind == "J":
+        return 3
+    if kind not in "RCQ":
+        return 2
+    pos = []
+    for x in t[1:]:
+        if "=" in x:
+            break
+        pos.append(x)
+    if kind == "Q":
+        model = len(pos) - 2 if len(pos) > 4 and _is_value(pos[-1]) else len(pos) - 1
+        return min(4, max(3, model))
+    return 3 if len(pos) >= 4 and not _is_value(pos[2]) and not _is_value(pos[3]) else 2
+
+
 def flatten_spice(text: str, top: str) -> str:
     """Inlines every subcircuit call (x...) below `top`; what a flat layout extraction is compared with."""
     subs: dict[str, tuple[list[str], list[str]]] = {}
@@ -545,7 +581,7 @@ def flatten_spice(text: str, top: str) -> str:
     def expand(name: str, nets: dict[str, str], prefix: str, stack: tuple[str, ...]) -> list[str]:
         out = []
         for ln in subs[name][1]:
-            t = ln.split()
+            t = spice_tokens(ln)
             if t[0][:1].lower() == "x":
                 args = [x for x in t[1:] if "=" not in x]
                 callee = args[-1]
@@ -561,7 +597,7 @@ def flatten_spice(text: str, top: str) -> str:
                 ports = subs[callee][0]
                 out += expand(callee, {p: nets.get(n, f"{prefix}{n}") for p, n in zip(ports, args[:-1])}, f"{prefix}{t[0]}.", stack + (callee,))
                 continue
-            nn = 4 if t[0][:1].upper() == "M" else 3 if t[0][:1].upper() in "QJ" else 2
+            nn = element_nodes(t)       # a 3-terminal resistor's bulk is a node too, renamed like the others
             nodes = [nets.get(n, f"{prefix}{n}") if n != "0" else "0" for n in t[1:1 + nn]]
             out.append(" ".join([f"{t[0]}.{prefix[:-1]}" if prefix else t[0], *nodes, *t[1 + nn:]]))   # the first letter keeps the element type
         return out

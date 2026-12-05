@@ -339,7 +339,8 @@ def start_antenna(jobs: Jobs, project_path: Path, pdk: Pdk, layout: kdb.Layout, 
         (job.path / "nets.tcl").write_text(_NETS_TCL.format(cell=cell, maskhints=mh))
         argv = [exe, "-dnull", "-noconsole", "-rcfile", str(rc)]
         steps = [([*argv, "antenna.tcl"], _env(pdk)), ([*argv, "nets.tcl"], _env(pdk))]
-        threading.Thread(target=_run_seq, args=(jobs, job, steps, lambda j: {"summary": antenna_summary(j.path)},
+        threading.Thread(target=_run_seq, args=(jobs, job, steps,
+                                                lambda j: {"summary": antenna_summary(j.path, pdk.profile)},
                                                 "nets.tsv"), daemon=True).start()
     return job
 
@@ -378,19 +379,127 @@ def _num(v: float | None) -> str:
     return "?" if v is None else f"{v:g}"
 
 
-def antenna_summary(path: Path) -> dict:
+# Magic's planes in an antenna violation -> the stack's conductor (profile layer name) etched at that step
+_PLANES = {"poly": "poly", "locali": "li1", **{f"metal{i}": f"met{i}" for i in range(1, 10)}}
+LATER_LAYER = ("not connected to the gate through {plane} and the layers below it: the reported metal reaches the gate "
+               "only through a higher layer, so it is not on the gate while {plane} is etched; Magic counts it, a "
+               "process-order check (OpenROAD's, which LibreLane's antenna step and repair follow) does not")
+
+
+class _Stage:
+    """The nets of `cell` at one step of the process: the stack's conductors up to `top` and the cuts between them only
+    (a via to a higher layer does not exist yet), extracted hierarchically."""
+
+    def __init__(self, layout: kdb.Layout, cell: kdb.Cell, profile, top: str):
+        st = profile.stack
+        order = [c.name for c in st.conductors]
+        up = order[:order.index(top) + 1]
+        cuts = [c for c in st.cuts if c.below in up and c.above in up]
+        self.l2n = l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, cell, []))
+        self.reg = {}
+        for n in dict.fromkeys([*up, *(c.name for c in cuts)]):
+            ld = profile.layers.get(n)
+            li = layout.find_layer(*ld) if ld else None
+            self.reg[n] = l2n.make_layer(li, n) if li is not None else l2n.make_layer(n)
+            l2n.connect(self.reg[n])
+        for c in cuts:
+            l2n.connect(self.reg[c.name], self.reg[c.below])
+            l2n.connect(self.reg[c.name], self.reg[c.above])
+        l2n.extract_netlist()
+        self.um = layout.dbu
+
+    def net(self, layer: str, box: list[float]):
+        """The net at the centre of `box` (um) on `layer`, lifted through its pins as far up as they reach, or None where
+        there is no shape: (subcircuit path, net, whether the net is one of several outer nets joined only inside a
+        sub-cell, which then compares unequal although it is connected)."""
+        path: list = []
+        net = self.l2n.probe_net(self.reg[layer], kdb.DPoint((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), path)
+        joined = False
+        while net is not None and path:
+            outers = [o for p in net.each_pin() if (o := path[-1].net_for_pin(p.pin_id())) is not None]
+            if not outers:
+                break
+            joined |= len({(o.circuit().name, o.cluster_id) for o in outers}) > 1
+            net, path = outers[0], path[:-1]
+        return None if net is None else (tuple(sc.id() for sc in path), net, joined)
+
+    @staticmethod
+    def key(found) -> tuple | None:
+        return None if found is None else (found[0], found[1].circuit().name, found[1].cluster_id)
+
+    def length(self, found, layer: str) -> float:
+        """The perimeter (um) of the net's shapes on `layer`, those of its subcircuits included."""
+        return self.l2n.shapes_of_net(found[1], self.reg[layer], True).merged().perimeter() * self.um
+
+
+def process_order(layout: kdb.Layout, cell: kdb.Cell, profile, violations: list[dict]) -> None:
+    """For each violation (antenna_violations, in um), what of its plane's metal is on the gate while that plane is
+    etched: the conductors up to it and the cuts between them only (a via to a higher layer does not exist yet). Sets
+    v["process_order"] = {"antenna_rect": "connected" | "not_connected" (LATER_LAYER) | "unknown" (a net joined to
+    others only inside a sub-cell, which a hierarchical comparison cannot settle), "on_gate_um": the perimeter of the
+    plane's metal on the gate at that step, "on_net_um": that of the whole net's on the plane}; left out when it cannot
+    tell (no stack, a plane or a point it cannot place). "connected" means only that the reported rectangle is on the
+    gate: a small on_gate_um / on_net_um share still says most of the plane's metal is not. Magic's antennacheck counts metal that reaches the gate
+    only through a higher layer (a router's layer change, an antenna jumper), so its ratio then includes metal that a
+    process-order check leaves out. This does not compute the ratio again: a finding stays a finding."""
+    st = profile.stack if profile is not None else None
+    if st is None or not violations:
+        return
+    order = [c.name for c in st.conductors]
+    plans: dict[str, list[dict]] = {}
+    for v in violations:
+        if v.get("gate") and v.get("antenna") and _PLANES.get(v.get("plane") or "") in order:
+            plans.setdefault(_PLANES[v["plane"]], []).append(v)
+    full = _Stage(layout, cell, profile, order[-1]) if plans else None
+    for top, vs in plans.items():
+        stage = _Stage(layout, cell, profile, top)
+        for v in vs:
+            g, a, n = stage.net(st.poly, v["gate"]), stage.net(top, v["antenna"]), full.net(top, v["antenna"])
+            if g is None or a is None or n is None:
+                continue
+            same = stage.key(g) == stage.key(a)
+            v["process_order"] = {"antenna_rect": "connected" if same else "unknown" if g[2] or a[2] else "not_connected",
+                                  "on_gate_um": round(stage.length(g, top), 2), "on_net_um": round(full.length(n, top), 2)}
+
+
+PROCESS_ORDER_MAX_BYTES = 1 << 30      # one KLayout extraction per violated plane, plus one: about a minute on a 110 MB
+                                       # Caravel wrapper; a larger GDS gets the findings without the evidence
+
+
+def antenna_summary(path: Path, profile=None) -> dict:
     """The summary of a Magic antenna job (its folder): the violations, worst ratio first, and the DRC
     summary of the result.tsv it writes (one rule per violation, its marker on the gate). Raises when antennacheck
-    did not finish: no result is not a pass."""
+    did not finish: no result is not a pass. With the PDK's `profile`, each violation says whether its antenna
+    rectangle is on the gate in the process order (process_order)."""
     log = (path / "log.txt").read_text(errors="replace")
     if "ANTENNA_DONE" not in log or "antennacheck finished" not in log:
         raise RuntimeError("Magic's antennacheck did not finish (see the job's log)")
     found = antenna_violations(log, (path / "nets.tsv").read_text(errors="replace"))
     found.sort(key=lambda v: -(v["ratio"] or 0))
+    extra: dict = {}
+    gds = path / "input.gds"
+    if found and profile is not None and gds.is_file() and gds.stat().st_size > PROCESS_ORDER_MAX_BYTES:
+        extra["process_order_skipped"] = (f"input.gds is {gds.stat().st_size / 2**20:.0f} MiB, above "
+                                          f"{PROCESS_ORDER_MAX_BYTES / 2**20:.0f} MiB: no process-order evidence")
+    elif found and profile is not None and gds.is_file():
+        try:
+            ly = kdb.Layout()
+            ly.read(str(path / "input.gds"))
+            process_order(ly, ly.top_cell(), profile, found)
+        except Exception as e:                     # the violations stand without it
+            extra["process_order_error"] = f"{type(e).__name__}: {e}"
+        if (later := sum((v.get("process_order") or {}).get("antenna_rect") == "not_connected" for v in found)):
+            extra["process_order"] = {
+                "not_connected": later, "checked": sum("process_order" in v for v in found),
+                "why": LATER_LAYER.format(plane="its plane") + ". Each such finding still counts: confirm with "
+                       "OpenROAD's antenna check of the same layout (a LibreLane run's antenna report) before you waive it "
+                       "with that evidence, or route the wire so that no higher layer joins it to the gate"}
     with open(path / "result.tsv", "w") as f:
         for v in found:
             box = v["gate"] or v["antenna"] or [0, 0, 0, 0]
             why = (f"{v['net'] or 'unnamed net'} into {v['instance'] or 'a gate'}: antenna ratio {_num(v['ratio'])} "
                    f"> {_num(v['limit'])} on {v['plane']} (antenna.{v['plane']})")
+            if (v.get("process_order") or {}).get("antenna_rect") == "not_connected":
+                why += "; " + LATER_LAYER.format(plane=v["plane"])
             f.write("\t".join([why, *map(str, box)]) + "\n")
-    return {**drc_summary(path / "result.tsv"), "total": len(found), "violations": found}
+    return {**drc_summary(path / "result.tsv"), "total": len(found), "violations": found, **extra}

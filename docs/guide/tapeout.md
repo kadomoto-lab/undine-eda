@@ -76,6 +76,37 @@ DRC results show one marker per violation, on the gate, and `report.json` has th
 the `Magic antenna` entry in `signoff`. To fix one, put a diode on the net next to the gate (or a larger one, or
 several), or change layer near the gate, so that the long run is on a layer above the one that reaches the gate.
 
+**Metal that reaches the gate only through a higher layer.** Magic's `antennacheck` also counts such metal: a long met3
+wire that joins the gate's net only through a met4 hop (a router's layer change, or a jumper of the router's antenna
+repair) is not on the gate while met3 is etched. A check in the process order (OpenROAD's, which LibreLane's antenna
+report and repair use) leaves it out; Magic's ratio includes it. Undine says which findings these are. Each violation
+has `process_order`: `antenna_rect` is `not_connected` when the antenna rectangle Magic reports is not connected to the
+gate through its plane and the layers below it (else `connected`), `on_gate_um` the perimeter of that plane's metal on
+the gate at that step, and `on_net_um` that of the whole net's metal on the plane (`unknown` when a net is joined to
+another only inside a sub-cell, which this comparison cannot settle). `connected` only means that the reported
+rectangle is on the gate: a small share of `on_gate_um` in `on_net_um` says most of the plane's metal still is not, and
+is the number worth reading. The summary counts the `not_connected` ones and their DRC markers say so. This takes one
+KLayout extraction per violated plane, about a minute on a Caravel wrapper; above a 1 GiB GDS it is skipped
+(`process_order_skipped`) and the findings stand without it. Such a finding still counts, and the check stays failed: confirm it
+with OpenROAD's antenna check of the same layout (the LibreLane run's `antenna__violating__nets` and antenna report),
+then waive it with that evidence or route the wire again. On a Caravel wrapper, one finding (met3, ratio 2157.6) had
+2.2 um of met3 on the gate at that step out of 21,784 um on the net; OpenROAD reported 0 violations.
+
+**LibreLane's antenna repair.** Undine sets `DRT_ANTENNA_REPAIR_JUMPER_ONLY: true` for a Caravel wrapper, which has no
+rows for diode cells, so detailed routing repairs antennas with jumpers only. Jumpers satisfy OpenROAD's check but are
+the metal behind a higher layer that Magic counts. The Caravel template's wrapper config turns antenna repair and the
+rows off (`RUN_ANTENNA_REPAIR`, `RUN_TAP_ENDCAP_INSERTION`, `FP_PDN_ENABLE_RAILS` and `RUN_FILL_INSERTION` all false),
+and Undine passes those through. A wrapper flow that repairs with diodes only sets all of these in its `variables`:
+- the rows for the diode cells: `RUN_TAP_ENDCAP_INSERTION: true`, `FP_PDN_ENABLE_RAILS: true` (the cells' supplies),
+  `RUN_FILL_INSERTION: true`, with `DECAP_CELLS` and `FILL_CELLS`;
+- the repair: `RUN_ANTENNA_REPAIR: true` (without it global routing never repairs), `GRT_ANTENNA_REPAIR_DIODE_ONLY:
+  true`, `DRT_ANTENNA_REPAIR_DIODE_ONLY: true` and `DRT_ANTENNA_REPAIR_JUMPER_ONLY: false`. Both `..._DIODE_ONLY` and
+  `..._JUMPER_ONLY` true stop the run with GRT-0294.
+
+Rows over the whole user area made about 870k instances (fillers and taps), and Magic's checks then took longer than
+28 minutes; keep the rows near the cells that need them (`FP_OBSTRUCTIONS` over the rest). On that wrapper, diode-only
+repair took Magic's findings from 44 (all at jumpers) to the one above.
+
 The tile is checked on its own: the wires outside it, on the chip, are not counted.
 
 `examples/make_tt_inverter.py` builds a tile around the demo inverter (`tt_um_undine_inv`: inverter from `ua[0]` to `ua[1]`,
@@ -129,7 +160,9 @@ The layout is the user project wrapper of Caravel on sky130A or sky130B. Choose 
 - Nothing lies beyond the outer edge of the power rings, (-43.63, -38.27) to (2963.25, 3557.95) um.
 - **XOR of the wrapper's edge:** what lies outside the user area (the pin stubs and the power rings) must be identical to
   Caravel's empty wrapper. As in cf-precheck, Undine leaves out labels and treats pin shapes as their drawn layer. It
-  also erases met5 on the left and right and met4 at the top and bottom, so straps may run into the rings.
+  also erases met5 on the left and right and met4 at the top and bottom, so straps may run into the rings. Like
+  Magic's erase in cf-precheck, that takes the vias on the erased metal too: via4 at the sides, via3 and via4 at the
+  top and bottom.
 
     Undine does not ship Caravel's files, so the XOR needs one. Download
     `gds/user_project_wrapper_empty.gds.gz` (or the analog one) from

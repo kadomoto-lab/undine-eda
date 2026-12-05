@@ -562,8 +562,7 @@ def _port_requirements(flow: dict, ports: list[str], model: dict | None, power: 
         if p in power:
             continue
         if p not in sides or not (sides[p][0] or {}).get("side"):
-            need.append({"entry": f"ports.{p}", "message": f"the side of port {p} (or auto to let LibreLane place it; "
-                         "in the flow's ports when the top's intent is not yours to edit)"})
+            need.append({"entry": f"ports.{p}", "message": f"the side of port {p} (or auto to let LibreLane place it)"})
     for p in flow.get("ports") or {}:
         if p not in ports:
             need.append({"entry": f"flow.ports.{p}", "message": f"{top['cell']} has no port {p} (the flow's ports)"})

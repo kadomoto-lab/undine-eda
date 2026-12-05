@@ -58,7 +58,7 @@ def test_flow_requirements_and_derived_inputs():
     assert librelane.list_flows(path)[0]["name"] == "counter"
     missing = [m["message"] for m in librelane.requirements(flow, lib, None)]
     assert "the clock port (or none for a combinational design)" in missing
-    assert any(m.startswith("the side of port q (or auto to let LibreLane place it") for m in missing)
+    assert "the side of port q (or auto to let LibreLane place it)" in missing
     flow = librelane.save_flow(path, "counter", {**flow, "clock": {"port": "clk", "period_ns": 20}})
     ed = srv.intent_editor("p", "l", "counter")
     for port, side in (("clk", "W"), ("rst", "W"), ("q", "E")):

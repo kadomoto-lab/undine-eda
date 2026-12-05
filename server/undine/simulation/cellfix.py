@@ -75,7 +75,7 @@ def corrected(path: Path) -> tuple[Path, list[str]] | None:
         st = path.stat()
     except OSError:
         return None
-    key = (str(path), st.st_mtime_ns, st.st_size)
+    key = (str(path), st.st_mtime_ns, st.st_size, str(cache_dir()))
     with _LOCK:
         if key in _SEEN:
             hit = _SEEN[key]

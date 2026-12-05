@@ -112,4 +112,5 @@ writer's runs are. Do not `open_changeset id=...` a changeset you only verify.
 | Specs, sweeps, corners, sizing against the intent | [specs.md](references/specs.md) |
 | RTL, Verilator and LibreLane | [rtl.md](references/rtl.md) |
 | Long simulations and LibreLane runs: planning them so the job finishes sooner | [long-jobs.md](references/long-jobs.md) |
+| A Tiny Tapeout tile: frame, pins, power, ties, antenna diodes, floorplan and connectivity checks | [tapeout.md](references/tapeout.md) |
 | Dependencies and packages: search the indexes, propose a dependency, wait for a person's fetch | [dependencies.md](references/dependencies.md) |

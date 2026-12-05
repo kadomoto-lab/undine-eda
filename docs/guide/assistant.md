@@ -98,7 +98,7 @@ reviews and applies it. Layout tools (coordinates in µm, snapped to 5 nm): `get
 `query_shapes`, `sync_layout` (create the layout view; swap in the PCell that matches changed schematic parameters, in
 place; place missing devices, a PDK standard cell such as `sky130_fd_sc_hd__inv_1` from the PDK's GDS), `place_pcell`,
 `place_array`, `add_box`, `add_path`, `add_label`, `move_instance`, `swap_instances`, `delete_instances`, `delete_shapes`,
-`delete_unused_cells`, `delete_cell`, `restore_changeset`, and for assembling a block, `create_library`, `place_cell` and `import_layout` (below). Drawing on the PDK's stack (sky130, GF180MCU and IHP SG13G2; taps and rings on sky130): `route` (a wire on one layer between two ends,
+`delete_unused_cells`, `delete_cell`, `restore_changeset`, and for assembling a block, `create_library`, `place_cell` and `import_layout` (below), and for a Tiny Tapeout tile `tt_frame`, `tt_connect_pin`, `tt_power`, `tt_tie_row`, `tt_antenna_diode`, `tt_floorplan` and `tt_connectivity` ([Assembling a tile](tapeout.md#assembling-a-tile)). Drawing on the PDK's stack (sky130, GF180MCU and IHP SG13G2; taps and rings on sky130): `route` (a wire on one layer between two ends,
 points, device terminals such as `"XMS:S"` (or one piece's, `"child@x,y:S"`) or nets by name, with via stacks where
 an end is on another layer; the first way, straight, L, Z or round what is in the way, that touches no other net and
 keeps the spacings, never poly over a diffusion; every point and bend on the 5 nm grid; a via's pads laid along the

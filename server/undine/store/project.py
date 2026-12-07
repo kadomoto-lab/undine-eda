@@ -656,13 +656,32 @@ class ProjectStore:
         return prj
 
 
-def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = ()) -> list[str]:
+def stdcell_copies(layout: kdb.Layout, pdk, prefixed: bool = False) -> set[str]:
+    """The cells of a library's layout that are copies of the PDK's standard cells: under their PDK names, or under
+    the prefix LibreLane's stream-out gives each macro's cells (Profile.stdcell_base: SB_sky130_fd_sc_hd__inv_2);
+    `prefixed`: those under a prefix only."""
+    prof = getattr(pdk, "profile", None)
+    if prof is None or not prof.stdcells:
+        return set()
+    return {c.name for c in layout.each_cell() if not c.is_ghost_cell() and (b := prof.stdcell_base(c.name))
+            and not (prefixed and b == c.name)}
+
+
+def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (), pdk=None, prune: bool = False,
+                  report: dict | None = None) -> list[str]:
     """Imports a GDS/OASIS file into the library's layout and writes the cells that changed; returns the cells added.
     A cell the library has with the same content stays as it is; one it has with other content is refused (CellClash,
     nothing imported), as LayoutDB.import_cells refuses it, unless `replace` names it (True: all): then it becomes the
     file's cell. KLayout's own read would add the file's shapes and instances to the cell of the same name, two
     layouts on top of each other. Replacing a cell changes only that cell: the cells its old version placed stay in the
-    library (each is a design cell of its own), also those the file's version no longer places."""
+    library (each is a design cell of its own), also those the file's version no longer places.
+
+    With the project's `pdk`, `report` gets {"stdcell_copies": [the cells added that are copies of the PDK's standard
+    cells (stdcell_copies; a LibreLane GDS with macros brings each macro's set under its own prefix)], "unplaced":
+    [the library's prefixed standard-cell copies that no cell places after the import: an earlier run's set, which a
+    replaced macro no longer places; a cell under the PDK's own name is never listed], "pruned": [...]}. `prune`
+    deletes those unplaced copies, only layout-only ones (a folder with nothing but the layout) and none the file has
+    as a top cell."""
     from undine.layouts.layout import CellClash, _content
     if lib.readonly or lib.layout_file:
         raise ValueError("library is read-only")
@@ -684,5 +703,20 @@ def import_layout(lib: Library, src: Path, replace: bool | list[str] | tuple = (
         if not c.is_ghost_cell() and (have := ly.cell(c.name)) is not None and not have.is_ghost_cell():
             have.clear()
     ly.read(str(src))
+    added = sorted(set(layoutstore.snapshot(ly)) - set(saved))
+    copies = stdcell_copies(ly, pdk)
+    tops = {c.name for c in other.top_cells()}
+    unplaced = sorted(n for n in stdcell_copies(ly, pdk, prefixed=True)
+                      if n not in tops and not any(True for _ in ly.cell(n).each_parent_cell()))
+
+    def layout_only(n: str) -> bool:
+        d = layoutstore.cell_path(lib.path, n).parent
+        return not d.is_dir() or {p.name for p in d.iterdir()} <= {layoutstore.file_name(n)}
+    pruned = [n for n in unplaced if prune and layout_only(n)]
+    for n in pruned:
+        ly.delete_cell(ly.cell(n).cell_index())
     layoutstore.write(lib.path, ly, saved)
-    return sorted(set(layoutstore.snapshot(ly)) - set(saved))
+    if report is not None:
+        report.update(stdcell_copies=[n for n in added if n in copies], pruned=pruned,
+                      unplaced=[n for n in unplaced if n not in pruned])
+    return [n for n in added if n not in pruned]

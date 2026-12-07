@@ -791,6 +791,9 @@ def main() -> None:
     i.add_argument("--replace", action="append", default=[], metavar="CELL",
                    help="a cell the library has with other content that becomes the file's (repeatable); without it "
                         "such a cell is refused and nothing is imported")
+    i.add_argument("--prune", action="store_true",
+                   help="delete the prefixed copies of the PDK's standard cells (an earlier LibreLane run's set) that no "
+                        "cell places after the import; cells under the PDK's own names stay")
     lb = sub.add_parser("lib", help="library dependencies and undine.lock").add_subparsers(dest="lib_cmd", required=True)
     for name in ("add", "update", "remove", "sync", "lock", "status", "trust"):
         x = lb.add_parser(name)
@@ -961,10 +964,17 @@ def main() -> None:
         lib = libs[args.lib] if args.lib in libs else prj.create_library(args.lib)
         from undine.layouts.layout import CellClash
         try:
-            cells = import_layout(lib, args.file, args.replace)
+            rep: dict = {}
+            cells = import_layout(lib, args.file, args.replace, prj.pdk, args.prune, rep)
         except CellClash as e:
             raise SystemExit(f"{e}: nothing was imported; --replace CELL replaces one with the file's")
-        print(f"imported {len(cells)} cells into {args.project}/{args.lib}")
+        print(f"imported {len(cells)} cells into {args.project}/{args.lib}"
+              + (f" ({len(rep['stdcell_copies'])} of them copies of standard cells)" if rep.get("stdcell_copies") else ""))
+        if rep.get("pruned"):
+            print(f"deleted {len(rep['pruned'])} standard-cell copies no cell places")
+        if rep.get("unplaced"):
+            print(f"{len(rep['unplaced'])} standard-cell copies no cell places (--prune deletes them): "
+                  + ", ".join(rep["unplaced"][:5]) + (" ..." if len(rep["unplaced"]) > 5 else ""))
     elif args.cmd == "lib":
         raise SystemExit(lib_command(store.get(args.project), args))
     elif args.cmd == "pkg":

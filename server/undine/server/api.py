@@ -222,6 +222,8 @@ class Server:
         self.stopping = threading.Event()
         self.stop_jobs = False      # `undine serve --stop-jobs`: its simulations end with it (they do not go on)
         self.netlist_shas: dict[tuple, tuple[list, str]] = {}
+        self.run_netlists: dict[tuple, str] = {}        # run_netlist's references, by the netlist files' times
+        self.cell_shas: dict[tuple, str | None] = {}     # layout_cell_sha, by the library layout's version
         self.lock = threading.RLock()
         self.changeset_lock = threading.RLock()
         self.screens: dict[str, float] = {}     # project -> when a visible Undine screen last asked who is writing
@@ -459,11 +461,67 @@ class Server:
         self.netlist_shas[k] = (fp, sha)
         return sha
 
+    def layout_cell_sha(self, project: str, lib: str, cell: str) -> str | None:
+        """librelane.top_sha of a library cell as it is now (librelane.run_top_sha: which run's GDS it is)."""
+        db = self.db(project, lib)
+        with db.lock:
+            key = (project, lib, cell, id(db), db.version)
+            if key not in self.cell_shas:
+                c = db.layout.cell(cell)
+                if len(self.cell_shas) > 16:
+                    self.cell_shas.clear()
+                self.cell_shas[key] = librelane.top_sha(db.layout, c) if c is not None else None
+            return self.cell_shas[key]
+
+    def cell_run(self, project: str, lib: str, cell: str, job: str | None = None) -> Path | None:
+        """librelane.cell_run of a library cell: job `job`, else the newest successful run whose GDS is the layout's,
+        else the newest."""
+        return librelane.cell_run(self.project(project).path, lib, cell, job,
+                                  None if job else self.layout_cell_sha(project, lib, cell))
+
+    def run_netlist(self, prj, lib: str, cell: str, job: str | None = None) -> tuple[str, Path]:
+        """The Netgen reference of layout cell `lib/cell` from a LibreLane run's powered netlists (cell_run: job `job`,
+        else the run of the layout): gatelevel.powered_spice with the PDK's standard cells (stdcells.netgen_reference:
+        their SPICE, the physical cells left out). Kept while the netlist files are the same (a wrapper's netlists hold
+        hundreds of thousands of cells). KeyError when there is no such run."""
+        run = self.cell_run(prj.path.name, lib, cell, job)
+        if run is None:
+            raise KeyError(f"no schematic {lib}/{cell} and no finished LibreLane run of it: LVS needs a reference netlist")
+        files = librelane.powered_netlists(run)
+        key = (prj.pdk.id if prj.pdk else None, cell, tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files))
+        with self.lock:
+            hit = self.run_netlists.get(key)
+        if hit is None:
+            text, info = gatelevel.powered_spice([f.read_text(errors="replace") for f in files], cell,
+                                                 lambda c: stdcells.pins(prj.pdk, c))
+            note = "".join(f"* {m}: ports {a} and {b} are one net; {a} is left out\n"
+                           for m, sh in info.get("shorted_ports", {}).items() for a, b in sh.items())
+            text, _ = stdcells.netgen_reference(f"* {lib}/{cell} from the powered netlists of LibreLane run {run.name}\n"
+                                                + note + text, prj.pdk)
+            hit = text
+            with self.lock:
+                if len(self.run_netlists) > 4:
+                    self.run_netlists.clear()
+                self.run_netlists[key] = hit
+        return hit, run
+
+    def run_netlist_sha(self, project: str, lib: str, cell: str, job: str) -> str:
+        return provenance.text_sha(self.run_netlist(self.project(project), lib, cell, job)[0])
+
     def _lvs_reference(self, prj, lib: str, cell: str, schematic_cell: str | None, schematic_file: str | None,
                        mode: str, flat: bool = False, instances: dict | None = None,
-                       stdcell_info: dict | None = None, result_out: list | None = None) -> tuple[str, str, dict]:
+                       stdcell_info: dict | None = None, result_out: list | None = None,
+                       librelane_run: str | None = None) -> tuple[str, str, dict]:
         """(netlist text, label, design entry) of what LVS compares against; `instances`, `result_out`:
-        reference_netlist's (a netlist file given by path has no result)."""
+        reference_netlist's (a netlist file given by path has no result). `librelane_run`: the powered netlists of
+        that LibreLane run (run_netlist; Magic + Netgen only), for a cell hardened from RTL that has no schematic."""
+        if librelane_run:
+            if mode != "netgen":
+                raise ValueError("a LibreLane run's netlist is a reference of Magic + Netgen LVS only")
+            text, run = self.run_netlist(prj, lib, cell, librelane_run)
+            other = librelane.run_top_sha(run, cell) != self.layout_cell_sha(prj.path.name, lib, cell)
+            return text, f"LibreLane run {run.name}" + (" (its GDS is not this layout)" if other else ""), {
+                "view": "librelane-netlist", "lib": lib, "cell": cell, "job": run.name, "sha": provenance.text_sha(text)}
         if schematic_file:
             src = Path(schematic_file).expanduser().resolve()
             if not any(src.is_relative_to(r) for r in self.import_roots):
@@ -568,11 +626,11 @@ class Server:
             gate=self._paths_gate(prj, result), result=result)
 
     def prepare_netgen_lvs(self, project: str, lib: str, cell: str, schematic_cell: str | None = None,
-                           schematic_file: str | None = None) -> "Run":
+                           schematic_file: str | None = None, librelane_run: str | None = None) -> "Run":
         prj = self._pdk_of(project)
         result: list = []
         sch, label, ref = self._lvs_reference(prj, lib, cell, schematic_cell, schematic_file, "netgen",
-                                              result_out=result)
+                                              result_out=result, librelane_run=librelane_run)
         db = self.db(project, lib)
         inp = provenance.inputs([provenance.layout_entry(db, lib, cell), ref], prj.pdk, ["magic", "netgen"])
         return self._run(project, "lvs", "netgen", lib, cell, None, inp, lambda db, meta: magicflow.start_lvs(
@@ -703,8 +761,8 @@ class Server:
         return self.prepare_lvs(project, lib, cell, deck, options, schematic_cell, schematic_file).launch()
 
     def start_netgen_lvs(self, project: str, lib: str, cell: str, schematic_cell: str | None = None,
-                         schematic_file: str | None = None):
-        return self.prepare_netgen_lvs(project, lib, cell, schematic_cell, schematic_file).launch()
+                         schematic_file: str | None = None, librelane_run: str | None = None):
+        return self.prepare_netgen_lvs(project, lib, cell, schematic_cell, schematic_file, librelane_run).launch()
 
     def start_symbol_check(self, project: str, lib: str, cell: str):
         check_name(cell)
@@ -1028,8 +1086,14 @@ class Server:
                 add("KLayout LVS", lambda: self.prepare_lvs(project, lib, cell, options=lvs_opts))
             if d["magic"] and d["netgen"]:
                 add("Magic + Netgen LVS", lambda: self.prepare_netgen_lvs(project, lib, cell))
+        elif (run := self.cell_run(project, lib, cell)) is not None:
+            # hardened from RTL (a Caravel wrapper): Magic + Netgen against the run's powered netlists, as cf-precheck
+            # compares the layout with verilog/gl
+            if d["magic"] and d["netgen"]:
+                add("Magic + Netgen LVS", lambda: self.prepare_netgen_lvs(project, lib, cell, librelane_run=run.name))
         else:
-            out.append(("LVS", KeyError(f"no schematic {lib}/{cell}: LVS needs a reference netlist")))
+            out.append(("LVS", KeyError(f"no schematic {lib}/{cell} and no finished LibreLane run of it: LVS needs a "
+                                        "reference netlist")))
         return out
 
     def signoff(self, project: str, lib: str, cell: str, target: str | None = None) -> list[dict]:
@@ -1787,10 +1851,12 @@ class ImportReq(BaseModel):
     path: str
     view: Literal["schematic", "symbol", "layout"] = "layout"
     replace: bool | list[str] = []          # layout: the cells the library has that become the file's (True: all)
+    prune: bool = False                     # layout: delete the standard-cell copies no cell places any more
 
 
 class ImportGdsReq(BaseModel):
     replace: bool | list[str] = []          # as ImportReq's
+    prune: bool = False
 
 
 class SelectReq(BaseModel):
@@ -2022,6 +2088,7 @@ class VerifyReq(BaseModel):
     options: dict = {}
     schematic_cell: str | None = None     # LVS against this schematic (default: same name)
     schematic_file: str | None = None     # ... or a SPICE file on the server
+    librelane_run: str | None = None      # ... or the powered netlists of this LibreLane run (Magic + Netgen only)
 
 
 class PcellReq(BaseModel):
@@ -3086,6 +3153,19 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
         except Exception as e:
             raise _err(e)
 
+    def _copies_report(rep: dict) -> dict:
+        """What a layout import says about standard-cell copies (import_layout's report): how many it added (a
+        LibreLane GDS brings each macro's under its own prefix), those nothing places any more, those it pruned."""
+        out = {"stdcell_copies": len(rep["stdcell_copies"])} if rep.get("stdcell_copies") else {}
+        if rep.get("unplaced"):
+            out["unplaced_stdcell_copies"] = rep["unplaced"][:50]
+            out["unplaced_count"] = len(rep["unplaced"])
+            out["note"] = ("standard-cell copies no cell places any more (an earlier run's set, for example): import "
+                           "with prune: true to delete them")
+        if rep.get("pruned"):
+            out["pruned"] = len(rep["pruned"])
+        return out
+
     @app.post("/api/p/{project}/l/{lib}/import")
     @schematic_write
     def import_file(project: str, lib: str, req: ImportReq, x_undine_actor: str = Header("user")):
@@ -3124,10 +3204,11 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             with db.lock:
                 if db.dirty:
                     raise ValueError("Save the library's layout edits before importing a layout")
-                added = import_layout(library, src, req.replace)
+                rep: dict = {}
+                added = import_layout(library, src, req.replace, srv.project(project).pdk, req.prune, rep)
                 with srv.lock:
                     srv.dbs.pop((project, lib), None)
-            return {"new_cells": added, "view": req.view}
+            return {"new_cells": added, "view": req.view, **_copies_report(rep)}
         except Exception as e:
             raise _err(e)
 
@@ -3338,10 +3419,12 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             with db.lock:
                 if db.dirty:
                     raise ValueError("Save the library's layout edits before importing a layout")
-                added = import_layout(library, j.path / res["gds"], req.replace if req else ())
+                rep: dict = {}
+                added = import_layout(library, j.path / res["gds"], req.replace if req else (), prj.pdk,
+                                      bool(req and req.prune), rep)
                 with srv.lock:
                     srv.dbs.pop((project, st["lib"]), None)
-            return {"new_cells": added, "top": st["cell"]}
+            return {"new_cells": added, "top": st["cell"], **_copies_report(rep)}
         except Exception as e:
             raise _err(e)
 
@@ -3760,7 +3843,8 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
     @app.post("/api/p/{project}/netgen-lvs")
     def start_netgen_lvs(project: str, req: VerifyReq):
         try:
-            return srv.start_netgen_lvs(project, req.lib, req.cell, req.schematic_cell, req.schematic_file).status()
+            return srv.start_netgen_lvs(project, req.lib, req.cell, req.schematic_cell, req.schematic_file,
+                                        req.librelane_run).status()
         except Exception as e:
             raise _err(e)
 
@@ -4425,6 +4509,36 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             raise KeyError(f"no file {src}")
         return src
 
+    def _server_path(raw: str, what: str, directory: bool = False) -> Path:
+        """A path a request names on the server, in a directory the server may read (--import-root)."""
+        src = Path(raw).expanduser().resolve()
+        if not any(src.is_relative_to(r) for r in srv.import_roots):
+            raise PermissionError(f"{src} is outside the allowed directories")
+        if not (src.is_dir() if directory else src.is_file()):
+            raise KeyError(f"no {'directory' if directory else 'file'} {src} ({what})")
+        return src
+
+    def _caravel_tree(prj, lib: str, cell: str, params: dict) -> dict | None:
+        """The repository tree a ChipFoundry export writes (checks/caravel.py), when `template` names a
+        caravel_user_project checkout: the wrapper's LibreLane run (`run`, else the newest finished one of lib/cell),
+        user_defines.v and the directories of your own tests (`dv`, separated by commas)."""
+        raw = str(params.get("template") or "").strip()
+        if not raw:
+            return None
+        template = _server_path(raw, "template: a caravel_user_project checkout", directory=True)
+        if not (template / "openlane" / "user_project_wrapper").is_dir():
+            raise ValueError(f"{template} is no caravel_user_project checkout (no openlane/user_project_wrapper)")
+        run = srv.cell_run(prj.path.name, lib, cell, str(params.get("run") or "").strip() or None)
+        if run is None:
+            raise ValueError(f"the repository tree takes the views from the LibreLane run of {lib}/{cell}, and it has "
+                             "no finished run: run its flow, or export without template")
+        ud = str(params.get("user_defines") or "").strip()
+        dv = params.get("dv") or []
+        dv = [x.strip() for x in dv.split(",")] if isinstance(dv, str) else [str(x) for x in dv]
+        return {"template": template, "run": run, "project_path": prj.path,
+                "user_defines": _server_path(ud, "user_defines") if ud else None,
+                "dv": [_server_path(x, "dv", directory=True) for x in dv if x]}
+
     @app.get("/api/tapeout/targets")
     def tapeout_targets():
         return tapeout.targets()
@@ -4498,6 +4612,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
             prj = srv.project(project)
             db = srv.db(project, lib)
             golden = _golden(req.params)
+            tree = _caravel_tree(prj, lib, cell, req.params) if req.target == "chipfoundry-caravel" else None
             with db.lock:
                 failing = [c["title"] + (f" ({c['detail']})" if c.get("detail") else "") for c in tapeout.run_checks(db.layout, cell, prj.pdk, req.target, req.params, golden) if c["status"] == "fail"]
                 if failing and not req.params.get("allow_fail"):
@@ -4506,7 +4621,7 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
                                             llm_context.revision(srv, project, lib, cell),
                                             {"layout": provenance.layout_entry(db, lib, cell),
                                              "signoff": srv.signoff(project, lib, cell, req.target)}, golden,
-                                            vendor=lambda d: vendor.vendor(prj, d, offline=True))
+                                            vendor=lambda d: vendor.vendor(prj, d, offline=True), caravel_tree=tree)
             return {k: v for k, v in res.items() if k != "report"} | {"target": req.target}
         except Exception as e:
             raise _err(e)

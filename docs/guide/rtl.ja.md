@@ -257,6 +257,13 @@ caravel:
 Undine で実際にカウンタのマクロをラッパーへ組み込むと、LibreLane の Magic / KLayout DRC と LVS、**ChipFoundry** 対象のレイアウトのチェック
 ([テープアウト](tapeout.md))に合格します。
 
+**ラッパーの実行のあと。** その GDS をラッパーのライブラリにインポートします(**レイアウトを取り込む**、または `POST .../jobs/{job}/import-gds`)。
+各マクロの標準セルのコピーが LibreLane のプレフィックス付きで入ります。後の実行をインポートするときは、`prune: true` で、前の実行のコピーのうち
+もうどこにも配置されていないものを削除します([マクロを持つ実行のインポート](tapeout.md#importing-a-run-with-macros))。
+それから `user_project_wrapper` に **ChipFoundry** 対象のサインオフ一式を実行します。回路図がないので、その LVS はレイアウトを実行の
+電源付きネットリストと比べます([ハード化したラッパーの LVS](tapeout.md#lvs-of-a-hardened-wrapper))。**template** に同じ
+caravel_user_project のチェックアウトを指定してエクスポートすると、提出するリポジトリができます([リポジトリのツリー](tapeout.md#the-repository-tree))。
+
 ## エージェント
 
 エージェントは提案の中で RTL を読み書きします。`get_rtl`、`write_rtl`(ファイル全体。結果にリントを含む)、`lint_rtl`、

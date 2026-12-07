@@ -32,6 +32,8 @@ A volume made with an earlier image keeps what it has: Docker copies the image's
 To add `sky130_ip` to such a volume, clone it from a container of the new image:
 `docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`,
 then set it up for Undine's changesets with `docker exec undine undine git-setup sky130_ip`.
+A volume whose `sky130_ip` came from an earlier image already has the clone but not its setup (opening a changeset
+on it is refused as not set up): run `docker exec undine undine git-setup sky130_ip` once.
 
 Start it again later with `docker start -a undine`. (Without a volume, your work is in the stopped container that
 `docker ps -a` lists, until you remove it.)

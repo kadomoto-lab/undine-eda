@@ -31,6 +31,7 @@ docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/
 そのボリュームに `sky130_ip` を加えるには、新しいイメージのコンテナで clone します:
 `docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`。
 続けて `docker exec undine undine git-setup sky130_ip` で Undine のチェンジセット用に設定します。
+以前のイメージから `sky130_ip` が入っているボリュームは、clone はあっても設定がありません(チェンジセットを開くと未設定として断られます)。`docker exec undine undine git-setup sky130_ip` を一度実行してください。
 
 あとで再開するときは `docker start -a undine` です(ボリュームなしで使った場合、作業は `docker ps -a` に出る停止したコンテナの中に、
 削除するまで残っています)。

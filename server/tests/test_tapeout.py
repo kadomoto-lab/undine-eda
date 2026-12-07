@@ -340,6 +340,28 @@ def test_flatten_spice_inlines_subcircuits_and_keeps_element_letters():
     assert "R1.x1 y x1.n1 1k" in out                                              # internal nets are made unique per instance
 
 
+def test_flatten_spice_renames_every_node_of_a_multi_terminal_element():
+    # a 3-terminal poly resistor's bulk, a diode's and a capacitor's nodes are the tokens before the model / value;
+    # a fixed count of 2 left the resistor's bulk as the subcircuit's own VSS instead of the parent's net
+    from undine.schematics import schematic
+    txt = (".subckt top a b gnd\nx1 a b gnd res\n.ends\n"
+           ".subckt res P M VSS\nR1 P M VSS sky130_fd_pr__res_xhigh_po_1p41 L=10 W=1.41 m=1\n"
+           "R2 P n1 2k\nR3 n1 M r=1k\nC1 P M VSS sky130_fd_pr__cap_mim_m3_1 W=5 L=5\nC2 n1 VSS 1p m=2\n"
+           "D1 VSS P sky130_fd_pr__diode_pw2nd_05v5 area=0.4347 pj=2.64\nL1 P n1 1n\n"
+           "Q1 VSS VSS P sky130_fd_pr__pnp_05v5_W0p68L0p68 m=1\nQ2 M P VSS VSS npn_sub area=1\n"
+           # a value before the model, a positional area, an expression with spaces: what a fixed count got right
+           "R4 P M 1k rpoly l=2 w=1\nC3 P M 1p cmod\nD2 P M dmod 2\nQ3 M P VSS qmod 2\nR5 P M { 2 * k }\n"
+           "R6 P M '1k * 2'\n.ends\n.end\n")
+    out = schematic.flatten_spice(txt, "top").splitlines()
+    assert "R1.x1 a b gnd sky130_fd_pr__res_xhigh_po_1p41 L=10 W=1.41 m=1" in out
+    assert "R2.x1 a x1.n1 2k" in out and "R3.x1 x1.n1 b r=1k" in out
+    assert "C1.x1 a b gnd sky130_fd_pr__cap_mim_m3_1 W=5 L=5" in out and "C2.x1 x1.n1 gnd 1p m=2" in out
+    assert "D1.x1 gnd a sky130_fd_pr__diode_pw2nd_05v5 area=0.4347 pj=2.64" in out and "L1.x1 a x1.n1 1n" in out
+    assert "Q1.x1 gnd gnd a sky130_fd_pr__pnp_05v5_W0p68L0p68 m=1" in out and "Q2.x1 b a gnd gnd npn_sub area=1" in out
+    assert "R4.x1 a b 1k rpoly l=2 w=1" in out and "C3.x1 a b 1p cmod" in out and "D2.x1 a b dmod 2" in out
+    assert "Q3.x1 b a gnd qmod 2" in out and "R5.x1 a b { 2 * k }" in out and "R6.x1 a b '1k * 2'" in out
+
+
 def test_generic_zero_area_and_dbu():
     ly = kdb.Layout()
     ly.dbu = 0.005
@@ -465,6 +487,20 @@ def test_chipfoundry_checks_and_the_edge_xor():
     assert cf(wrapper())["cf_xor"] == "manual"                                            # without the golden file
     strap = lambda l, t: t.shapes(l.layer(72, 20)).insert(kdb.DBox(-30, 200, 2950, 203.1))  # met5 strap into the side rings
     assert cf(wrapper(edge=strap), golden=golden)["cf_xor"] == "pass"
+    # Magic's `erase metal5` / `erase metal4` in erase_box.tcl also takes the contacts on that metal: the via4 where
+    # a met5 strap meets a side ring, and via3 / via4 under a met4 strap at the top / bottom; a via3 at a side stays
+    def vias(l, t, v3_side=False):
+        t.shapes(l.layer(72, 20)).insert(kdb.DBox(-30, 200, 2950, 203.1))
+        t.shapes(l.layer(71, 44)).insert(kdb.DBox(-9.5, 201, -8.7, 201.8))                   # strap to the met4 side ring
+        t.shapes(l.layer(71, 20)).insert(kdb.DBox(300, -30, 303.1, 3550))                    # a met4 strap into both ends
+        t.shapes(l.layer(71, 44)).insert(kdb.DBox(301, -4, 301.8, -3.2))                     # to the met5 bottom ring
+        t.shapes(l.layer(70, 44)).insert(kdb.DBox(301, 3531, 301.2, 3531.2))                  # a via3 under it at the top
+        if v3_side:
+            t.shapes(l.layer(70, 44)).insert(kdb.DBox(-9.5, 1000.2, -9.3, 1000.4))           # met3 stub to the side ring
+    assert cf(wrapper(edge=vias), golden=golden)["cf_xor"] == "pass"
+    side = next(c for c in tapeout.run_checks(wrapper(edge=lambda l, t: vias(l, t, True)), "user_project_wrapper", PDK,
+                                              "chipfoundry-caravel", {"wrapper": "digital"}, golden) if c["id"] == "cf_xor")
+    assert side["status"] == "fail" and "70/44: 1" in side["detail"] and "71/44" not in side["detail"]
     moved = lambda l, t: t.shapes(l.layer(69, 20)).insert(kdb.DBox(200, -4.8, 200.56, 2.4))
     r = tapeout.run_checks(wrapper(edge=moved), "user_project_wrapper", PDK, "chipfoundry-caravel", {"wrapper": "digital"}, golden)
     x = next(c for c in r if c["id"] == "cf_xor")

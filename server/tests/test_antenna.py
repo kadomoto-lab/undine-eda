@@ -68,6 +68,73 @@ def test_antennacheck_output_becomes_violations_with_their_nets_and_a_browsable_
     shutil.rmtree(d)
 
 
+def _jumper_layout(d: Path) -> None:
+    """Two gates (poly, licon, li1 in a sub-cell, placed twice) wired up to a met3 stub. Gate 1's long met3 joins it only
+    through a met4 hop (a router's jumper: not on the gate while met3 is etched); gate 2's long met3 is the stub's own."""
+    from undine.pdks.pdkprofile import SKY130
+    ly = kdb.Layout()
+    ly.dbu = 0.001
+    top, g = ly.create_cell("top"), ly.create_cell("gate")
+    L = {n: ly.layer(*SKY130.layers[n]) for n in ("poly", "licon1", "li1", "mcon", "met1", "via", "met2", "via2", "met3",
+                                                   "via3", "met4")}
+    for n in ("poly", "li1"):
+        g.shapes(L[n]).insert(kdb.DBox(0, 0, 1, 1))
+    g.shapes(L["licon1"]).insert(kdb.DBox(0.4, 0.4, 0.6, 0.6))
+    for y in (0, 10):
+        top.insert(kdb.DCellInstArray(g.cell_index(), kdb.DTrans(kdb.DVector(0, y))))
+        for n in ("met1", "met2", "met3"):
+            top.shapes(L[n]).insert(kdb.DBox(0, y, 1, y + 1))
+        for n in ("mcon", "via", "via2"):
+            top.shapes(L[n]).insert(kdb.DBox(0.4, y + 0.4, 0.6, y + 0.6))
+    top.shapes(L["via3"]).insert(kdb.DBox(0.4, 0.4, 0.6, 0.6))
+    top.shapes(L["met4"]).insert(kdb.DBox(0, 0, 20, 1))
+    top.shapes(L["via3"]).insert(kdb.DBox(19.4, 0.4, 19.6, 0.6))
+    top.shapes(L["met3"]).insert(kdb.DBox(19, 0, 200, 1))                                   # behind the hop
+    top.shapes(L["met3"]).insert(kdb.DBox(1, 10, 200, 11))                                  # the stub's own
+    ly.write(str(d / "input.gds"))
+    u = lambda *v: " ".join(str(round(x / 0.005)) for x in v)                              # noqa: E731
+    (d / "log.txt").write_text(
+        "Antenna violation detected at plane metal3\nEffective antenna ratio 2157.59 > limit 400\n"
+        f"Gate rect ({u(0.4, 0.4)}) to ({u(0.6, 0.6)})\nAntenna rect ({u(100, 0)}) to ({u(101, 1)})\n"
+        "Antenna violation detected at plane metal3\nEffective antenna ratio 2100 > limit 400\n"
+        f"Gate rect ({u(0.4, 10.4)}) to ({u(0.6, 10.6)})\nAntenna rect ({u(100, 10)}) to ({u(101, 11)})\n"
+        "antennacheck finished.\nANTENNA_DONE\n")
+    (d / "nets.tsv").write_text("unit\t0.005\n")
+
+
+def test_metal_reaching_the_gate_only_through_a_higher_layer_is_named_and_still_counts(tmp_path, monkeypatch):
+    from undine.pdks.pdkprofile import SKY130
+    _jumper_layout(tmp_path)
+    s = magicflow.antenna_summary(tmp_path, SKY130)
+    assert s["total"] == 2                                                   # nothing is taken out
+    hop, own = s["violations"]
+    assert hop["process_order"] == {"antenna_rect": "not_connected", "on_gate_um": 4.0, "on_net_um": 368.0}
+    assert own["process_order"] == {"antenna_rect": "connected", "on_gate_um": 402.0, "on_net_um": 402.0}
+    assert s["process_order"]["not_connected"] == 1 and s["process_order"]["checked"] == 2
+    report = magicflow.drc_report(tmp_path / "result.tsv")
+    assert sorted("only through a higher layer" in r["description"] for r in report) == [False, True]
+    assert "process_order" not in magicflow.antenna_summary(tmp_path)["violations"][0]          # without the profile
+    monkeypatch.setattr(magicflow, "PROCESS_ORDER_MAX_BYTES", 0)                               # a GDS too large
+    big = magicflow.antenna_summary(tmp_path, SKY130)
+    assert big["total"] == 2 and "process_order_skipped" in big and "process_order" not in big["violations"][0]
+
+
+def test_a_net_joined_to_another_only_inside_a_sub_cell_is_not_called_not_connected():
+    # lifting a net through only its first pin would compare one of two outer nets that a sub-cell joins: unequal
+    # although connected, so such a net is marked and the finding becomes "unknown", not "not_connected"
+    from types import SimpleNamespace as NS
+    outer = lambda c: NS(circuit=lambda: NS(name="top"), cluster_id=c)                     # noqa: E731
+    inner = NS(each_pin=lambda: [NS(pin_id=lambda: 0), NS(pin_id=lambda: 1)])
+    sub = NS(net_for_pin=lambda i: outer(10 + i), id=lambda: 1)
+    stage = magicflow._Stage.__new__(magicflow._Stage)
+    stage.reg = {"met3": None}
+    stage.l2n = NS(probe_net=lambda _l, _p, path: (path.append(sub), inner)[1])
+    path, net, joined = stage.net("met3", [0, 0, 1, 1])
+    assert path == () and net.cluster_id == 10 and joined
+    inner.each_pin = lambda: [NS(pin_id=lambda: 0)]
+    assert stage.net("met3", [0, 0, 1, 1])[2] is False
+
+
 def test_the_sky130_targets_run_magic_antenna():
     sky = Pdk(name="sky130A", family="sky130", version="x", root=Path("/nonexistent/sky130A"))
     gf = Pdk(name="gf180mcuD", family="gf180mcu", version="x", root=Path("/nonexistent/gf180mcuD"))

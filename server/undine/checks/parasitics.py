@@ -221,6 +221,7 @@ def start(jobs: Jobs, project_path: Path, pdk: Pdk, layout: kdb.Layout, cell: st
         argv = [exe, "-dnull", "-noconsole", "-rcfile", str(rc), "pex.tcl"]
         steps = [(argv, magicflow._env(pdk))]
         tech = rc.with_suffix(".tech")
+        scaled = magic_scaled_params(tech.read_text(errors="replace")) if tech.is_file() else {}
         shields = [(m.shield[0], m.shield[1], m.planes[1]) for m in pdk.profile.mims if m.shield[1] and
                    (li := layout.find_layer(*m.cap)) is not None and not layout.cell(cell).begin_shapes_rec(li).at_end()]
         if shields and tech.is_file() and (text := shielded_tech(tech.read_text(errors="replace"), shields)):
@@ -235,7 +236,7 @@ def start(jobs: Jobs, project_path: Path, pdk: Pdk, layout: kdb.Layout, cell: st
         (job.path / "pex.tcl").write_text(_TCL.format(cell=cell, res="do" if mode == "rc" else "no", rc=rc_tcl))
 
         def finish(j: Job) -> dict:
-            text, full = assemble(j.path, cell, mode, ports, cthresh_ff, mims, names, res)
+            text, full = assemble(j.path, cell, mode, ports, cthresh_ff, mims, names, res, scaled)
             full["runtime_s"] = round(time.time() - (j.status().get("started") or time.time()), 2)
             (j.path / "extracted.spice").write_text(text)
             (j.path / "parasitics.json").write_text(json.dumps(full))
@@ -813,12 +814,64 @@ def _model(line: str) -> str:
 # ------------------------------------------------------------------ the netlist and its summary
 
 
+def magic_scaled_params(tech: str) -> dict[str, dict[str, float]]:
+    """The device parameters a Magic tech file's extract section writes multiplied by a unit factor, per model:
+    sky130's diodes `a=area*1E12 p=perim*1E6` ({model: {"area": 1e12, "perim": 1e6}}). The factors take an extraction
+    in metres to the microns the PDK's models read under their .option scale=1u; Undine's extraction is in microns
+    (`units microns`, as the MOSFETs' w / l / ad / as are written), so those parameters come out 1e12 / 1e6 too large."""
+    out: dict[str, dict[str, float]] = {}
+    for ln in tech.splitlines():
+        t = ln.split()
+        if len(t) < 4 or t[0] != "device":
+            continue
+        got = {}
+        for x in t[3:]:
+            if (m := re.fullmatch(r"\w+=(\w+)\*([0-9.]+[eE][-+]?\d+)", x)) and float(m.group(2)) >= 1e3:
+                got[m.group(1)] = float(m.group(2))
+        if got:
+            out.setdefault(t[2], {}).update(got)
+    return out
+
+
+DIODE_AREA_MAX_UM2 = 1e6        # no junction is 1 mm2: an area above it is Magic's 1e12 scale, not microns
+                                # (the standard-cell SPICE fix, simulation/cellfix.py, uses the same bound: keep them equal)
+
+
+def diode_geometry(devices: list[str], scaled: dict[str, dict[str, float]]) -> tuple[list[str], dict[str, int]]:
+    """`devices` with the parameters of magic_scaled_params divided by their factors where they are unphysical (an area
+    factor's parameter above DIODE_AREA_MAX_UM2, or without one a length above 1e5 um), and how many per model. A
+    value already in microns (a Magic that writes them so, a netlist edited by hand) is kept."""
+    out, fixed = [], defaultdict(int)
+    for ln in devices:
+        params = scaled.get(_model(ln))
+        if not params:
+            out.append(ln)
+            continue
+        t = ln.split()
+        vals = {k.lower(): _value(v) for k, _, v in (x.partition("=") for x in t[1:] if "=" in x)}
+        area = [vals[p.lower()] for p, f in params.items() if f >= 1e9 and vals.get(p.lower()) is not None]
+        length = [vals[p.lower()] for p, f in params.items() if f < 1e9 and vals.get(p.lower()) is not None]
+        if not (any(v > DIODE_AREA_MAX_UM2 for v in area) if area else any(v > 1e5 for v in length)):
+            out.append(ln)
+            continue
+        low = {p.lower(): f for p, f in params.items()}
+        for i, x in enumerate(t):
+            k, eq, v = x.partition("=")
+            if eq and k.lower() in low and (val := _value(v)) is not None:
+                t[i] = f"{k}={val / low[k.lower()]:.6g}"
+        out.append(" ".join(t))
+        fixed[_model(ln)] += 1
+    return out, dict(fixed)
+
+
 def assemble(d: Path, cell: str, mode: str, ports: list[str] | None, cthresh_ff: float, mims: list[dict] | None = None,
-             named: dict | None = None, res_opts: dict | None = None) -> tuple[str, dict]:
+             named: dict | None = None, res_opts: dict | None = None,
+             scaled: dict[str, dict[str, float]] | None = None) -> tuple[str, dict]:
     """The subcircuit of the cell from the job's Magic output, and the full summary (compact() shortens it). `mims`:
     the MIM capacitors whose overlap Magic counts twice (mim_overlap, with the tech's aF/um² as "af"); `named`: the
     labels lvs_names added (they name inner nets, and are not the layout's extra labels); `res_opts`: mode rc's
-    options (res_options)."""
+    options (res_options); `scaled`: the device parameters Magic's tech writes 1e12 / 1e6 too large
+    (magic_scaled_params), brought back to microns (diode_geometry)."""
     c = read_spice(d / "c.spice")
     shielded = mim_shielding(d, cell, c, mims or [])
     if (caps_shielded := shielded.pop("caps", None)) is not None:
@@ -887,6 +940,7 @@ def assemble(d: Path, cell: str, mode: str, ports: list[str] | None, cthresh_ff:
         res, caps, nodes, start = _rc_caps(d / f"{cell}.res.ext", where, gcap, cpl, sub, rc["res"], thr, alias)
     else:
         devices, res, caps, nodes, start = c["devices"], c["res"], pairs, {}, {}
+    devices, diodes_fixed = diode_geometry(devices, scaled or {})
     renamed: tuple | None = None
     if (named or {}).get("devices"):
         node_net = {m: n for n, ms in nodes.items() for m in ms}
@@ -936,6 +990,12 @@ def assemble(d: Path, cell: str, mode: str, ports: list[str] | None, cthresh_ff:
             "substrate": sub if ground == sub else f"{sub} (not a port: ground 0 in a simulation)",
             "dropped_below_threshold": {"count": dropped[0], "total_ff": _r(dropped[1] * 1e15)},
             "floating_nets": floating}
+    if diodes_fixed:
+        full["diode_geometry"] = {
+            "devices": sum(diodes_fixed.values()), "models": diodes_fixed,
+            "why": "Magic's tech writes these devices' area / perimeter for an extraction in metres (area*1E12, "
+                   "perim*1E6), this one is in microns: divided back to um2 / um (as written, a diode_2 of 0.4347 um2 "
+                   "would be 4.347e+11 and sink milliamps in a simulation)"}
     if shielded:
         def named_rows(rows: list[dict]) -> list[dict]:
             return [{**r, "nets": sorted(moved.get(n, n) for n in r["nets"])} for r in rows]

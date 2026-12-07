@@ -276,6 +276,8 @@ caravel:
   process, voltage and temperature, else the typical one. With no view at all, OpenSTA would leave the macro out of the
   timing paths without an error.
 - The wrapper has no standard-cell rows, so detailed routing fixes antennas with jumpers only, not diode cells.
+  Magic's antenna check counts the metal behind a jumper; a wrapper flow that adds rows can repair with diodes only
+  ([Antenna check](tapeout.md#antenna-check) has the settings).
 
 Undine's own build of a counter macro into the wrapper passes LibreLane's Magic / KLayout DRC and LVS, and the
 **ChipFoundry** target's layout checks (see [Tapeout](tapeout.md)).

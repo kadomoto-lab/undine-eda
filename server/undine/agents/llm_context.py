@@ -313,6 +313,8 @@ def _checks(srv, prj, lib, cell, project: str) -> str:
         out.append(f"- {name} ({when}): " + (("match" if s.get("match") else "MISMATCH") if j["kind"] == "lvs"
                                             else f"{s.get('total', '?')} violations"
                                                  + (": " + ", ".join(f"{v.get('net') or 'unnamed net'} into {v.get('instance') or 'a gate'} ratio {v.get('ratio')} > {v.get('limit')} on {v.get('plane')}"
+                                                                     + (" (that metal reaches the gate only through a higher layer)"
+                                                                        if (v.get("process_order") or {}).get("antenna_rect") == "not_connected" else "")
                                                                      for v in s.get("violations", [])[:5]) if antenna and s.get("total") else
                                                     ": " + ", ".join(f"{c['name']}×{c['count']}" for c in s.get("categories", [])[:5]) if s.get("total") else ""))
                    + tail)

@@ -80,6 +80,34 @@ def test_rc_capacitance_keeps_the_totals_of_the_c_mode():
     shutil.rmtree(d)
 
 
+def test_magics_diode_geometry_is_brought_back_to_um(tmp_path):
+    """sky130's Magic tech writes a diode's area and perimeter as `a=area*1E12 p=perim*1E6`, for an extraction in metres,
+    but Undine's is in microns: diode_2's 0.4347 um2 comes out as area=4.347e+11, which under the models' scale of 1u
+    sinks milliamps. assemble divides them back where they are unphysical (above 1 mm2) and leaves a sane one as it is."""
+    tech = ("extract\n style ngspice variants (),(si)\n"
+            " device msubcircuit sky130_fd_pr__diode_pw2nd_05v5 *ndiode pwell,space/w a=area*1E12 p=perim*1E6\n"
+            " device ndiode sky130_fd_pr__diode_pd2nw_05v5 *pdiode nwell a=area*1E12 p=pj*1E6\n"
+            " device mosfet sky130_fd_pr__nfet_01v8 *nfet *ndiff pwell,space/w VSUBS\nend\n")
+    scaled = parasitics.magic_scaled_params(tech)
+    assert scaled == {"sky130_fd_pr__diode_pw2nd_05v5": {"area": 1e12, "perim": 1e6},
+                      "sky130_fd_pr__diode_pd2nw_05v5": {"area": 1e12, "pj": 1e6}}
+    (tmp_path / "c.spice").write_text(
+        ".subckt top a VSS\nX0 a g VSS VSS sky130_fd_pr__nfet_01v8 ad=0.143 pd=1.62 as=0 ps=0 w=0.55 l=0.59\n"
+        "X1 VSS a sky130_fd_pr__diode_pw2nd_05v5 perim=2.64e+06 area=4.347e+11\n"
+        "X2 VSS g sky130_fd_pr__diode_pw2nd_05v5 perim=2.64 area=0.4347\n"
+        "D3 a VSS sky130_fd_pr__diode_pd2nw_05v5 area=1.2e+12 pj=4.4meg\nC0 a VSS 1f\n.ends\n")
+    (tmp_path / "top.ext").write_text('node "a" 0 0 0 0 m1\nsubstrate "VSS" 0 0 0 0 m1\n')
+    text, full = parasitics.assemble(tmp_path, "top", "c", ["a", "VSS"], 0.0, scaled=scaled)
+    assert "X1 VSS a sky130_fd_pr__diode_pw2nd_05v5 perim=2.64 area=0.4347" in text
+    assert "X2 VSS g sky130_fd_pr__diode_pw2nd_05v5 perim=2.64 area=0.4347" in text           # already in um: kept
+    assert "D3 a VSS sky130_fd_pr__diode_pd2nw_05v5 area=1.2 pj=4.4" in text
+    assert "X0 a g VSS VSS sky130_fd_pr__nfet_01v8 ad=0.143 pd=1.62 as=0 ps=0 w=0.55 l=0.59" in text
+    fixed = full["diode_geometry"]
+    assert fixed["devices"] == 2 and fixed["models"] == {"sky130_fd_pr__diode_pw2nd_05v5": 1, "sky130_fd_pr__diode_pd2nw_05v5": 1}
+    _, plain = parasitics.assemble(tmp_path, "top", "c", ["a", "VSS"], 0.0)                     # no tech read: as Magic wrote
+    assert "diode_geometry" not in plain
+
+
 @pytest.mark.parametrize("comment", ["$", ";"])
 def test_a_floating_comment_is_no_device_in_either_mode(comment):
     """Magic comments the substrate capacitor of a net without a label (8.3.465 with $, 8.3.678 with ;), in mode rc on

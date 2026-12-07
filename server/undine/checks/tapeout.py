@@ -600,9 +600,14 @@ def ws_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> lis
 CF_WRAPPERS = {"digital": "user_project_wrapper", "analog": "user_analog_project_wrapper"}
 CF_AREA = (0.0, 0.0, 2920.0, 3520.0)                         # the user area (um)
 CF_EDGE = (-43.63, -38.27, 2963.25, 3557.95)                 # the outer edge of the power rings: what the XOR compares
-# erase_box.tcl takes out met5 on the left / right and met4 at the top / bottom: the user's straps may run into the rings
-CF_ERASE = [((-43.63, 0, 0, 3520), (72, 20)), ((2920, 0, 2963.25, 3520), (72, 20)),
-            ((0, 3520, 2920, 3557.95), (71, 20)), ((0, -38.27, 2920, 0), (71, 20))]
+# erase_box.tcl (cf-precheck src/cf_precheck/drc_scripts/, 053b6d2) runs Magic's `erase metal5` on the left / right
+# and `erase metal4` at the top / bottom: the user's straps may run into the rings. Erasing a metal in Magic also takes
+# the contacts on it (a contact loses that residue and keeps the other metal): via4 (71/44) with met5, via3 (70/44)
+# and via4 with met4 (tried with Magic in ChipFoundry's precheck image on sky130A); a via3 at a side stays.
+_CF_MAGIC_ERASE = {"metal5": [(72, 20), (71, 44)], "metal4": [(71, 20), (70, 44), (71, 44)]}
+CF_ERASE = [(box, layer) for box, metal in (((-43.63, 0, 0, 3520), "metal5"), ((2920, 0, 2963.25, 3520), "metal5"),
+                                            ((0, 3520, 2920, 3557.95), "metal4"), ((0, -38.27, 2920, 0), "metal4"))
+            for layer in _CF_MAGIC_ERASE[metal]]
 PIN_DT, LABEL_DT = 16, 5                                     # sky130 pin and label purposes
 
 

@@ -41,6 +41,13 @@ changes after it.
   `edges` a spacing or width rule measured, or a `polygon`, in the cell's coordinates (a violation inside a PCell
   variant is where that cell is placed). Magic merges a violation's error tiles into one marker.
   `render_layout(lib, cell, markers: true)` (or a list of rules) draws them over the layout, one colour per rule.
+  A Magic antenna finding whose description says the metal "reaches the gate only through a higher layer"
+  (`process_order.antenna_rect: not_connected` in the job's violations, with `on_gate_um` / `on_net_um`) is metal
+  Magic counts that is not on the gate while its plane is etched (a router's jumper or layer change). It still
+  counts: confirm it with OpenROAD's antenna result of the same layout (`get_librelane_result`) and say so, or
+  re-route; never call the check clean. `connected` only means Magic's reported rectangle is on the gate: a small
+  `on_gate_um` / `on_net_um` share is the signal worth reading. `unknown` (a net joined to another only inside a
+  sub-cell) and `process_order_skipped` (a GDS above 1 GiB) give no evidence either way.
 - `get_lvs_report(lib, cell)` gives what does not match (devices, pins, nets), the extracted netlist and the reference
   netlist. Read it to find why LVS fails. On a mismatch, `why` says it in counts and names: devices by class in the
   layout and the schematic, devices and pins without a counterpart, layout nets with one connection, or that KLayout
@@ -99,6 +106,10 @@ that does not match its schematic simulates the wrong circuit.
    - `floating_nets`: capacitors only (a victim wire, dummy metal); each gets 1 TΩ to the substrate;
    - `names`: where the inner nets' names come from (below);
    - `mim_shielding`: what a MIM's top plate shields that Magic counted (below);
+   - `diode_geometry`: diodes whose area / perimeter Magic's tech wrote 1e12 / 1e6 too large (sky130's antenna
+     diode_2 as area=4.347e+11), divided back to um2 / um; an extraction without it from before the fix still has
+     them: extract again. A transient that stops at an antenna diode ("timestep too small", the model's series
+     resistance) gets through with a smaller maximum time step;
    - `warning`: the layout's LVS does not match its schematic (or has not been run): the extraction is for diagnosis;
    - `runtime_s`: how long the extraction took (to extrapolate to a larger array).
    Long lists are cut with a count (`*_more`). `get_parasitics(lib, cell, net?)` reads it again, only one net's rows

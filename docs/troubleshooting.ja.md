@@ -1195,6 +1195,9 @@ pixi run python -m undine git-setup PROJECT
 pixi run python -m undine fix-name PROJECT
 ```
 
+git で管理しているプロジェクトでは、そのあと変更した `project.json` をコミットします(コマンドが `git commit` の行を表示します)。
+チェンジセットは最後のコミットから分岐するので、コミットするまでは古い名前のままです。
+
 <a id="opening-a-changeset-is-refused-because-of-a-library"></a>
 ### ライブラリのせいで changeset を開くのを断られる
 

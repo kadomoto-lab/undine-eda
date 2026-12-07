@@ -1156,6 +1156,9 @@ name. `lib status` reports it as an issue, `undine doctor` as a note, and the pr
 pixi run python -m undine fix-name PROJECT
 ```
 
+In a project kept in git, commit the changed `project.json` afterwards (the command prints the `git commit` line):
+changesets branch from the last commit, which still has the old name until then.
+
 ### Opening a changeset is refused because of a library
 
 **Cause.** A library of the project is a symbolic link that leads out of the project (or nowhere), an absolute link, a

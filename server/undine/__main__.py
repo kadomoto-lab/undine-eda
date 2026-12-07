@@ -163,6 +163,16 @@ def fix_name(store: ProjectStore, folder: str) -> int:
     meta["name"] = folder
     path.write_text(json.dumps(meta, indent=2) + "\n")         # as Project.save writes it
     print(f"{path}: name {m['name']!r} -> {folder!r}")
+    import shlex
+    import subprocess
+    try:                                                        # a project in git: changesets branch from HEAD
+        top = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"], capture_output=True,
+                             text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        top = None
+    if top is not None and top.returncode == 0 and top.stdout.strip():
+        print(f"commit it (changesets branch from the last commit, which still has the old name): "
+              f"git -C {shlex.quote(str(path.parent))} commit -m 'Name the project {folder}' project.json")
     return 0
 
 

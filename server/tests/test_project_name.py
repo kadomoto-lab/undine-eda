@@ -141,3 +141,25 @@ def test_the_agent_is_told_the_git_setup_command_of_a_repository_not_set_up(tmp_
     subprocess.run(["git", "init", "-q"], cwd=root / "p", check=True)
     text, is_error = T.call(T.ToolCtx(srv, "p", actor="agent:t"), "open_changeset", {"title": "T", "reason": ""})
     assert is_error and f"`undine --root {root} git-setup p`" in text and "not set up for Undine" in text
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+def test_fix_name_in_git_says_to_commit_it(tmp_path):
+    """Changesets branch from HEAD: the fixed project.json is the working tree's until it is committed."""
+    store = ProjectStore(tmp_path, {})
+    store.create("sky130_soc")
+    d = _copy(tmp_path, "sky130_soc", "my_soc")
+    subprocess.run(["git", "init", "-q"], cwd=d, check=True)
+    code, out = _cli(tmp_path, "fix-name", "my_soc")
+    assert code == 0 and "commit it" in out and f"git -C {d} commit" in out and "project.json" in out
+
+
+def test_the_commands_quote_a_store_root_with_a_space(tmp_path):
+    """store.cliline: fix-name's and git-setup's command lines are made alike, the root and the folder quoted."""
+    from undine.store import cliline
+    from undine.vcs import branches
+    root = tmp_path / "my projects"
+    m = name_mismatch(root / "my_soc", "sky130_soc")
+    assert m["fix"] == f"undine --root '{root}' fix-name my_soc"
+    assert branches.setup_command(root / "my_soc") == f"undine --root '{root}' git-setup my_soc"
+    assert cliline.command(root / "my_soc", "fix-name") == m["fix"]

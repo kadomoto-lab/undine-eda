@@ -29,7 +29,7 @@ from pathlib import Path
 
 import klayout.db as kdb
 
-from undine.store import cellpath, deps
+from undine.store import cellpath, cliline, deps
 from undine.store import manifest as mf
 from undine.layouts import layoutstore
 from undine.pdks import compat, pcell, pin
@@ -59,14 +59,10 @@ def name_mismatch(path: Path, name) -> dict | None:
     folder = Path(path).name
     if name == folder or ".changesets" in Path(path).parts:
         return None
-    fix = f"undine fix-name {folder}"
-    root = Path(path).parent
     try:
-        from undine.__main__ import DEFAULT_ROOT        # the command line's (it imports the store)
-        if os.path.abspath(root) != os.path.abspath(DEFAULT_ROOT.expanduser()):
-            fix = f"undine --root {shlex.quote(str(root))} fix-name {shlex.quote(folder)}"
+        fix = cliline.command(path, "fix-name")
     except Exception:                                   # no command line here: the plain form
-        pass
+        fix = f"undine fix-name {shlex.quote(folder)}"
     return {"folder": folder, "name": name, "fix": fix,
             "message": f"project {folder}: project.json names it {name!r}, not {folder!r} (its folder, which Undine "
                        f"finds it by; a copy or a clone keeps the original's name): run `{fix}` to set the name to "

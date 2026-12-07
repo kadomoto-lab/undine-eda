@@ -483,3 +483,12 @@ is made once per PDK version, section and set of devices, in `~/.cache/undine/mo
 when a library file changes. The job's netlist names the library and section, and its status (`models`) and the first
 line of its log say which copy it read. A library or a netlist line the reducer does not understand (IHP SG13G2's
 library) is read whole, and the job says why; `UNDINE_SIM_FULL_MODELS=1` always reads it whole.
+
+**SKY130's antenna diode cells.** The standard-cell SPICE of sky130_fd_sc_hd (and sky130_fd_sc_hvl) gives the junction of
+`diode_2` as `area=4.347e+11 perim=2.64e+06`. Under the models' `.option scale=1.0u` that is 0.43 m² of junction: in
+ngspice it sinks amperes at 0.5 V reverse and pins the net it is on near ground. A simulation that reads such a library
+(included by Undine or by the testbench) reads it from a copy in `~/.cache/undine/cells` with those lines divided back to
+the cell's size, `area=0.4347 perim=2.64` (43 pA at 0.5 V reverse, 15 µA at 0.6 V forward, at 125 °C), and the job's
+notes say so. Only diode lines with an area above 10⁶ µm² are changed; a library whose values are already physical is
+read as it is. Only an `.include` / `.inc` in the testbench itself (its path on the same line) is redirected: one inside
+another file the testbench includes reads the PDK's file as it is, so include the cell library from the testbench.

@@ -61,6 +61,12 @@ A spec's `substitute` ({lib/cell: lib/cell}) simulates every instance of a cell 
 SNDR of s3 with a behavioural SAR controller); a testbench's own intent gives the stand-ins all its runs use by
 default with a constraint `rule: {type: substitute, cells: {adc/sar_logic: adc/sar_logic_ideal}}` (substitutes).
 
+Two rules of the cell intent speak to whoever places the cell, not to its own design (design/integration.py): a
+constraint with `rule: {type: integration, ports: [UP, DN]}` (ports optional: the cell's ports it concerns) is an
+integration constraint, shown to the designer of every cell that instantiates this one with the nets at those ports;
+a context item with `rule: {type: stand_in, cell: lib/cell, accuracy: "..."}` declares a behavioural model of the same
+pins in the same order that runs may netlist in its place (substitute), and what it models and how close it is.
+
 Each item also has a `uid`, made when it is added (or first seen in the YAML panel) and never changed: what tells two
 branches' items apart in a git merge (vcs/yamlmerge.py), where the readable `id` may be renumbered (both branches added
 a c3). Leave it as it is.
@@ -97,7 +103,11 @@ SUPPLY_ROLES = ("supply", "ground")
 RULES = {   # constraint rule types the flows understand, and the references each must have
     "symmetric": ("instances",), "match": ("instances",), "net": ("net",), "keepout": (), "place": ("instances",),
     "substitute": ("cells",),       # in a testbench's intent: the stand-ins its runs netlist by default (substitutes)
+    "integration": (),              # for whoever places the cell (optional ports: the cell's ports it concerns)
+    "stand_in": ("cell",),          # a context item: a cell of the same pins that runs may netlist in its place
 }
+FOR_INTEGRATOR = {"integration": "constraint", "stand_in": "context"}   # the kind each of these rules is an item of
+LIB_CELL = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*/[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
 SUPPLY_NAME = re.compile(r"^(v(dd|cc|pwr)\w*|[ad]vdd\w*)$", re.I)
 GROUND_NAME = re.compile(r"^(v(ss|ee|gnd)\w*|a?gnd\w*|[ad]vss\w*|0)$", re.I)
 ITEM_FIELDS = ("id", "kind", "text", "strength", "rule", "spec", "serves", "reason", "source", "uid")
@@ -397,12 +407,14 @@ def _gives_itself(spec: dict, design: dict | None) -> bool:
     return name in (got.get("netlist") or {}) or name in (got.get("control") or ())
 
 
-def validate(model: dict, design: dict | None) -> list[dict]:
+def validate(model: dict, design: dict | None, stand_ins: dict[str, str | None] | None = None) -> list[dict]:
     """Problems of an intent against the cell's schematic: [{level: error | warning, entry, message}].
 
     `design` is {"instances": [...], "nets": [...], "ports": [...], "cells": [...]} from the schematic (and the
     library's cells, for testbenches), and optionally "measures": {testbench: the measures its netlist gives itself
-    (testbench_measures)}; None skips the reference checks."""
+    (testbench_measures)}; None skips the reference checks. `stand_ins` ({stand-in as a stand_in rule names it: why it
+    cannot stand in for this cell, or None}, Server.stand_in_problems) checks the stand-ins the intent declares, also
+    of a cell without a schematic; None checks only their form."""
     m = normalize(model)
     out = []
 
@@ -436,10 +448,13 @@ def validate(model: dict, design: dict | None) -> list[dict]:
             problem("error", entry, f"kind is one of {', '.join(KINDS)}")
         if not str(it.get("text", "")).strip():
             problem("error", entry, "say the intent in text (text)")
-        if it.get("kind") == "constraint":
+        rule = it.get("rule")
+        if isinstance(rule, dict) and rule.get("type") in FOR_INTEGRATOR:
+            _check_for_integrator(it, rule, view, design, stand_ins,
+                                  lambda level, message, entry=entry: problem(level, entry, message))
+        elif it.get("kind") == "constraint":
             if it.get("strength", "must") not in STRENGTHS:
                 problem("error", entry, "strength is must or should")
-            rule = it.get("rule")
             if rule is not None:
                 if not isinstance(rule, dict) or rule.get("type") not in RULES:
                     problem("warning", entry, f"rule type is one of {', '.join(RULES)}; others are kept for people only")
@@ -532,6 +547,44 @@ def validate(model: dict, design: dict | None) -> list[dict]:
             if s not in ids:
                 problem("warning", entry, f"serves {s}, which is not an item")
     return out
+
+
+def _check_for_integrator(it: dict, rule: dict, view: str | None, design: dict | None,
+                          stand_ins: dict[str, str | None] | None, problem) -> None:
+    """The problems of an integration constraint or a stand-in declaration (the module docstring): `stand_ins` (validate)
+    says whether each named stand-in exists and has this cell's pins in their order."""
+    kind, want = rule["type"], FOR_INTEGRATOR[rule["type"]]
+    an = "an" if kind[0] in "aeiou" else "a"
+    if it.get("kind") != want:
+        problem("error", f"{an} {kind} rule is an item of kind {want}")
+        return
+    if view is not None:
+        problem("warning", f"{an} {kind} rule counts in the cell intent (it is for whoever places the cell), not in a view's")
+    if kind == "integration":
+        if it.get("strength", "must") not in STRENGTHS:
+            problem("error", "strength is must or should")
+        ports = rule.get("ports")
+        if ports is not None and (not isinstance(ports, list) or not all(isinstance(p, str) and p for p in ports)):
+            problem("error", "an integration rule's ports is a list of the cell's port names")
+        elif design is not None and design.get("ports"):
+            for p in ports or []:
+                if p not in design["ports"]:
+                    problem("warning", f"the cell has no port {p}")
+        return
+    cell = rule.get("cell")
+    if not cell:
+        problem("error", "a stand_in rule names its cell (lib/cell)")
+        return
+    if not isinstance(cell, str) or not LIB_CELL.match(cell):
+        problem("error", f"a stand_in rule's cell is lib/cell, not {cell!r}")
+        return
+    if rule.get("accuracy") is not None and not isinstance(rule["accuracy"], str):
+        problem("error", "a stand_in rule's accuracy is text: what it models, how close, on which specs it was checked")
+    elif not str(rule.get("accuracy") or "").strip():
+        problem("info", "say what the stand-in models and how close it is (accuracy)")
+    why = (stand_ins or {}).get(cell)
+    if why:
+        problem("error", why)
 
 
 def substitutes(path: Path) -> tuple[dict[str, tuple[object, str]], str | None]:

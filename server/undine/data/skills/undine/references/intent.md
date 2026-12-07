@@ -21,11 +21,32 @@ Each cell has `<cell>.intent.yaml` in its folder (`libs/<lib>/<cell>/`), on two 
 - **View intent** (`views.<view>`) says *how* one view realises it. The views are schematic, symbol, rtl, layout,
   and `test:<testbench cell>`. Each item is linked with `serves` to the cell items it comes from.
 
+## For whoever places the cell
+
+Two rules of the cell intent are for the integrator, not for the cell's own design:
+
+- an **integration constraint**: a constraint with `rule: {type: integration, ports: [UP, DN, REF, FB]}` (`ports`
+  optional: the cell's ports it concerns), for example "has no reset: before using UP/DN after the loop was open or
+  at power-up, flush it with one REF and one FB edge together";
+- a **stand-in declaration**: a context item with `rule: {type: stand_in, cell: "lib/cell", accuracy: "what it
+  models, how close, checked on which specs"}`: a behavioural model with the same pins in the same order. The intent
+  reports one that does not exist or whose pins differ.
+
+When you design a cell that places such cells (from your libraries or a dependency's), its design context and
+`get_intent` (`instantiated`) list their integration constraints per instance, with your cell's nets at the named
+ports (`depth` 1: placed in this cell; more: inside another cell, `xs.x1`; a net inside that cell which does not reach
+its pins is named by its path, `xs.n1`), and their stand-ins. Respect them as their strength says (`must` like the
+cell's own `must`s), and say in your reply how the design meets each. `instantiated: "all"` lists every one when the
+summary is cut (`cut` says when even that is not complete: at most 2000 constrained instances per cell). A port given
+without its bus range (`D` for `D[3:0]`) is not matched: name the pin as the symbol does. A stand-in is never used by
+itself: pass `substitute` to a run ([specs.md](specs.md)); one marked `invalid` (missing, other pins) cannot be.
+
 ## Read
 
 `get_intent(lib, cell)` returns both levels. It also reports problems against the schematic and what each flow step
-is missing (for example the port sides for layout). `get_design_context` already carries a summary. With many items,
-`ids: ["s1", "c3"]` or `kinds: ["spec"]` returns only those (cell and view intent) and the problems about them.
+is missing (for example the port sides for layout), and what the placed cells ask of you (above). `get_design_context`
+already carries a summary. With many items, `ids: ["s1", "c3"]` or `kinds: ["spec"]` returns only those (cell and
+view intent) and the problems about them.
 
 ## Write (inside a changeset)
 

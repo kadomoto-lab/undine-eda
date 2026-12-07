@@ -34,6 +34,7 @@ MAX_WRITES = int(os.environ["UNDINE_AGENT_MAX_WRITES"]) if os.environ.get("UNDIN
 RESULT_CHARS = 9000      # the in-app assistant's budget per result (results.py shortens a longer one, valid JSON)
 WAIT_S = 150             # how long run_checks / run_simulation wait for their jobs
 SWEEP_WAIT_S = 240       # how long check_specs / sweep wait; what is still running is collected by asking again
+SLOW_S = 60              # a run that took longer names the stand-ins its testbench's cells declare (_stand_ins)
 WAIT_JOB_MAX_S = 1800.0  # the longest wait for a job a caller can ask for (run_simulation wait_s, wait_for job:<id>)
 
 
@@ -3441,6 +3442,14 @@ def _intent_on(c: ToolCtx, a: dict, names: list[str]) -> list[str]:
     return out
 
 
+INSTANTIATED_NOTE = ("the cells this cell places say what their integrator must respect (integration: per instance, "
+                     "with this cell's nets at the ports named, a net inside a placed cell that does not reach its pins "
+                     "named by its path, xs.n1; depth 1 is placed here, deeper inside another cell) and which "
+                     "behavioural models of the same pins may stand in for them in a run (stand_ins: pass "
+                     "substitute {cell: stand_in} to run_simulation / check_specs; never applied by itself; one with "
+                     "invalid cannot be used)")
+
+
 def get_intent(c: ToolCtx, a: dict):
     lib, cell = _lib_cell(a)
     try:
@@ -3450,9 +3459,20 @@ def get_intent(c: ToolCtx, a: dict):
     ids, kinds = a.get("ids"), a.get("kinds")
     if (bad := [k for k in kinds or [] if k not in intent.KINDS]):
         raise ToolError(f"kinds: no kind {', '.join(map(str, bad))}; they are {', '.join(intent.KINDS)}")
+    inst = v.get("instantiated")
+    if a.get("instantiated") not in (None, "", False, "summary"):
+        if a["instantiated"] not in ("all", True, "true"):
+            raise ToolError("instantiated: all lists every integration constraint and stand-in of the cells this cell "
+                            "places (without it, a summary)")
+        try:
+            inst = c.srv.instantiated(c.work, lib, cell)
+        except Exception as e:
+            raise ToolError(f"the cells {lib}/{cell} places could not be read: {e}") from e
+    inst = {**inst, "note": INSTANTIATED_NOTE} if inst else None
     if not ids and not kinds:
         return {"intent": v["intent"], "problems": v["problems"],
-                "missing": {intent.STEPS[k]: [m["message"] for m in ms] for k, ms in v["requirements"].items() if ms}}
+                "missing": {intent.STEPS[k]: [m["message"] for m in ms] for k, ms in v["requirements"].items() if ms},
+                **({"instantiated": inst} if inst else {})}
     # only the items asked for (cell and view intent alike), and the problems and missing entries about them
     match = lambda it: (not ids or it.get("id") in ids) and (not kinds or it.get("kind") in kinds)   # noqa: E731
     m = v["intent"]
@@ -3466,6 +3486,8 @@ def get_intent(c: ToolCtx, a: dict):
            "missing": {intent.STEPS[k]: [x["message"] for x in ms if about(x["entry"])]
                        for k, ms in v["requirements"].items() if any(about(x["entry"]) for x in ms)},
            "note": "only the items asked for; without ids / kinds: the whole intent with notes, ports and supplies"}
+    if inst and a.get("instantiated") not in (None, "", False, "summary"):
+        out["instantiated"] = inst
     if ids and (unknown := [i for i in ids if i not in {it.get("id") for _, it in intent.all_items(m)}]):
         out["not_found"] = unknown
     return out
@@ -3700,14 +3722,26 @@ def run_simulation(c: ToolCtx, a: dict):
     while time.time() - t0 < wait and c.srv.jobs.status(job)["state"] in ("queued", "running") and not stopping(c.srv):
         time.sleep(0.5)
     st = c.srv.jobs.status(job)                               # "interrupted": an earlier server's, never to finish
+    asked = _flag(a, "stand_ins")
+
+    def hint(why: str) -> dict:
+        got = _stand_ins(c, {(lib, cell): set(st.get("substitute") or {})}, why)
+        return {"stand_ins": got} if got else {}
     if st["state"] in ("queued", "running"):                  # not an error: it goes on, and is collected later
-        return simresults.pending(job, lib, cell, c.srv.jobs.limit, c.changeset if c.reading else None)
+        out = simresults.pending(job, lib, cell, c.srv.jobs.limit, c.changeset if c.reading else None)
+        if asked or wait >= WAIT_S:     # a short wait (start now, collect later) is not a slow run
+            out.update(hint("asked" if asked else f"not finished within the wait ({wait:.0f} s)"))
+        return out
     if st["state"] != "done":
         f = simresults.failure(job, st)
         if st["state"] == "interrupted":
             f["next"] = f"run_simulation(lib='{lib}', cell='{cell}'{_also(c)}) without job runs it again"
+        if asked or st.get("timed_out"):
+            f.update(hint("asked" if asked else "the run reached its time limit"))
         raise ToolError("simulation " + str(f.pop("state") or "failed") + ": " + json.dumps(f, ensure_ascii=False))
     out = simresults.summary(job, a.get("signals"), a.get("output"), a.get("input"), cfg, sample)
+    if asked or float(st.get("seconds") or 0) >= SLOW_S:
+        out.update(hint("asked" if asked else f"the run took {float(st['seconds']):.0f} s"))
     if reads:                                   # one that cannot be read says why, the others still count
         look = out
         if wanted and "signals" in out:         # the signals they read, whichever the summary shows
@@ -3725,6 +3759,40 @@ def run_simulation(c: ToolCtx, a: dict):
         if why:
             out["measure_errors"] = why
     return out
+
+
+def _stand_ins(c: ToolCtx, testbenches: dict[tuple[str, str], set], why: str) -> dict | None:
+    """The stand-ins (design/integration.py) declared for the cells the testbenches place, at any depth, that their runs
+    did not use: `testbenches` {(lib, testbench): the cells already netlisted as stand-ins}. Named, never applied:
+    whether a model is close enough for what is measured is the caller's to judge (accuracy). None when there are
+    none."""
+    found, seen = [], set()
+    for (tlib, tb), used in testbenches.items():
+        try:
+            got = c.srv.instantiated(c.work, tlib, tb) or {}
+            used = set(used) | set(c.srv.substitutes(c.work, tlib, tb)[0])     # and the testbench's default ones
+        except Exception:                      # a stand-in hint must never fail the run's answer
+            continue
+        for st in got.get("stand_ins") or []:
+            if st.get("invalid") or st["cell"] in used or (st["cell"], st["stand_in"]) in seen:
+                continue
+            seen.add((st["cell"], st["stand_in"]))
+            found.append({"cell": st["cell"], "stand_in": st["stand_in"],
+                          **({"accuracy": st["accuracy"]} if st.get("accuracy") else {}),
+                          "testbench": f"{tlib}/{tb}", "instances": st["instances"][:4]})
+    if not found:
+        return None
+    return {"available": found[:8], "why": why,
+            "note": "behavioural models of the same pins their cells' intents declare; none was used. Pass substitute "
+                    "{cell: stand_in} to run with one where its accuracy is enough for what you measure (and say so)"}
+
+
+def _job_status(c: ToolCtx, jid: str) -> dict:
+    """A job's status in the working copy, {} when it cannot be read."""
+    try:
+        return c.srv.jobs.get(c.srv.project(c.work).path, jid).status()
+    except Exception:
+        return {}
 
 
 def _wait_s(v, default: float) -> float:
@@ -3785,7 +3853,7 @@ def _spec_probes(c: ToolCtx, lib: str, cell: str, ids) -> list[dict]:
     """specs.cell_probes as a tool's: its refusals a ToolError, and an intent without specs one too. Each spec's
     corners are checked again by _measure, with the call's stand-ins."""
     try:
-        model = c.srv.intent_view(c.work, lib, cell)["intent"]
+        model = c.srv.intent_view(c.work, lib, cell, instantiated=False)["intent"]
         found = specsmod.probes(model, lib, [ids] if isinstance(ids, str) else ids)
     except KeyError as e:
         raise ToolError(str(e).strip("'\"")) from e
@@ -3916,6 +3984,29 @@ def _txt(v, limit: int | None = RESULT_CHARS) -> str:
     return results.text(v, limit)
 
 
+def _spec_stand_ins(c: ToolCtx, a: dict, probes: list[dict], res: dict) -> dict:
+    """{"stand_ins": ...} (_stand_ins) for check_specs / sweep when the call asks (stand_ins) or its runs are slow: still
+    running, stopped at their time limit, or one took SLOW_S or more; else {}."""
+    runs = [x for row in res["rows"] for x in row.get("runs") or []]
+    if _flag(a, "stand_ins"):
+        why = "asked"
+    elif res.get("pending"):
+        why = "some runs are still going"
+    elif any(_job_status(c, f["job"]).get("timed_out") for f in res.get("failures") or [] if f.get("job")):
+        why = "a run reached its time limit"
+    elif (slow := max((float(_job_status(c, x["job"]).get("seconds") or 0) for x in runs
+                       if x.get("job")), default=0)) >= SLOW_S:
+        why = f"a run took {slow:.0f} s"
+    else:
+        return {}
+    tbs: dict[tuple[str, str], set] = {}
+    for p in probes:
+        if p.get("testbench"):
+            tbs.setdefault((p["lib"], p["testbench"]), set()).update(k for k, v in (p.get("substitute") or {}).items() if v)
+    got = _stand_ins(c, tbs, why)
+    return {"stand_ins": got} if got else {}
+
+
 def check_specs(c: ToolCtx, a: dict):
     """Measures the cell's specs on their testbenches (at corners / temperatures) and says which are met, by how much;
     per point the value of each spec, and with mismatch the statistics of the Monte Carlo runs."""
@@ -3924,6 +4015,7 @@ def check_specs(c: ToolCtx, a: dict):
     met = [s["status"] for s in out["specs"]]
     out["met"] = f"{met.count('met')}/{len(met)}"
     _tail(out, res)                             # runs, pending, failures before the per-point blocks, which are cut to fit
+    out.update(_spec_stand_ins(c, a, probes, res))
     if res["mismatch"]:
         out["mismatch"] = {**res["mismatch"], "stats": specsmod.mismatch_stats(probes, res["rows"])}
         return _fit(out, "mismatch", "stats", limit=_budget(c))
@@ -3989,6 +4081,7 @@ def sweep(c: ToolCtx, a: dict):
                            "and temperatures, of the finished runs (yield_pending: runs still running); check_specs with "
                            "mismatch gives the statistics"}
     _tail(out, res)                             # runs, pending, failures before the points, which are cut to fit
+    out.update(_spec_stand_ins(c, a, probes, res))
     out["points"] = rows
     return _fit(out, "points", limit=_budget(c))
 
@@ -5142,7 +5235,11 @@ SUBSTITUTE = {"substitute": {"type": "object", "additionalProperties": {"anyOf":
                                             "({'sar/sar_logic': null}: the cell itself). "
                                             "Refused when the pins differ (named) or a stand-in contains the cell it "
                                             "replaces; the result names the stand-ins used (substitute) and warns of one "
-                                            "that replaced nothing (substitute_warnings)"}}
+                                            "that replaced nothing (substitute_warnings)"},
+              "stand_ins": {"type": "boolean", "description": "name the stand-ins the placed cells' intents declare "
+                            "(rule stand_in: a behavioural model and its accuracy) that this run could use; also named "
+                            "unasked when a run is slow (still going, at its time limit, or over a minute). Never "
+                            "applied by itself: pass substitute"}}
 TIME_LIMIT = {"time_limit_s": {"type": "number", "description": f"stop a run still going after this many seconds (default "
                                f"{sim.TIMEOUT_S:g}, at most {sim.TIMEOUT_MAX_S:g}): a long transient (an ADC's conversions) "
                                "needs more than the default"}}
@@ -5652,12 +5749,13 @@ TOOLS: list[dict] = [
      "input_schema": _obj({"fresh": {"type": "boolean", "description": "run every check anew instead of reusing jobs that "
                                      "ran on the same inputs (default false)"}})},
     {"name": "get_intent", "write": False, "fn": get_intent,
-     "description": "The cell's design intent (in your working copy once a changeset is open), on two levels. The cell intent says what the cell has to achieve: notes, ports (kind, side), supplies, and items of kind goal / preference / constraint (strength must or should) / spec / context, each with why and source. views holds view intent: how one view (schematic, symbol, rtl, layout, test:<testbench cell>) realises it, each item linked with serves to the cell items it comes from. Plus problems against the schematic and what each flow step is missing. A summary is already in your design context. With ids / kinds: only those items (cell and view intent), and the problems about them.",
+     "description": "The cell's design intent (in your working copy once a changeset is open), on two levels. The cell intent says what the cell has to achieve: notes, ports (kind, side), supplies, and items of kind goal / preference / constraint (strength must or should) / spec / context, each with why and source. views holds view intent: how one view (schematic, symbol, rtl, layout, test:<testbench cell>) realises it, each item linked with serves to the cell items it comes from. Plus problems against the schematic and what each flow step is missing. A summary is already in your design context. With ids / kinds: only those items (cell and view intent), and the problems about them. instantiated: what the cells this cell places (its own libraries' or a dependency's) ask of their integrator, directly or inside another cell: integration constraints per instance with the nets at the ports they name, and stand-ins (behavioural models of the same pins) to pass as substitute; a summary comes with the whole intent, instantiated: all lists them all.",
      "input_schema": _obj({**LIBCELL, "ids": {"type": "array", "items": S, "description": "only these items, e.g. ['s1', 'c3']"},
-                           "kinds": {"type": "array", "items": {"type": "string", "enum": list(intent.KINDS)}, "description": "only items of these kinds"}},
+                           "kinds": {"type": "array", "items": {"type": "string", "enum": list(intent.KINDS)}, "description": "only items of these kinds"},
+                           "instantiated": {"type": "string", "enum": ["summary", "all"], "description": "the integration constraints and stand-ins of the placed cells: summary (default, with the whole intent) or all"}},
                           ["lib", "cell"])},
     {"name": "add_intent", "write": True, "fn": add_intent,
-     "description": "Add an item to the cell's design intent in your changeset; with view (schematic, layout, rtl, symbol or test:<testbench cell>) to that view's intent, linked with serves to the cell items it realises (requirements belong to the cell intent, how a view meets them to the view). Use it for what should outlast the task: a requirement or priority the user states (pass request with their words), a goal you were given, a constraint a person decided. kind: goal (direction to optimise), preference (how to trade off), constraint (to respect; strength must, the default, or should; rule e.g. {type: symmetric|match|place, instances: [M1, M2]} or {type: net, net: tail, min_width_um: 0.5}), spec (spec {measure: dc_gain_db, min: 60, testbench: tb_ac, output: out, analysis: {type: ac, fstop: 1G}}; output / analysis only for AC figures; meas: '.meas tran tphl TRIG v(in) VAL=0.9 RISE=1 TARG v(out) VAL=0.9 FALL=1' measures a delay or the like with measure tphl, without changing the testbench; for an ADC or a sample-and-hold, measure sndr_db / snr_db / thd_db / sfdr_db / enob / signal_dbfs with spectrum {bits: [d0, ..., d7] (LSB first) or signal: out, fs, points, start, full_scale?} and a tran analysis, as in run_simulation; measure may be settle(v(out), tol=0.5m, from=10n) or derived, e.g. max(t1, t2); corners / temps: where it is checked when check_specs is not told, a list or a mapping to the limits that differ there, e.g. corners {tt: {}, ss: {max: 97e-9}}; conditions: its own test conditions, as check_specs takes; substitute: {lib/cell: lib/cell}, a stand-in of the same pins netlisted for every instance of a cell in its runs, e.g. {'adc/sar_logic': 'adc/sar_logic_ideal'} for an SNDR from a long transient; missing: fail when a run whose .meas gives no value (it never triggered, e.g. a control that never clears) does not meet the spec, instead of leaving it not measured; check_specs measures it), context (background). In a testbench's own intent, a constraint with rule {type: substitute, cells: {lib/cell: lib/cell}} gives the stand-ins all its runs use by default. Not for one-off directions such as 'try W = 2'.",
+     "description": "Add an item to the cell's design intent in your changeset; with view (schematic, layout, rtl, symbol or test:<testbench cell>) to that view's intent, linked with serves to the cell items it realises (requirements belong to the cell intent, how a view meets them to the view). Use it for what should outlast the task: a requirement or priority the user states (pass request with their words), a goal you were given, a constraint a person decided. kind: goal (direction to optimise), preference (how to trade off), constraint (to respect; strength must, the default, or should; rule e.g. {type: symmetric|match|place, instances: [M1, M2]} or {type: net, net: tail, min_width_um: 0.5}), spec (spec {measure: dc_gain_db, min: 60, testbench: tb_ac, output: out, analysis: {type: ac, fstop: 1G}}; output / analysis only for AC figures; meas: '.meas tran tphl TRIG v(in) VAL=0.9 RISE=1 TARG v(out) VAL=0.9 FALL=1' measures a delay or the like with measure tphl, without changing the testbench; for an ADC or a sample-and-hold, measure sndr_db / snr_db / thd_db / sfdr_db / enob / signal_dbfs with spectrum {bits: [d0, ..., d7] (LSB first) or signal: out, fs, points, start, full_scale?} and a tran analysis, as in run_simulation; measure may be settle(v(out), tol=0.5m, from=10n) or derived, e.g. max(t1, t2); corners / temps: where it is checked when check_specs is not told, a list or a mapping to the limits that differ there, e.g. corners {tt: {}, ss: {max: 97e-9}}; conditions: its own test conditions, as check_specs takes; substitute: {lib/cell: lib/cell}, a stand-in of the same pins netlisted for every instance of a cell in its runs, e.g. {'adc/sar_logic': 'adc/sar_logic_ideal'} for an SNDR from a long transient; missing: fail when a run whose .meas gives no value (it never triggered, e.g. a control that never clears) does not meet the spec, instead of leaving it not measured; check_specs measures it), context (background). In a testbench's own intent, a constraint with rule {type: substitute, cells: {lib/cell: lib/cell}} gives the stand-ins all its runs use by default. For whoever places the cell: a constraint with rule {type: integration, ports: [UP, DN]} (ports optional) is an integration constraint every cell instantiating it is shown; a context item with rule {type: stand_in, cell: lib/cell, accuracy: 'what it models, how close, checked on which specs'} declares a behavioural model of the same pins in the same order. Not for one-off directions such as 'try W = 2'.",
      "input_schema": _obj({**LIBCELL, "kind": {"type": "string", "enum": list(intent.KINDS)}, "text": S,
                            "strength": {"type": "string", "enum": list(intent.STRENGTHS)}, "rule": {"type": "object"},
                            "spec": {"type": "object"}, "serves": {"type": "array", "items": S},

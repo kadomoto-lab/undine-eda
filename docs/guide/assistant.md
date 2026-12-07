@@ -67,8 +67,9 @@ as a constraint naming an instance the schematic no longer has, are listed below
 redo, and in a proposal they appear in the review like any other change. The file is `<cell>/<cell>.intent.yaml` in the
 library (the cell's folder).
 
-The agent always receives the intent of the cell it works on (in its design context; `get_intent` for all of it). It
-works from it, never relaxes a *must* constraint or a spec on its own (it proposes the change instead), and records what
+The agent always receives the intent of the cell it works on (in its design context; `get_intent` for all of it),
+with what the cells it places ask of their integrator: their integration constraints per instance and their stand-ins
+(see [What a cell asks of its integrator](cells.md#what-a-cell-asks-of-its-integrator)). It works from it, never relaxes a *must* constraint or a spec on its own (it proposes the change instead), and records what
 you state as a lasting requirement or priority with `add_intent`, quoting your words; one-off directions stay out.
 When you later confirm or extend an item, it adds your words to that item with `update_intent` (`request`): the panel
 shows them under the words the item came from, each with its date, and none is ever replaced. Its intent tools are
@@ -404,7 +405,9 @@ outdated or without the schematic's ports, and say what to run.
 
 **Stand-ins.** The same tools take `substitute: {'lib/cell': 'lib/cell'}` to simulate every instance of a cell as a
 behavioural model with the same pins, for example an ADC's SAR controller in a long FFT run. A spec or a testbench's
-intent can keep it, and the answer names the stand-ins it used (see [Stand-ins](verification.md#stand-ins)).
+intent can keep it, and the answer names the stand-ins it used (see [Stand-ins](verification.md#stand-ins)). A slow
+run (or one with `stand_ins: true`) also names the stand-ins the placed cells declare that it did not use, never using
+one by itself.
 
 ## Watching and stopping a turn
 

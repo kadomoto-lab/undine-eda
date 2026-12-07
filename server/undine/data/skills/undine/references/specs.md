@@ -66,6 +66,13 @@ the worst case. The worst case is only ever taken from points that were measured
   and then. `substitute_warnings` lists a substitution that replaced nothing (the cell is not in the testbench). A
   testbench run twice at a point (a spec with stand-ins next to one without) is named per run in the point's `jobs`,
   with the specs it measured: `tb_adc_fft (s1)`.
+- **Declared stand-ins.** A cell can declare its behavioural model in its own intent (a context item with
+  `rule: {type: stand_in, cell: "lib/cell", accuracy: "..."}`, [intent.md](intent.md#for-whoever-places-the-cell)).
+  When a run is slow (still going after the wait, stopped at its time limit, or over a minute) or you pass
+  `stand_ins: true`, `run_simulation`, `check_specs` and `sweep` name the declared stand-ins the run did not use in
+  `stand_ins` (cell, model, accuracy, testbench, instances); a run started with a shorter wait than the default
+  (to collect later) is not counted as slow, and a declared stand-in a run would refuse is not named. Nothing is substituted by itself: pass `substitute` when
+  the accuracy is enough for what you measure, and report the value as measured with the model.
 
 ```
 add_intent(lib="mylib", cell="inv", kind="spec", text="falling delay under 50 ps", reason="...", spec={

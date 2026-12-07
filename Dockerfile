@@ -121,9 +121,14 @@ RUN git config --global user.name "Undine" && git config --global user.email "un
 # oscillators, ...; schematics, DRC / LVS-clean layouts, testbenches and specs) and sky130_dig_ip (34 digital cells:
 # an RV32I CPU and a small SoC, APB peripherals, FIFOs, a RAM, ...; RTL with testbenches, 33 of them hardened into
 # DRC-clean layouts); Apache-2.0 (LICENSE). A git clone on its branch master, so `git pull` there brings later releases. Run results (runs/) are not in its repository: check_specs and the checks run them again.
+# `undine git-setup` registers Undine's merge driver, layout diff and pre-commit hook in the clone's own .git/config
+# (a clone has none of it): without it, opening a changeset there is refused (not_set_up). The repository already
+# carries the .gitattributes / .gitignore lines git-setup adds, so the working tree stays clean (checked).
 RUN git clone -q "${SKY130_IP_REPO}" "$UNDINE_ROOT/sky130_ip" \
  && git -C "$UNDINE_ROOT/sky130_ip" checkout -q -B master "${SKY130_IP_COMMIT}" \
  && test "$(git -C "$UNDINE_ROOT/sky130_ip" rev-parse HEAD)" = "${SKY130_IP_COMMIT}" \
+ && undine git-setup sky130_ip \
+ && test -n "$(git -C "$UNDINE_ROOT/sky130_ip" config --local --get merge.undine.driver)" \
  && test -z "$(git -C "$UNDINE_ROOT/sky130_ip" status --porcelain)" \
  && git -C "$UNDINE_ROOT/sky130_ip" gc -q --prune=now
 # the tutorials' `pixi run ...`: this image has no pixi, and its environment is always active (docker/pixi-shim.sh)

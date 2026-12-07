@@ -2165,7 +2165,10 @@ def create_app(srv: Server, static_dir: Path | None) -> FastAPI:
 
     @app.get("/api/projects")
     def projects():
-        return [p.public() for p in srv.store.list()] + [{"name": n, "error": why} for n, why in srv.store.broken().items()]
+        # "name": the folder, which the URLs name it by; one whose project.json names it otherwise has name_mismatch
+        # (Project.public: the message and the command that fixes it)
+        return [{**p.public(), "name": p.path.name} for p in srv.store.list()] + \
+            [{"name": n, "error": why} for n, why in srv.store.broken().items()]
 
     @app.post("/api/projects")
     def new_project(req: NewProject):

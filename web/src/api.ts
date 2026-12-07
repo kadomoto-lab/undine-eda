@@ -14,6 +14,9 @@ export interface ProjectInfo {
   pdk_upgrade?: string | null;       // the supported version of the same PDK on this server
   created?: string;
   error?: string;                    // project.json cannot be read (a git merge left conflict markers): name only
+  // project.json names it otherwise than its folder (a copy or a clone keeps the original's name); `name` above is
+  // the folder's, which the URLs use; fix: the command line that sets the name to the folder's
+  name_mismatch?: { folder: string; name: string; fix: string; message: string };
 }
 export interface LibraryInfo {
   name: string;

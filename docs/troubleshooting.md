@@ -1140,6 +1140,22 @@ out of that repository:
 pixi run python -m undine git-setup PROJECT
 ```
 
+A clone of a project (`git clone`) never has this setup: git does not copy a repository's configuration. Run the
+command in every clone.
+
+### `project.json names it '…', not '…'`
+
+**Cause.** The project was copied or cloned into a folder of another name, and its `project.json` still has the
+original's `"name"`. Undine finds a project by its folder, but the command lines it prints and its records use the
+name. `lib status` reports it as an issue, `undine doctor` as a note, and the project list marks the project with ⚠
+(the message is its tooltip).
+
+**Fix.** Set the name to the folder's, or rename the folder to the name:
+
+```sh
+pixi run python -m undine fix-name PROJECT
+```
+
 ### Opening a changeset is refused because of a library
 
 **Cause.** A library of the project is a symbolic link that leads out of the project (or nowhere), an absolute link, a

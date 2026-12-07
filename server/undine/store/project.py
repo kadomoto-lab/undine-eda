@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import threading
 import time
 from dataclasses import dataclass, field
@@ -47,6 +48,29 @@ def check_name(name: str) -> str:
     if not NAME_RE.match(name or ""):
         raise ValueError(f"invalid name: {name!r}")
     return name
+
+
+def name_mismatch(path: Path, name) -> dict | None:
+    """The project in directory `path` whose project.json names it `name`, when that is not its folder's name: a copy
+    or a clone of a project under another folder keeps the original's "name". Undine finds a project by its folder
+    (ProjectStore.get, the URLs), while its name is what the command lines it prints, the records and the listing
+    use: {"folder", "name", "fix" (the command that sets the name to the folder's), "message"}; None when they agree,
+    and for a changeset's working copy or baseline (<root>/.changesets/...: its folder is never the project's)."""
+    folder = Path(path).name
+    if name == folder or ".changesets" in Path(path).parts:
+        return None
+    fix = f"undine fix-name {folder}"
+    root = Path(path).parent
+    try:
+        from undine.__main__ import DEFAULT_ROOT        # the command line's (it imports the store)
+        if os.path.abspath(root) != os.path.abspath(DEFAULT_ROOT.expanduser()):
+            fix = f"undine --root {shlex.quote(str(root))} fix-name {shlex.quote(folder)}"
+    except Exception:                                   # no command line here: the plain form
+        pass
+    return {"folder": folder, "name": name, "fix": fix,
+            "message": f"project {folder}: project.json names it {name!r}, not {folder!r} (its folder, which Undine "
+                       f"finds it by; a copy or a clone keeps the original's name): run `{fix}` to set the name to "
+                       f"the folder's, or rename the folder to {name}"}
 
 
 _COMPONENT_BASE = os.sep + "_"
@@ -338,6 +362,13 @@ class Project:
     def name(self) -> str:
         return self.meta["name"]
 
+    def name_mismatch(self) -> dict | None:
+        """project.json's name against the folder's (name_mismatch); None when they agree, and on a changeset's
+        working copy or baseline."""
+        if not self.MIGRATES:
+            return None
+        return name_mismatch(self.path, self.meta.get("name"))
+
     @property
     def pdk(self) -> Pdk | None:
         pid = self.meta.get("pdk")
@@ -589,6 +620,7 @@ class Project:
             "pdk_upgrade": (lambda u: u.id if u and pcell.macros_dir(u) and u.id != pdk.id else None)(
                 pick_pdk(self.pdks, pdk.name)) if pcell.legacy(pdk) else None,
             "created": self.meta.get("created"),
+            **({"name_mismatch": m} if (m := self.name_mismatch()) else {}),
         }
 
 
@@ -622,6 +654,18 @@ class ProjectStore:
                 json.loads(p.read_text())
             except ValueError as e:
                 out[p.parent.name] = f"project.json cannot be read ({e}): a git merge may have left conflict markers in it"
+        return out
+
+    def name_mismatches(self) -> list[dict]:
+        """name_mismatch of each project whose project.json can be read and names it otherwise than its folder."""
+        out = []
+        for p in sorted(self.root.glob("*/project.json")):
+            try:
+                meta = json.loads(p.read_text())
+            except (OSError, ValueError):     # broken() says so
+                continue
+            if isinstance(meta, dict) and (m := name_mismatch(p.parent, meta.get("name"))):
+                out.append(m)
         return out
 
     def get(self, name: str) -> Project:

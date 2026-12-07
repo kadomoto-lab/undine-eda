@@ -1179,6 +1179,22 @@ UI では「…がこの変更セットを編集中です。完了まで読み�
 pixi run python -m undine git-setup PROJECT
 ```
 
+プロジェクトを `git clone` したものには、このセットアップがありません(git はリポジトリの設定をコピーしません)。クローンごとに
+このコマンドを実行します。
+
+<a id="projectjson-names-it-not"></a>
+### `project.json names it '…', not '…'`
+
+**原因。** プロジェクトを別の名前のフォルダにコピーまたはクローンし、その `project.json` の `"name"` が元のままです。Undine は
+プロジェクトをフォルダで見つけますが、表示するコマンドラインや記録には名前を使います。`lib status` は問題(issue)として、
+`undine doctor` は注記として示し、プロジェクトの一覧ではプロジェクトに ⚠ が付きます(ツールチップがメッセージです)。
+
+**対処。** 名前をフォルダの名前に合わせるか、フォルダを名前に合わせて変えます:
+
+```sh
+pixi run python -m undine fix-name PROJECT
+```
+
 <a id="opening-a-changeset-is-refused-because-of-a-library"></a>
 ### ライブラリのせいで changeset を開くのを断られる
 

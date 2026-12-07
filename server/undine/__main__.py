@@ -37,6 +37,8 @@
                                                  --root, their changesets, and the ones that synced elsewhere)
     python -m undine git-setup PROJECT           make the project a git repository that diffs layout cells as text
                                                  and merges a cell's files object by object
+    python -m undine fix-name PROJECT            set project.json's name to the folder's (a copy or a clone keeps
+                                                 the original's; lib status, doctor and the project list say so)
     python -m undine textconv FILE.oas           a layout file as text (what git-setup registers for git diff)
     python -m undine merge-driver [--virtual-base] BASE OURS THEIRS PATH   the merge driver git-setup registers (git
                                                  runs it; --virtual-base: for the merge of a criss-cross merge's bases)
@@ -135,6 +137,33 @@ def _install_hook(d: Path, git) -> str | None:
     path.write_text(_hook(old, run))
     path.chmod(0o755)
     return None
+
+
+def fix_name(store: ProjectStore, folder: str) -> int:
+    """`undine fix-name PROJECT`: sets project.json's "name" to the folder's (store.project.name_mismatch), the rest
+    of the file kept as it is. Changesets, their branches and the store's shadow folders are by folder already."""
+    import json
+
+    from undine.store.project import check_name, name_mismatch
+
+    check_name(folder)
+    path = store.root / folder / "project.json"
+    if not path.is_file():
+        print(f"error: no project {folder}")
+        return 1
+    try:
+        meta = json.loads(path.read_text())
+    except ValueError as e:
+        print(f"error: {path} cannot be read ({e}): a git merge may have left conflict markers in it")
+        return 1
+    m = name_mismatch(path.parent, meta.get("name"))
+    if m is None:
+        print(f"{folder}: project.json names it {folder} already")
+        return 0
+    meta["name"] = folder
+    path.write_text(json.dumps(meta, indent=2) + "\n")         # as Project.save writes it
+    print(f"{path}: name {m['name']!r} -> {folder!r}")
+    return 0
 
 
 def git_setup(d: Path, say: Callable[[str], object] | None = print) -> dict:
@@ -820,6 +849,9 @@ def main() -> None:
     pkg_parser(sub)                                 # pkg search ... vendor: pkgcli.py
     g = sub.add_parser("git-setup")
     g.add_argument("project")
+    fn = sub.add_parser("fix-name", help="set project.json's name to the project's folder name (a copy or a clone "
+                                         "keeps the original's)")
+    fn.add_argument("project", help="the project's folder")
     ms = sub.add_parser("mcp-stdio", help="local MCP entry for desktop LLM clients: starts or reuses Undine, opens the review")
     ms.add_argument("--url", help="the Undine server (default $UNDINE_URL or http://127.0.0.1:8700); with --ssh, as seen on that host")
     ms.add_argument("--ssh", metavar="HOST", help="Undine runs on HOST (user@host or an ~/.ssh/config alias; default $UNDINE_SSH): "
@@ -915,7 +947,7 @@ def main() -> None:
     if args.cmd == "doctor":
         from undine.doctor import run
 
-        raise SystemExit(run(pdks))
+        raise SystemExit(run(pdks, store))
     elif args.cmd == "pdks":
         args.pdk_cmd = "list"
         pdk_command(args, store, pdks)
@@ -982,7 +1014,12 @@ def main() -> None:
 
         raise SystemExit(pkg_run(args, store))
     elif args.cmd == "git-setup":
-        git_setup(store.get(args.project).path)
+        prj = store.get(args.project)
+        git_setup(prj.path)
+        if m := prj.name_mismatch():
+            print(f"! {m['message']}")
+    elif args.cmd == "fix-name":
+        raise SystemExit(fix_name(store, args.project))
     elif args.cmd == "serve":
         import signal
         import threading

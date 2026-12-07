@@ -966,15 +966,32 @@ TT_DOCS_SECTIONS = ("How it works", "How to test", "External hardware")    # wha
 TT_DOCS_MAX = 1 << 20                         # bytes of the Markdown file, and of each file it shows
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*[\"'])?\s*\)")
 _MD_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.M)
+_MD_IMAGE_REF = re.compile(r"!\[([^\]]*)\]\[([^\]]*)\]")            # ![alt][ref], ![ref][]
+_MD_REF_DEF = re.compile(r"^ {0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?", re.M)
+_HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", re.I)
+
+
+def _image_links(text: str) -> list[str]:
+    """The images a Markdown text shows, in order and once each: inline (`![..](x.png)`), by reference (`![..][ref]`
+    or `![ref][]` with a definition `[ref]: x.png`) and as HTML (`<img src="x.png">`)."""
+    refs = {k.strip().casefold(): v for k, v in _MD_REF_DEF.findall(text)}
+    links = list(_MD_IMAGE.findall(text))
+    for alt, ref in _MD_IMAGE_REF.findall(text):
+        target = refs.get((ref or alt).strip().casefold())
+        if target:
+            links.append(target)
+    links += [next(x for x in m if x) for m in _HTML_IMG.findall(text) if any(m)]
+    return list(dict.fromkeys(links))
 
 
 def tt_docs(project_path: Path, docs) -> dict | None:
     """The export's `docs` param: a Markdown file of the project (a path from the project directory, e.g.
     libs/<lib>/info.md, a library's datasheet) that becomes the bundle's docs/info.md in place of the page to complete
     (_info_md). None when it is blank. Refused (ValueError) unless it is a readable UTF-8 .md file of at most
-    TT_DOCS_MAX bytes inside the project. The images it shows by a relative link (`![..](block.png)`, below its folder)
-    go along into docs/ at the same relative path. Returns {"path" (from the project), "text", "assets": [(source,
-    path in docs/)], "missing": [links to no file, or out of its folder], "sections": [the template's sections it lacks]}."""
+    TT_DOCS_MAX bytes inside the project. The images it shows by a relative link (`![..](block.png)`, `![..][ref]`
+    or `<img src="block.png">`: _image_links; below its folder) go along into docs/ at the same relative path.
+    Returns {"path" (from the project), "text", "assets": [(source, path in docs/)], "missing": [links to no file, or
+    out of its folder], "sections": [the template's sections it lacks]}."""
     if docs is None or (isinstance(docs, str) and not docs.strip()):
         return None
     if not isinstance(docs, str):
@@ -996,7 +1013,7 @@ def tt_docs(project_path: Path, docs) -> dict | None:
         raise ValueError(f"'docs' {docs!r}: not UTF-8 text ({e})") from e
     base = os.path.dirname(src)
     assets, missing = [], []
-    for link in dict.fromkeys(_MD_IMAGE.findall(text)):
+    for link in _image_links(text):
         if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:|^/|^#", link):        # a URL, an absolute path, an anchor: as it is
             continue
         target = os.path.realpath(os.path.join(base, link.split("#")[0].split("?")[0]))

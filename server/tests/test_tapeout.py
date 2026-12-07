@@ -659,6 +659,23 @@ def test_export_refuses_docs_outside_the_project_or_not_markdown(tmp_path):
     assert "../notes.txt" in c["detail"] and not (proj / r["dir"] / "notes.txt").exists()
 
 
+def test_docs_images_by_reference_and_html_go_along_too(tmp_path):
+    """tt_docs takes the images a datasheet shows by reference (`![..][ref]`, `![ref][]`) and as HTML (`<img src>`),
+    not only inline ones; one that is no file warns as an inline one does."""
+    text = ("## How it works\n\n![Tile][tile]\n\n![wave][]\n\n<img src=\"img/b.png\" width=300>\n"
+            "<IMG alt='x' SRC='img/gone.png'>\n\n## How to test\n\n## External hardware\n\nNone.\n\n"
+            "[tile]: img/tile.png\n[Wave]: <img/w.png> \"the waveform\"\n[plain]: img/unused.png\n")
+    proj = _with_datasheet(tmp_path / "p", text)
+    for f in ("b.png", "w.png", "unused.png"):
+        (proj / "libs" / "lib" / "img" / f).write_bytes(b"\x89PNG " + f.encode())
+    assert tapeout._image_links(text) == ["img/tile.png", "img/w.png", "img/b.png", "img/gone.png"]
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": "libs/lib/info.md"})
+    docs = proj / r["dir"] / "docs" / "img"
+    assert sorted(x.name for x in docs.iterdir()) == ["b.png", "tile.png", "w.png"]     # a link, not an image: no
+    c = next(x for x in r["checks"] if x["id"] == "tt_docs")
+    assert c["status"] == "warn" and "with 3 images" in c["detail"] and "img/gone.png" in c["detail"]
+
+
 def test_the_tt_target_offers_the_docs_field():
     assert tapeout.TARGETS["tt-sky130-analog"]["params"]["docs"] == ""
 

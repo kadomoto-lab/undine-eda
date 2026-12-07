@@ -48,7 +48,8 @@ template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and
 
 `docs` (the **Datasheet** field) makes `docs/info.md` a Markdown file of the project instead of that page to complete:
 a path from the project directory, usually the library's own datasheet (`libs/<lib>/info.md`). The images it shows
-with a relative link below its folder (`![layout](img/tile.png)`) go into `docs/` at the same path. A path outside the
+with a relative link below its folder (inline `![layout](img/tile.png)`, by reference `![layout][tile]` with
+`[tile]: img/tile.png`, or HTML `<img src="img/tile.png">`) go into `docs/` at the same path. A path outside the
 project, a file that is not `.md`, not UTF-8 or over 1 MiB is refused before anything is written. The bundle's
 `tt_docs` check warns when the file lacks one of the template's sections (*How it works*, *How to test*,
 *External hardware*: Tiny Tapeout's docs workflow builds the datasheet from them) or shows an image that is not there,

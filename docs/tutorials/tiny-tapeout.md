@@ -377,8 +377,9 @@ The Tapeout tab has the same layout checks, sign-off suite and submission bundle
 
 ## What you learned
 
-- A Tiny Tapeout analog tile is a top cell `tt_um_...` with a wrapper schematic and a layout that has the project
-  boundary, the template pins on met4 and the power stripes. `examples/make_tt_inverter.py` builds one through the
+- A Tiny Tapeout analog tile is a top cell (of any name: the export's `top_module`, `tt_um_...`, names it in the
+  GDS) with a wrapper schematic and a layout that has the project boundary, the template pins on met4 and the power
+  stripes. `examples/make_tt_inverter.py` builds one through the
   HTTP API.
 - The Tapeout tab checks the layout against the precheck's layout rules and checks the project information against
   the wiring.

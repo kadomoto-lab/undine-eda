@@ -91,7 +91,7 @@ echo 'ANTHROPIC_API_KEY=sk-ant-...' >> ~/.undine/env      # optional: UNDINE_LLM
 (座標は µm、5 nm にスナップ): `get_layout_info`、`get_device_geometry`、`query_shapes`、`sync_layout`(レイアウトビューを作る。回路図の
 パラメータ変更に合う PCell に、その場で差し替える。足りないデバイスを置き、`sky130_fd_sc_hd__inv_1` のような PDK の標準セルは PDK の GDS
 から取る)、`place_pcell`、`place_array`、`add_box`、`add_path`、`add_label`、`move_instance`、`swap_instances`、`delete_instances`、
-`delete_shapes`、`delete_unused_cells`、`delete_cell`、`restore_changeset`、ブロックを組み立てる `create_library`、`place_cell`、`import_layout`(後述)。
+`delete_shapes`、`delete_unused_cells`、`delete_cell`、`restore_changeset`、ブロックを組み立てる `create_library`、`place_cell`、`import_layout`(後述)、Tiny Tapeout のタイルを組み立てる `tt_frame`、`tt_connect_pin`、`tt_power`、`tt_tie_row`、`tt_antenna_diode`、`tt_floorplan`、`tt_connectivity`([タイルを組み立てる](tapeout.ja.md#assembling-a-tile))。
 PDK のレイヤースタック上に描くツール(sky130、GF180MCU、IHP SG13G2。タップとリングは sky130 のみ): `route`(1 層の配線を 2 つの端の間に引く。端は点、`"XMS:S"` のようなデバイス端子(1 つの部品のものは `"child@x,y:S"`)、
 名前で指したネット。端が別の層にあればビアスタックでつなぐ。直線、L 字、Z 字、行く手にあるものを回り込む道のうち、ほかのネットに触れず
 スペースを守る最初のもの。ポリを拡散の上には通さない。点と曲がり角はすべて 5 nm グリッドに乗る。ビアのパッドは出ていく向きに沿わせ、

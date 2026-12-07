@@ -465,9 +465,34 @@ def tt_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> lis
     nw, ur = _region(layout, cell, NWELL), _region(layout, cell, URPM)
     viol = nw.separation_check(ur, int(round(0.7 / dbu)), True).count() if not ur.is_empty() else 0
     out.append(Check("tt_urpm", "nwell to urpm spacing >= 0.7 um", "fail" if viol else "pass", f"{viol} violations" if viol else ""))
+    out.append(_tt_metal(layout, cell, pdk))
     out.append(Check("tt_verilog", "Verilog syntax (src/project.v) is checked with Yosys by the shuttle", "manual",
                      "yosys is not part of Undine's tools; the bundle contains a stub that only declares the ports"))
     return out
+
+
+def _tt_metal(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk) -> Check:
+    """The supplies and pins in metal alone (layouts/ttassembly.connectivity: li1 to met4, no diffusion or substrate,
+    which the flat LVS with VGND as the substrate joins): every ground / power label of the hierarchy on a VGND /
+    VDPWR stripe's net, VGND and VDPWR not one net, every top label on metal. A label of a placed cell on a stripe's
+    net and two top labels on one net warn: a pin tied to a supply, or outputs tied together, can be the design (the
+    tt_connectivity tool takes those as `tied` and fails the rest)."""
+    from undine.layouts import ttassembly
+
+    title = "Supplies and pins connected in metal (no open to a stripe, no short)"
+    prof = pdk.profile if pdk is not None else None
+    if prof is None or prof.stack is None:
+        return Check("tt_metal", title, "manual", "the PDK has no layer stack in Undine")
+    res = ttassembly.connectivity(layout, cell, prof, limit=6, strict=False)
+    many = lambda n, what: f"{n} {what}" + ("" if n == 1 else "s")      # noqa: E731
+    if not res["ok"]:
+        return Check("tt_metal", title, "fail", many(res["error_count"], "problem") + ": " + "; ".join(res["errors"][:4]))
+    summary = (f"{res['labels']} labels: {res['ground_labels']} ground, {res['power_labels']} power, "
+               f"{res['top_nets']} top nets")
+    if res["warning_count"]:
+        return Check("tt_metal", title, "warn", many(res["warning_count"], "label") + " on a supply or shared net (by "
+                     "design? tt_connectivity with tied fails the rest): " + "; ".join(res["warnings"][:4]))
+    return Check("tt_metal", title, "pass", summary)
 
 
 def _unknown_layers(layout: kdb.Layout, pdk: Pdk) -> list[str]:

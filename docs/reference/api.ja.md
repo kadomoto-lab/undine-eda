@@ -506,3 +506,30 @@ RTL は `{"kind": "text", "do"}`、どちらかの版が読めないときは `{
 (`inst:M2:prop:W`、`wire:<端点>`、`shape:<cell>:<layer>`、`item:<id>` など)。`what` は `undine diff` が出力する英語で、
 パネルは知っている形の `id` から、UI の言語で自分で文を作ります。同じく `verify` の `why` と `notes` は merge-check の英語で、
 `reason` と `note_codes` が同じ内容をデータとして持ちます。
+
+
+## Tiny Tapeout のタイルのチェック { #tiny-tapeout-tile-checks }
+
+エージェントのツール `tt_floorplan` と `tt_connectivity` が返す、Tiny Tapeout のタイルの 2 つのチェック
+([タイルを組み立てる](../guide/tapeout.ja.md#assembling-a-tile))です。プロジェクトの PDK が sky130 系でなければ 400 です:
+
+```
+POST /api/p/{project}/l/{lib}/tapeout/{cell}/floorplan
+     {"blocks"?: [{"name", "cell", "lib"?, "x", "y", "rot"?, "mirror"?} | {"name", "w", "h", "x", "y"}],
+      "links"?: [{"from", "to"} | [from, to]], "on_pins"?: [name], "tiles"?: "1x2" | "2x2",
+      "min_gap"?: um, "max_utilisation"?: 0.8, "layers"?: ["met2", "met3"]}
+  -> {"ok", "errors", "warnings", "area": {"die_um2", "blocks_um2", "utilisation_pct", "blocks"},
+      "placement": {name: box}, "pin_sides": [{"pin", "edge", "to_edge_um", "faces", "toward"}],
+      "groups": [{"between", "links", "jogs", "pitch_um", "max_offset_um"}],
+      "channels": [{"between", "box_um", "depth_um", "jogs", "tracks", "capacity"}],
+      "stripes", "tiles", "links", "links_from"?, "standard_cells_left_out"?}
+POST /api/p/{project}/l/{lib}/tapeout/{cell}/connectivity
+     {"ground"?: [name], "power"?: [name], "tied"?: ["pin" | "instance.pin" | "cell.pin"]}
+  -> {"ok", "errors"(最初の 40 件), "error_count", "warnings", "warning_count", "labels", "ground_labels", "power_labels", "top_nets",
+      "expected", "schematic", "not_in_schematic"?}
+```
+
+`blocks` がなければ、フロアプランはセルに置いたセル(スタンダードセルは除く)で、`links` がなければ、リンクはそれらとテンプレートの
+ピンの間の回路図のネットです。箱の座標は um です。`ground` と `power` は、組み込みの名前にラベルの名前を加えます。`tied` は、設計として電源につないだラベルや互いにつないだラベルを
+挙げます。ブロックとテンプレートのピンの間のフロアプランのグループやチャネルは、辺を名前にします(`tt:top`、`tt:bottom`)。changeset の
+作業コピーはプロジェクト `{project}~{changeset}` です。

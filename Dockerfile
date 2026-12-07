@@ -11,11 +11,11 @@
 ARG UBUNTU=ubuntu:24.04
 # the sky130 commit Undine is tested with (server/undine/pdks/profiledata.py; the build stage checks it is still that)
 ARG SKY130_COMMIT=8afc8346a57fe1ab7934ba5a6056ea8b43078e71
-# the commit of kadomoto-lab/sky130_ip the image's project `sky130_ip` is cloned at (its release sky130_ana_ip 0.2.0 and
-# sky130_dig_ip 0.2.0, plus the repository's root LICENSE); the clone checks out exactly this commit, so a moved branch
+# the commit of kadomoto-lab/sky130_ip the image's project `sky130_ip` is cloned at (its release sky130_ana_ip 0.3.0 and
+# sky130_dig_ip 0.3.0); the clone checks out exactly this commit, so a moved branch
 # or tag cannot change the image
 ARG SKY130_IP_REPO=https://github.com/kadomoto-lab/sky130_ip.git
-ARG SKY130_IP_COMMIT=ab11c25d67b87ad5fe262c9a5300461bb9426a70
+ARG SKY130_IP_COMMIT=92acb45122dbd1a8b05b0b77963302e9c42244a6
 
 # ---------------------------------------------------------------------------------------------------------------- pdk
 FROM python:3.12-slim AS pdk

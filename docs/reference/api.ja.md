@@ -40,6 +40,10 @@ UI が行うことはすべて Design API への HTTP 呼び出しです。ス�
 - `POST /api/p/{project}/netgen-lvs` は、回路図の代わりに `librelane_run`(ジョブ ID)を受け付けます。参照は、その LibreLane の実行の電源付き
   ネットリスト(`final/pnl` とマクロの `.pnl.v`)に PDK の標準セルを加えたものです。回路図のないセルのサインオフ一式は、GDS がレイアウトである
   終了済みの最新の実行を、なければ最新の実行を使います([ハード化したラッパーの LVS](../guide/tapeout.md#lvs-of-a-hardened-wrapper))。
+- Tiny Tapeout のエクスポート(`POST .../l/{lib}/tapeout/{cell}/export`、対象 `tt-sky130-analog`)は、`params` に `docs` を
+  受け付けます。プロジェクトの Markdown ファイル(プロジェクトのディレクトリからのパス、例 `libs/<lib>/info.md`)で、記入用のページの
+  代わりにバンドルの `docs/info.md` になり、そのフォルダの下の画像で表示しているものも入ります。プロジェクトの外のパス、1 MiB 以下の
+  UTF-8 の `.md` でないファイルは 400 です。このときバンドルのチェックに `tt_docs` が加わります([テープアウト](../guide/tapeout.md#tiny-tapeout-sky130-analog))。
 - ChipFoundry のエクスポート(`POST .../l/{lib}/tapeout/{cell}/export`、対象 `chipfoundry-caravel`)は、`params` に `template`(サーバー上の
   caravel_user_project のチェックアウト)、`run`、`user_defines`、`dv` を受け付け、そのときバンドルに `caravel_user_project/` を書きます
   ([リポジトリのツリー](../guide/tapeout.md#the-repository-tree))。`--import-root` の外のパスは 403、ないパスは 404、終了した LibreLane の実行が

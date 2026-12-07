@@ -313,7 +313,7 @@ DRC デッキ、Magic の DRC、Magic の[アンテナチェック](../guide/tap
 | `lef/tt_um_undine_inv.lef` | ピンだけの抽象ビュー。テンプレートのすべてのピンと電源ストライプ |
 | `src/project.v` | モジュールの Verilog のポートのスタブ(ポートだけで、回路はレイアウトです) |
 | `info.yaml` | 手順 4 のプロジェクト情報。Tiny Tapeout の形式(`yaml_version: 6`)です |
-| `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*(クロックと、説明したピンの表付き)、*External hardware* |
+| `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*(クロックと、説明したピンの表付き)、*External hardware*。**データシート**(`docs`)にプロジェクトの Markdown ファイルを指定したときは、そのファイル([テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog)) |
 | `report.json` | エクスポートの記録。PDK とツールのバージョン、チェックの結果、サインオフの状態、ファイルのハッシュ |
 | `vendor/` | プロジェクトが固定した依存関係とそのライセンス(`LICENSES.md`)。依存関係があるとき |
 | `SUBMIT.md` | 下の手順を、このバンドル向けに書いたもの |

@@ -12,6 +12,8 @@ import json
 import os
 import re
 import shutil
+import struct
+import tempfile
 import time
 import unicodedata
 import zipfile
@@ -371,9 +373,11 @@ def tt_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict) -> lis
     analog_pins = _analog_pins(layout, cell, params)           # blank = as many as are wired
     ua_desc = tt_info(params)["ua"]                           # also refuses bad pin descriptions, clock_hz, language
 
+    tops = stream_tops(layout)                  # as the precheck (gdstk) reads the GDS the export writes
     out.append(Check("tt_top", "Top module is named tt_um_<name> and is the one top cell",
-                     "pass" if re.fullmatch(r"tt_um_[A-Za-z0-9_]+", top) and len(list(layout.top_cells())) == 1 else "fail",
-                     f"top_module = {top!r}; the exported top cell, GDS, LEF and info.yaml use this name"))
+                     "pass" if re.fullmatch(r"tt_um_[A-Za-z0-9_]+", top) and tops == [cell.name] else "fail",
+                     f"top_module = {top!r}; the exported top cell, GDS, LEF and info.yaml use this name"
+                     + ("" if tops == [cell.name] else f"; the GDS as written has {len(tops)} top cells: {', '.join(tops[:4])}")))
     # --- forbidden layers (met5)
     f5 = [f"{l}/{d}" for l, d in MET5_LAYERS if (li := _layer(layout, (l, d))) is not None and not cell.bbox_per_layer(li).empty()]
     out.append(Check("tt_no_met5", "No Metal 5 (the power grid uses it)", "fail" if f5 else "pass", f"shapes on {', '.join(f5)}" if f5 else ""))
@@ -680,6 +684,139 @@ def cf_checks(layout: kdb.Layout, cell: kdb.Cell, pdk: Pdk, params: dict, golden
 # ----------------------------------------------------------------------------------- entry points
 
 
+def gds_options() -> kdb.SaveLayoutOptions:
+    """How a bundle's GDS is written: GDS2 without KLayout's context information. KLayout keeps that (PCell and
+    library references, meta information) in a structure `$$$CONTEXT_INFO$$$` that it hides when it reads the file,
+    but which every other reader sees as a second top cell: Tiny Tapeout's precheck (gdstk) then fails "GDS top level
+    not unique" and checks the analog pins on the wrong top cell. A bundle's cells are plain geometry: nothing is lost."""
+    opt = kdb.SaveLayoutOptions()
+    opt.format = "GDS2"
+    opt.write_context_info = False
+    return opt
+
+
+_GDS_BGNSTR, _GDS_STRNAME, _GDS_SNAME = 0x05, 0x06, 0x12
+
+
+def gds_top_cells(path: Path) -> list[str]:
+    """The top cells of a GDS file as a reader other than KLayout sees them (gdstk's top_level(), which Tiny Tapeout's
+    precheck uses): every structure that no SREF / AREF of another one names, `$$$CONTEXT_INFO$$$` included. Read
+    from the stream's records, in the file's order."""
+    data = Path(path).read_bytes()
+    names, refs, pos = [], set(), 0
+    while pos + 4 <= len(data):
+        n, rec = struct.unpack_from(">HB", data, pos)
+        if n < 4:
+            break
+        if rec in (_GDS_STRNAME, _GDS_SNAME):
+            name = data[pos + 4:pos + n].rstrip(b"\0").decode("ascii", "replace")
+            (names.append if rec == _GDS_STRNAME else refs.add)(name)
+        elif rec == 0x04:                                # ENDLIB
+            break
+        pos += n
+    return [x for x in names if x not in refs]
+
+
+def stream_tops(layout: kdb.Layout) -> list[str]:
+    """gds_top_cells of `layout` as the export writes it (gds_options)."""
+    with tempfile.TemporaryDirectory() as t:
+        f = Path(t) / "layout.gds"
+        layout.write(str(f), gds_options())
+        return gds_top_cells(f)
+
+
+def _tt_own_cells(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> list[str]:
+    """The names of the design's own cells under `cell_name` (see tt_cell_names)."""
+    src = layout.cell(cell_name)
+    if src is None:
+        raise KeyError(f"no layout cell {cell_name}")
+    prof = pdk.profile if pdk is not None else None
+    out = []
+    for ci in sorted(src.called_cells()):
+        c = layout.cell(ci)
+        name = c.name
+        if name.startswith(top + "__") or (prof is not None and prof.stdcell(name) is not None) \
+                or any(m.name == "undine.pdks.pcell" for m in c.each_meta_info()):
+            continue
+        out.append(name)
+    return out
+
+
+def tt_cell_names(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> dict[str, str]:
+    """{name: <top>__<name>} for every cell under `cell_name` that is the design's own: a library's cells (sar_decap),
+    a package's macros (ana_cdac8) and their own sub-cells. All projects of a shuttle are merged into one GDS, and
+    another project may have a cell of the same generic name with other content (another version of the same package,
+    its own `sar_decap`); Tiny Tapeout's precheck checks only the characters of cell names. The PDK's standard cells
+    (Profile.stdcell) and its generated PCell variants (meta information undine.pdks.pcell; their names end in a
+    hash of their parameters) keep their names, as do cells already named <top>__... and cells whose <top>__<name>
+    the layout already has (tt_names_check warns about those)."""
+    taken = {c.name for c in layout.each_cell()} | {top}
+    return {n: f"{top}__{n}" for n in _tt_own_cells(layout, cell_name, top, pdk) if f"{top}__{n}" not in taken}
+
+
+def tt_names_check(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> Check:
+    """generic_checks' `cellnames` on the names the GDS will carry: the top cell `top` and the cells under it, the
+    design's own as <top>__<name> (tt_cell_names). The <top>__ prefix does not count towards the 32-character note,
+    and an own cell that keeps its generic name because <top>__<name> is taken warns."""
+    names = tt_cell_names(layout, cell_name, top, pdk)
+    under = [layout.cell(ci).name for ci in layout.cell(cell_name).called_cells()]
+    bad = [n for n in [top] + under if not re.fullmatch(r"[A-Za-z0-9_$.+-]+", n)]
+    long = [n for n in [top] + under if len(n) > 32]
+    kept = [n for n in _tt_own_cells(layout, cell_name, top, pdk) if n not in names]
+    title = "Cell names use plain characters"
+    if bad:
+        return Check("cellnames", title, "fail", f"illegal: {', '.join(bad[:5])}")
+    if kept:
+        return Check("cellnames", title, "warn", f"keep their generic names in the GDS because {top}__<name> is "
+                     f"already a cell: {', '.join(kept[:5])}")
+    pre = f"; {len(names)} sub-cells are named {top}__<name> in the GDS" if names else ""
+    if long:
+        return Check("cellnames", title, "warn",
+                     f"{len(long)} names longer than 32 characters (fine for GDSII-2, old tools truncate){pre}")
+    return Check("cellnames", title, "pass", pre[2:])
+
+
+def tt_submitted(layout: kdb.Layout, cell_name: str, top: str, pdk: Pdk | None) -> tuple[kdb.Layout, kdb.Cell, dict]:
+    """What is submitted to Tiny Tapeout: renamed_copy with the design's own sub-cells renamed (tt_cell_names), and
+    that renaming. The library keeps its names."""
+    names = tt_cell_names(layout, cell_name, top, pdk)
+    new, nc = renamed_copy(layout, cell_name, top)
+    for old, name in names.items():
+        if (c := new.cell(old)) is not None:
+            c.name = name
+    return new, nc, names
+
+
+def _flat_shapes(layout: kdb.Layout, cell: kdb.Cell) -> dict[tuple[int, int], tuple[kdb.Region, list[str]]]:
+    """Per layer / datatype: the cell's geometry with everything under it (a merged-on-compare Region), and its texts."""
+    out = {}
+    for li in layout.layer_indexes():
+        info = layout.get_info(li)
+        r = kdb.Region(cell.begin_shapes_rec(li))
+        texts = sorted(f"{t.string} {t.trans.disp}" for t in kdb.Texts(cell.begin_shapes_rec(li)).each())
+        if not r.is_empty() or texts:
+            out[(info.layer, info.datatype)] = (r, texts)
+    return out
+
+
+def gds_check(path: Path, top: str, layout: kdb.Layout, cell_name: str, renamed: dict | None = None) -> Check:
+    """The GDS as written against the layout it came from: one top cell, `top`, as gdstk reads it (gds_top_cells),
+    and the same geometry and texts on every layer (an XOR of the flattened shapes) as `cell_name` in `layout`."""
+    title = "The written GDS has one top cell and the layout's geometry"
+    tops = gds_top_cells(path)
+    if tops != [top]:
+        return Check("gds_written", title, "fail", f"top cells of the file: {', '.join(tops[:4])} (expected only {top})")
+    back = kdb.Layout()
+    back.read(str(path))
+    a, b = _flat_shapes(layout, layout.cell(cell_name)), _flat_shapes(back, back.cell(top))
+    diff = [f"{k[0]}/{k[1]}" for k in sorted(set(a) | set(b))
+            if k not in a or k not in b or not (a[k][0] ^ b[k][0]).is_empty() or a[k][1] != b[k][1]]
+    if diff:
+        return Check("gds_written", title, "fail", f"differs from the layout on {', '.join(diff[:6])}")
+    names = f"; {len(renamed)} sub-cells renamed to {top}__<name>" if renamed else ""
+    return Check("gds_written", title, "pass", f"top cell {top}, XOR-equal to the layout on {len(a)} layers{names}")
+
+
 def renamed_copy(layout: kdb.Layout, cell_name: str, top: str) -> tuple[kdb.Layout, kdb.Cell]:
     """What is submitted: a layout whose only top cell is `top` (a copy of `cell_name` and everything below it)."""
     src = layout.cell(cell_name)
@@ -706,8 +843,13 @@ def run_checks(layout: kdb.Layout, cell_name: str, pdk: Pdk | None, target: str,
     max_metal = t["max_metal"] or params.get("max_metal") or None
     if target == "tt-sky130-analog":
         top = (params.get("top_module") or "").strip() or cell_name
-        sub, cell = renamed_copy(layout, cell_name, top)        # check what would be submitted
-        return [c.public() for c in generic_checks(sub, cell, pdk, max_metal) + tt_checks(sub, cell, pdk, {**params, "top_module": top})]
+        # the submitted GDS also names the design's own sub-cells <top>__<name> (tt_submitted): only the names
+        # differ, so the checks run on the library's names, which their details then use, and only `cellnames`
+        # looks at the submitted ones; gds_written checks the written file's geometry
+        sub, cell = renamed_copy(layout, cell_name, top)
+        names = tt_names_check(layout, cell_name, top, pdk)
+        return [(names if c.id == "cellnames" else c).public() for c in generic_checks(sub, cell, pdk, max_metal)] + \
+            [c.public() for c in tt_checks(sub, cell, pdk, {**params, "top_module": top})]
     if target == "chipfoundry-caravel":
         sub, cell = renamed_copy(layout, cell_name, cf_top(params))
         # the wrapper's power rings lie below and left of the origin by design: cf_extent checks the extent instead
@@ -800,6 +942,37 @@ def _info_md(analog_pins: int, info: dict, description: str) -> str:
                       clock, "", *pins, "", "## External hardware", "", "None.", ""])
 
 
+def _tt_submit(top: str, tiles: str, analog_pins: int, vendored: bool) -> str:
+    """SUBMIT.md of a Tiny Tapeout bundle: what goes into the project repository and what the template keeps."""
+    copy = "gds lef src docs info.yaml" + (" vendor" if vendored else "")
+    note = ("\n   `vendor/` carries the licences and notices of the packages whose cells the GDS contains (LICENSES.md)."
+            if vendored else "")
+    return f"""# Submitting {top} to Tiny Tapeout
+
+Generated by Undine. The local checks in report.json mirror the layout checks of Tiny Tapeout's precheck
+(tt-support-tools); the precheck the template's GitHub workflows run is the judge. Read
+https://tinytapeout.com/specs/analog/ first: shuttles, templates and prices change.
+
+1. Create a repository from https://github.com/TinyTapeout/ttsky-analog-template (*Use this template*) and clone it.
+   Keep what the template has besides these files: `.github/` (its workflows: gds, precheck, viewer, docs), `test/`,
+   `LICENSE` and `.gitignore`.
+2. Copy this bundle over it: `{copy}`.{note}
+   Compare `info.yaml` with the template's before committing; leave `report.json` and this file out, or keep them for
+   your records.
+3. Complete `docs/info.md` (how it works, how to test, external hardware): the docs workflow checks it.
+4. Turn on GitHub Actions and Pages, push, and wait until the `gds` and `docs` workflows pass. The `gds` workflow
+   runs the precheck with the tools tt-support-tools pins (precheck/default.nix, precheck/tool-versions.json).
+   To run it before pushing, check out tt-support-tools (the ref the template's workflow uses) and, from anywhere,
+   run `python3 <tt-support-tools>/precheck/precheck.py --gds <repository>/gds/{top}.gds --tech sky130A`: it reads
+   `info.yaml` and `lef/{top}.lef` next to the GDS's directory. It needs PDK_ROOT holding sky130A at the version the
+   template's precheck action pins, Python with the packages of precheck/requirements.txt (gdstk, klayout,
+   yowasp-yosys) and Magic on PATH; with other Magic or KLayout versions than the pinned ones, the workflow's result
+   still decides.
+5. Submit the repository at https://app.tinytapeout.com/: an analog project with {tiles} tiles and
+   {analog_pins} analog pin{"" if analog_pins == 1 else "s"}.
+"""
+
+
 def _ws_submit(top: str, params: dict) -> str:
     slot = params.get("slot") or "1x1"
     cob = str(params.get("cob", "no")).lower() in ("yes", "true", "1", "on")
@@ -874,12 +1047,19 @@ def export_bundle(project_path: Path, layout: kdb.Layout, lib: str, cell_name: s
            cf_top(params) if target == "chipfoundry-caravel" else cell_name)
     d = _bundle_dir(project_path, target, top)
     (d / "gds").mkdir(parents=True)
-    new, nc = renamed_copy(layout, cell_name, top)
-    opt = kdb.SaveLayoutOptions()
-    opt.format = "GDS2"
-    new.write(str(d / "gds" / f"{top}.gds"), opt)
+    renamed = None
+    if target == "tt-sky130-analog":
+        new, nc, renamed = tt_submitted(layout, cell_name, top, pdk)
+    else:
+        new, nc = renamed_copy(layout, cell_name, top)
+    new.write(str(d / "gds" / f"{top}.gds"), gds_options())
     files = [d / "gds" / f"{top}.gds"]
     if target == "tt-sky130-analog":
+        written = gds_check(d / "gds" / f"{top}.gds", top, layout, cell_name, renamed)
+        if written.status != "pass":                 # never a bundle whose GDS is not the layout
+            shutil.rmtree(d)
+            raise ValueError(f"not exporting: {written.title.lower()}: {written.detail}")
+        checks = checks + [written.public()]
         tiles = params.get("tiles", "1x2")
         for sub in ("lef", "src", "docs"):
             (d / sub).mkdir()
@@ -909,9 +1089,13 @@ def export_bundle(project_path: Path, layout: kdb.Layout, lib: str, cell_name: s
             vendored = {"error": str(e)}
             checks = checks + [Check("vendor", "Dependencies vendored", "warn",
                                      f"vendor/ was not written: {e}").public()]
+    if target == "tt-sky130-analog":
+        (d / "SUBMIT.md").write_text(_tt_submit(top, tiles, apins, bool(vendored) and "error" not in vendored))
+        files.append(d / "SUBMIT.md")
     report = {"target": target, "label": TARGETS[target]["label"], "params": params, "lib": lib, "cell": cell_name, "top": top,
               "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "pdk": pdk.id, "tools": _tool_versions(), "design_revision": revision,
               "checks": checks, "files": {str(f.relative_to(d)): _sha(f) for f in files}, **(provenance or {}),
+              **({"renamed_cells": renamed} if renamed is not None else {}),
               **({"vendor": vendored} if vendor is not None else {}),
               "note": "Local layout checks only. Run the sign-off suite (KLayout, Magic DRC, Magic+Netgen LVS) and the shuttle's own precheck before submitting."}
     (d / "report.json").write_text(json.dumps(report, indent=2) + "\n")

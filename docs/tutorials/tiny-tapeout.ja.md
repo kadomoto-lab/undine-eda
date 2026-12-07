@@ -308,13 +308,15 @@ DRC デッキ、Magic の DRC、Magic の[アンテナチェック](../guide/tap
 
 | ファイル | 内容 |
 |---|---|
-| `gds/tt_um_undine_inv.gds` | レイアウト。最上位セルの名前は **トップモジュール** の値になります |
+| `gds/tt_um_undine_inv.gds` | レイアウト。最上位セルの名前は **トップモジュール** の値になり、最上位セルはこれだけです。自分のサブセルは `tt_um_undine_inv__<name>` という名前になります([テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog)) |
 | `gds/tt_um_undine_inv.v` | ポートのスタブのコピー。事前チェックが探す場所である GDS の隣に置きます |
 | `lef/tt_um_undine_inv.lef` | ピンだけの抽象ビュー。テンプレートのすべてのピンと電源ストライプ |
 | `src/project.v` | モジュールの Verilog のポートのスタブ(ポートだけで、回路はレイアウトです) |
 | `info.yaml` | 手順 4 のプロジェクト情報。Tiny Tapeout の形式(`yaml_version: 6`)です |
 | `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*(クロックと、説明したピンの表付き)、*External hardware* |
 | `report.json` | エクスポートの記録。PDK とツールのバージョン、チェックの結果、サインオフの状態、ファイルのハッシュ |
+| `vendor/` | プロジェクトが固定した依存関係とそのライセンス(`LICENSES.md`)。依存関係があるとき |
+| `SUBMIT.md` | 下の手順を、このバンドル向けに書いたもの |
 
 `report.json` の詳細は [テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog) にあります。
 
@@ -341,11 +343,13 @@ Undine の役目はバンドルまでです。残りは GitHub と Tiny Tapeout 
     unzip tt_um_undine_inv-<date>-<time>.zip
     cd my-tt-project                               # your repository
     cp -r ../tt_um_undine_inv-<date>-<time>/{gds,lef,src,docs,info.yaml} .
+    cp -r ../tt_um_undine_inv-<date>-<time>/vendor .   # if the bundle has it: the licences of packaged cells
     ```
 
     これで、テンプレートの `info.yaml`、`src/project.v`、`docs/info.md` が置き換わります。コミットする前に、`info.yaml` をテンプレートの
     版と見比べてください。テンプレートのコメントが各キーを説明しており、生成したファイルにも、最新のテンプレートと照らし合わせるよう
-    書いてあります。`report.json` はリポジトリに入れないでおくか、自分の記録として取っておきます。
+    書いてあります。`report.json` と `SUBMIT.md` はリポジトリに入れないでおくか、自分の記録として取っておきます。テンプレート自身の
+    ファイル `.github/`(ワークフロー)、`test/`、`LICENSE`、`.gitignore` は残します。
 3. **データシートを仕上げます。** `docs/info.md` を編集し、回路の動作、テストのしかた(どのピンを、どのレベルで)、必要な外部の
    ハードウェアを書きます。
 4. **リポジトリで GitHub Actions と Pages を有効にし**

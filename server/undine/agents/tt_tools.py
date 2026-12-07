@@ -233,7 +233,8 @@ def tt_frame(c, a: dict):
         except (KeyError, IndexError, TypeError, ValueError) as e:
             raise _T().ToolError('stripes is [{"net": "VGND", "x": 154}, {"net": "VDPWR", "x": 157}] (x: the left edge, um)') from e
     if not tt.tile_top(a.get("cell", "")):
-        note = f"{a.get('cell')} is not named tt_um_<name>: the export renames the top cell to top_module"
+        note = (f"{a.get('cell')}: the export names the GDS's top cell after its top_module (tt_um_<name>); the cell "
+                "keeps its name here")
     else:
         note = None
     labels = a.get("labels") or []
@@ -673,7 +674,8 @@ def specs(T) -> list[dict]:
                         "met4.pin at its fixed place, and the VGND / VDPWR met4 stripes (also on met4.pin, labelled; "
                         "default 2 um wide, VGND 7 um and VDPWR 4 um from the east edge, 5 um from the bottom and top). "
                         "Unused pins carry no label; tt_connect_pin and tt_tie_row label the ones they connect "
-                        "(labels: label some now). Name the cell tt_um_<name>. dry_run: what it would draw.",
+                        "(labels: label some now). The cell can keep a neutral name: the export's top_module (tt_um_<name>) "
+                        "names the GDS's top cell. dry_run: what it would draw.",
          "input_schema": _obj({**LIBCELL, **TILES, "stripes": {"type": "array", "items": {"type": "object"},
                                                                 "description": "[{net: VGND | VDPWR, x: left edge um}, ...]"},
                                "stripe_width": NUM, "margin": NUM, "labels": {"type": "array", "items": S}, **DRY, **REASON},

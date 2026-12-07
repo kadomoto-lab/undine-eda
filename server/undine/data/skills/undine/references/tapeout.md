@@ -2,8 +2,10 @@
 
 A Tiny Tapeout analog tile (SKY130, 1.8 V) is assembled in a changeset with the `tt_` tools; no script is needed.
 They draw on the layout like `route`: one operation each, `dry_run` says what they would draw, and a shape that would
-touch another net or break a spacing is refused with where (move the point, change `layer`, give `run_y`). Name the
-top cell `tt_um_<name>`. Coordinates are um, the tile's origin at its lower left corner.
+touch another net or break a spacing is refused with where (move the point, change `layer`, give `run_y`). The tile's
+cell can keep a neutral name (`tt_sar8`, not `tt_um_<handle>_...`): `top_module` gives the shuttle name `tt_um_<name>`
+at export, which renames the top cell in the GDS only; do not rename cells for it. Coordinates are um, the tile's
+origin at its lower left corner.
 
 ## Order
 

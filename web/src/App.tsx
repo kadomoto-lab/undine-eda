@@ -1328,7 +1328,10 @@ export function App() {
         <select className="projsel" value={project ?? ""} onChange={(e) => setProject(e.target.value)}>
           {!project && <option value="">{t("app:project.select")}</option>}
           {inPreview && project && <option value={project}>{project}</option>}
-          {projects.map((p) => <option key={p.name} value={p.name} title={p.error}>{p.error ? `${p.name} ⚠` : p.name}</option>)}
+          {projects.map((p) => {
+            const why = p.error ?? p.name_mismatch?.message;    // the server's words, with the command that fixes it
+            return <option key={p.name} value={p.name} title={why}>{why ? `${p.name} ⚠` : p.name}</option>;
+          })}
         </select>
         <button className="ghost" onClick={newProject}><Plus size={14} /> {t("app:project.label")}</button>
         {info && pdkBadge()}

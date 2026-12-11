@@ -109,7 +109,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator
 
-from undine.store import cellpath
+from undine.store import cellpath, cliline
 from undine.vcs import gitmerge, history, logmerge
 
 EMAIL = "undine@localhost"
@@ -260,22 +260,16 @@ def _name(d: Path) -> str:
 
 def setup_command(d: Path) -> str:
     """The command line of git-setup for the project in directory `d`: `undine git-setup <project>`, with the store's
-    root first (`--root`) in a store that is not the command's default one."""
-    from undine.__main__ import DEFAULT_ROOT        # the command line's (it imports the store)
-    root = os.path.dirname(os.path.abspath(d))
-    if _same(root, DEFAULT_ROOT.expanduser()):
-        return f"undine git-setup {shlex.quote(_name(d))}"
-    return f"undine --root {shlex.quote(root)} git-setup {shlex.quote(_name(d))}"
+    root first (`--root`) in a store that is not the command's default one (store.cliline)."""
+    return cliline.command(d, "git-setup")
 
 
 def _setup_elsewhere(d: Path) -> str:
     """The command line of git-setup for a project in a store that is not the command's default one (its root
     given first), as the start of the parenthesis that follows `undine git-setup <project>`; "" in the default."""
-    from undine.__main__ import DEFAULT_ROOT        # the command line's (it imports the store)
-    root = os.path.dirname(os.path.abspath(d))
-    if _same(root, DEFAULT_ROOT.expanduser()):
+    if cliline.in_default_store(d):
         return ""
-    return f"in this store: `undine --root {shlex.quote(root)} git-setup {shlex.quote(_name(d))}`; "
+    return f"in this store: `{setup_command(d)}`; "
 
 
 _LOCKS: dict[Path, threading.RLock] = {}

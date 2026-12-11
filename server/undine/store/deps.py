@@ -3058,6 +3058,8 @@ def status(prj) -> dict:
     lock, the installs and the store; no PDK file and no network."""
     lock = read_lock(prj.path)
     issues: list[str] = []
+    if (named := getattr(prj, "name_mismatch", None)) and (m := named()):
+        issues.append(m["message"])                  # the commands below name it by project.json's name
     libs = []
     view = _Installed(prj, lock)
     for name, spec in prj.library_specs().items():

@@ -116,8 +116,15 @@ def checks(pdks: dict[str, Pdk]) -> list[tuple[str, str, str, str]]:
     return rows
 
 
-def run(pdks: dict[str, Pdk]) -> int:
-    rows = checks(pdks)
+def projects(store) -> list[tuple[str, str, str, str]]:
+    """Notes on the store's projects: one whose project.json names it otherwise than its folder (a copy or a clone
+    keeps the original's name), with the command that fixes it."""
+    return [("note", f"project {m['folder']}: project.json name", f"{m['name']} (not its folder's {m['folder']})",
+             f"{m['fix']}  (or rename the folder to {m['name']})") for m in store.name_mismatches()]
+
+
+def run(pdks: dict[str, Pdk], store=None) -> int:
+    rows = checks(pdks) + (projects(store) if store is not None else [])
     w = max(len(r[1]) for r in rows)
     failed = False
     for level, what, status, fix in rows:

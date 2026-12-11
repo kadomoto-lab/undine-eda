@@ -313,7 +313,7 @@ DRC デッキ、Magic の DRC、Magic の[アンテナチェック](../guide/tap
 | `lef/tt_um_undine_inv.lef` | ピンだけの抽象ビュー。テンプレートのすべてのピンと電源ストライプ |
 | `src/project.v` | モジュールの Verilog のポートのスタブ(ポートだけで、回路はレイアウトです) |
 | `info.yaml` | 手順 4 のプロジェクト情報。Tiny Tapeout の形式(`yaml_version: 6`)です |
-| `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*(クロックと、説明したピンの表付き)、*External hardware* |
+| `docs/info.md` | 書き足して仕上げるデータシートのページ: *How it works*、*How to test*(クロックと、説明したピンの表付き)、*External hardware*。**データシート**(`docs`)にプロジェクトの Markdown ファイルを指定したときは、そのファイル([テープアウト](../guide/tapeout.ja.md#tiny-tapeout-sky130-analog)) |
 | `report.json` | エクスポートの記録。PDK とツールのバージョン、チェックの結果、サインオフの状態、ファイルのハッシュ |
 | `vendor/` | プロジェクトが固定した依存関係とそのライセンス(`LICENSES.md`)。依存関係があるとき |
 | `SUBMIT.md` | 下の手順を、このバンドル向けに書いたもの |
@@ -387,7 +387,7 @@ Undine の役目はバンドルまでです。残りは GitHub と Tiny Tapeout 
 ## 学んだこと
 
 - Tiny Tapeout のアナログタイルは、ラッパーの回路図と、プロジェクトの境界、met4 のテンプレートのピン、電源ストライプを持つレイアウトからなる、
-  最上位セル `tt_um_...` です。`examples/make_tt_inverter.py` は HTTP API を通してそれを作ります。
+  最上位セルです(名前は自由で、エクスポートの `top_module` の `tt_um_...` が GDS での名前になります)。`examples/make_tt_inverter.py` は HTTP API を通してそれを作ります。
 - テープアウトのタブは、レイアウトを事前チェックのレイアウトのルールに照らしてチェックし、プロジェクト情報を配線に照らしてチェックします。
 - **全項目を検証** は KLayout、Magic、Netgen で DRC と LVS を実行し、その後は古くなったものだけを実行します。
 - **ファイル一式を出力** は、Tiny Tapeout のリポジトリに必要なファイルを、PDK、ツール、チェック、各ファイルのハッシュを記録した

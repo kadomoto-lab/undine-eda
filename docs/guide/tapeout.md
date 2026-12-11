@@ -46,6 +46,15 @@ is wrong, by the layout checks and by the export alike. `uses_vapwr` is always `
 template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and a table of every described pin under
 *How to test*.
 
+`docs` (the **Datasheet** field) makes `docs/info.md` a Markdown file of the project instead of that page to complete:
+a path from the project directory, usually the library's own datasheet (`libs/<lib>/info.md`). The images it shows
+with a relative link below its folder (inline `![layout](img/tile.png)`, by reference `![layout][tile]` with
+`[tile]: img/tile.png`, or HTML `<img src="img/tile.png">`) go into `docs/` at the same path. A path outside the
+project, a file that is not `.md`, not UTF-8 or over 1 MiB is refused before anything is written. The bundle's
+`tt_docs` check warns when the file lacks one of the template's sections (*How it works*, *How to test*,
+*External hardware*: Tiny Tapeout's docs workflow builds the datasheet from them) or shows an image that is not there,
+and `SUBMIT.md` names the file.
+
 - **Sign-off suite:** every KLayout deck of the PDK (including the ones cf-precheck runs), Magic DRC, Magic's antenna
   check (see [Antenna check](#antenna-check)), and LVS with KLayout (flat, substrate `VGND`) and with Magic + Netgen. The panel lists each check with its latest result and whether that result
   is for the design as it is now (`outdated` with what changed, or `not run`); running the suite starts only the checks
@@ -53,7 +62,8 @@ template only and refuses `uses_vapwr: true`. `docs/info.md` gives the clock and
   versions, options). **Rerun all** runs everything again. Each check's job is looked for among all of the project's
   runs, so a suite stays found however many runs other cells have made since.
 - **Export bundle** (`<project>/tapeout/<target>/<top>-<time>/`, also as a zip): `gds/<top>.gds` with the top cell renamed,
-  `lef/<top>.lef` with all template pins, `src/project.v` and `gds/<top>.v` port stubs, `info.yaml`, `docs/info.md`, and
+  `lef/<top>.lef` with all template pins, `src/project.v` and `gds/<top>.v` port stubs, `info.yaml`, `docs/info.md`
+  (the `docs` file with its images, or a page to complete), and
   `report.json` with check results, PDK and tool versions and SHA-256 of every file, and `SUBMIT.md`: how to make the
   project repository from the template with it (what to copy, `vendor/` for the licences of packaged cells, what the
   template keeps) and how to run the precheck before pushing. The export is refused while a check fails.

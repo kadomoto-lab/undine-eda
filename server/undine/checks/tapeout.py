@@ -45,7 +45,7 @@ TARGETS = {
                 "DRC, LVS and the antenna check (Magic antennacheck, which the precheck does not run) come from the "
                 "sign-off suite. Verilog syntax (Yosys) is left to the shuttle's own check.",
         "params": {"top_module": "tt_um_", "tiles": "1x2", "analog_pins": "", "ua": "", "ui": "", "uo": "", "uio": "",
-                   "clock_hz": "", "language": "Analog", "title": "", "author": "", "description": ""},
+                   "clock_hz": "", "language": "Analog", "title": "", "author": "", "description": "", "docs": ""},
         "lvs_options": {"lvs_sub": "VGND", "run_mode": "flat"},     # the tile's substrate is VGND; ports are matched flat
         "magic_antenna": True,
     },
@@ -962,7 +962,83 @@ def _info_md(analog_pins: int, info: dict, description: str) -> str:
                       clock, "", *pins, "", "## External hardware", "", "None.", ""])
 
 
-def _tt_submit(top: str, tiles: str, analog_pins: int, vendored: bool) -> str:
+TT_DOCS_SECTIONS = ("How it works", "How to test", "External hardware")    # what the template's docs page has
+TT_DOCS_MAX = 1 << 20                         # bytes of the Markdown file, and of each file it shows
+_MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*[\"'])?\s*\)")
+_MD_HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.M)
+_MD_IMAGE_REF = re.compile(r"!\[([^\]]*)\]\[([^\]]*)\]")            # ![alt][ref], ![ref][]
+_MD_REF_DEF = re.compile(r"^ {0,3}\[([^\]]+)\]:\s*<?([^\s>]+)>?", re.M)
+_HTML_IMG = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", re.I)
+
+
+def _image_links(text: str) -> list[str]:
+    """The images a Markdown text shows, in order and once each: inline (`![..](x.png)`), by reference (`![..][ref]`
+    or `![ref][]` with a definition `[ref]: x.png`) and as HTML (`<img src="x.png">`)."""
+    refs = {k.strip().casefold(): v for k, v in _MD_REF_DEF.findall(text)}
+    links = list(_MD_IMAGE.findall(text))
+    for alt, ref in _MD_IMAGE_REF.findall(text):
+        target = refs.get((ref or alt).strip().casefold())
+        if target:
+            links.append(target)
+    links += [next(x for x in m if x) for m in _HTML_IMG.findall(text) if any(m)]
+    return list(dict.fromkeys(links))
+
+
+def tt_docs(project_path: Path, docs) -> dict | None:
+    """The export's `docs` param: a Markdown file of the project (a path from the project directory, e.g.
+    libs/<lib>/info.md, a library's datasheet) that becomes the bundle's docs/info.md in place of the page to complete
+    (_info_md). None when it is blank. Refused (ValueError) unless it is a readable UTF-8 .md file of at most
+    TT_DOCS_MAX bytes inside the project. The images it shows by a relative link (`![..](block.png)`, `![..][ref]`
+    or `<img src="block.png">`: _image_links; below its folder) go along into docs/ at the same relative path.
+    Returns {"path" (from the project), "text", "assets": [(source, path in docs/)], "missing": [links to no file, or
+    out of its folder], "sections": [the template's sections it lacks]}."""
+    if docs is None or (isinstance(docs, str) and not docs.strip()):
+        return None
+    if not isinstance(docs, str):
+        raise ValueError(f"'docs' is a path from the project directory to a Markdown file, not {type(docs).__name__}")
+    root = os.path.realpath(project_path)
+    src = os.path.realpath(os.path.join(root, docs.strip()))
+    if not src.startswith(root + os.sep):
+        raise ValueError(f"'docs' {docs!r}: not a file of the project (a path from the project directory, e.g. "
+                         "libs/<lib>/info.md)")
+    if not os.path.isfile(src):
+        raise ValueError(f"'docs' {docs!r}: no such file in the project")
+    if not src.lower().endswith(".md"):
+        raise ValueError(f"'docs' {docs!r}: not a Markdown file (.md); it becomes docs/info.md")
+    if os.path.getsize(src) > TT_DOCS_MAX:
+        raise ValueError(f"'docs' {docs!r}: larger than {TT_DOCS_MAX} bytes")
+    try:
+        text = Path(src).read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(f"'docs' {docs!r}: not UTF-8 text ({e})") from e
+    base = os.path.dirname(src)
+    assets, missing = [], []
+    for link in _image_links(text):
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:|^/|^#", link):        # a URL, an absolute path, an anchor: as it is
+            continue
+        target = os.path.realpath(os.path.join(base, link.split("#")[0].split("?")[0]))
+        rel = os.path.relpath(target, base)
+        if (not target.startswith(base + os.sep) or not os.path.isfile(target)
+                or os.path.getsize(target) > TT_DOCS_MAX or rel == "info.md"):
+            missing.append(link)
+            continue
+        assets.append((Path(target), rel))
+    heads = {h.strip().casefold() for h in _MD_HEADING.findall(text)}
+    return {"path": os.path.relpath(src, root), "text": text, "assets": assets, "missing": missing,
+            "sections": [x for x in TT_DOCS_SECTIONS if x.casefold() not in heads]}
+
+
+def _tt_docs_check(docs: dict) -> Check:
+    """docs/info.md from the project's file (tt_docs): the template's sections it lacks and the images it shows that
+    did not go along warn (Tiny Tapeout's docs workflow builds the datasheet from it)."""
+    bad = ([f"no section {', '.join(repr(x) for x in docs['sections'])}"] if docs["sections"] else []) + \
+          ([f"shows {', '.join(docs['missing'])}, which is no file below its folder (not copied)"] if docs["missing"] else [])
+    shown = f"; with {len(docs['assets'])} image{'' if len(docs['assets']) == 1 else 's'}" if docs["assets"] else ""
+    return Check("tt_docs", "docs/info.md is the project's datasheet", "warn" if bad else "pass",
+                 f"from {docs['path']}{shown}" + (": " + "; ".join(bad) if bad else ""))
+
+
+def _tt_submit(top: str, tiles: str, analog_pins: int, vendored: bool, docs: str | None = None) -> str:
     """SUBMIT.md of a Tiny Tapeout bundle: what goes into the project repository and what the template keeps."""
     copy = "gds lef src docs info.yaml" + (" vendor" if vendored else "")
     note = ("\n   `vendor/` carries the licences and notices of the packages whose cells the GDS contains (LICENSES.md)."
@@ -979,7 +1055,7 @@ https://tinytapeout.com/specs/analog/ first: shuttles, templates and prices chan
 2. Copy this bundle over it: `{copy}`.{note}
    Compare `info.yaml` with the template's before committing; leave `report.json` and this file out, or keep them for
    your records.
-3. Complete `docs/info.md` (how it works, how to test, external hardware): the docs workflow checks it.
+3. {f"`docs/info.md` is `{docs}` of the project (the export's `docs`): check that it says how it works, how to test it and what external hardware it needs" if docs else "Complete `docs/info.md` (how it works, how to test, external hardware)"}: the docs workflow checks it.
 4. Turn on GitHub Actions and Pages, push, and wait until the `gds` and `docs` workflows pass. The `gds` workflow
    runs the precheck with the tools tt-support-tools pins (precheck/default.nix, precheck/tool-versions.json).
    To run it before pushing, check out tt-support-tools (the ref the template's workflow uses) and, from anywhere,
@@ -1087,11 +1163,14 @@ def export_bundle(project_path: Path, layout: kdb.Layout, lib: str, cell_name: s
                   revision: str | None = None, provenance: dict | None = None, golden: Path | None = None,
                   vendor=None, caravel_tree: dict | None = None) -> dict:
     """Writes <project>/tapeout/<target>/<top>-<time>/: GDS, LEF, Verilog stub, info.yaml, docs and report.json (+ zip).
+    Tiny Tapeout's docs/info.md is the project's Markdown file params["docs"] names (tt_docs: with the images it shows,
+    and a `tt_docs` check), else a page for the designer to complete (_info_md).
     `provenance` goes into report.json: {"layout": content hash of the exported cell, "signoff": Server.signoff()}.
     `vendor(dir)`: writes dir/vendor/ (store/vendor.py: the locked dependency trees and their licences) and returns its
     summary, which report.json lists; when it fails the bundle is written all the same, report.json says why and a
     `vendor` check warns."""
     checks = run_checks(layout, cell_name, pdk, target, params, golden)
+    docs = tt_docs(project_path, params.get("docs")) if target == "tt-sky130-analog" else None   # refused first
     top = ((params.get("top_module") or cell_name).strip() if target == "tt-sky130-analog" else
            cf_top(params) if target == "chipfoundry-caravel" else cell_name)
     d = _bundle_dir(project_path, target, top)
@@ -1118,8 +1197,14 @@ def export_bundle(project_path: Path, layout: kdb.Layout, lib: str, cell_name: s
         info, apins = tt_info(params), _analog_pins(new, nc, params)
         (d / "info.yaml").write_text(_info_yaml(top, tiles, apins, info, params.get("title") or top,
                                                 params.get("author", ""), params.get("description", "")))
-        (d / "docs" / "info.md").write_text(_info_md(apins, info, params.get("description", "")))
+        (d / "docs" / "info.md").write_text(docs["text"] if docs else _info_md(apins, info, params.get("description", "")))
         files += [d / "lef" / f"{top}.lef", d / "src" / "project.v", d / "gds" / f"{top}.v", d / "info.yaml", d / "docs" / "info.md"]
+        if docs:                                     # the library's datasheet and the images it shows
+            for src, rel in docs["assets"]:
+                (d / "docs" / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, d / "docs" / rel)
+                files.append(d / "docs" / rel)
+            checks = checks + [_tt_docs_check(docs).public()]
     if target == "wafer-space-gf180":
         (d / "SUBMIT.md").write_text(_ws_submit(top, params))
         files.append(d / "SUBMIT.md")
@@ -1144,7 +1229,8 @@ def export_bundle(project_path: Path, layout: kdb.Layout, lib: str, cell_name: s
             checks = checks + [Check("vendor", "Dependencies vendored", "warn",
                                      f"vendor/ was not written: {e}").public()]
     if target == "tt-sky130-analog":
-        (d / "SUBMIT.md").write_text(_tt_submit(top, tiles, apins, bool(vendored) and "error" not in vendored))
+        (d / "SUBMIT.md").write_text(_tt_submit(top, tiles, apins, bool(vendored) and "error" not in vendored,
+                                                docs["path"] if docs else None))
         files.append(d / "SUBMIT.md")
     report = {"target": target, "label": TARGETS[target]["label"], "params": params, "lib": lib, "cell": cell_name, "top": top,
               "time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "pdk": pdk.id, "tools": _tool_versions(), "design_revision": revision,

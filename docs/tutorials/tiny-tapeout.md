@@ -306,7 +306,7 @@ zip is next to it. It holds:
 | `lef/tt_um_undine_inv.lef` | A pin-only abstract: all template pins and the power stripes |
 | `src/project.v` | The Verilog port stub of the module (ports only; the circuit is the layout) |
 | `info.yaml` | The project information from step 4, in Tiny Tapeout's format (`yaml_version: 6`) |
-| `docs/info.md` | A datasheet page to complete: *How it works*, *How to test* (with the clock and a table of the pins you described), *External hardware* |
+| `docs/info.md` | A datasheet page to complete: *How it works*, *How to test* (with the clock and a table of the pins you described), *External hardware*. With **Datasheet** (`docs`) set to a Markdown file of the project, that file instead ([Tapeout](../guide/tapeout.md#tiny-tapeout-sky130-analog)) |
 | `report.json` | The record of the export: PDK and tool versions, check results, sign-off status, file hashes |
 | `vendor/` | The project's locked dependencies with their licences (`LICENSES.md`), when it has any |
 | `SUBMIT.md` | The steps below, for this bundle |
@@ -377,8 +377,9 @@ The Tapeout tab has the same layout checks, sign-off suite and submission bundle
 
 ## What you learned
 
-- A Tiny Tapeout analog tile is a top cell `tt_um_...` with a wrapper schematic and a layout that has the project
-  boundary, the template pins on met4 and the power stripes. `examples/make_tt_inverter.py` builds one through the
+- A Tiny Tapeout analog tile is a top cell (of any name: the export's `top_module`, `tt_um_...`, names it in the
+  GDS) with a wrapper schematic and a layout that has the project boundary, the template pins on met4 and the power
+  stripes. `examples/make_tt_inverter.py` builds one through the
   HTTP API.
 - The Tapeout tab checks the layout against the precheck's layout rules and checks the project information against
   the wiring.

@@ -48,6 +48,11 @@ Conventions:
   LibreLane run's powered netlists (`final/pnl` and the macros' `.pnl.v`) with the PDK's standard cells. The sign-off
   suite of a cell with no schematic uses the newest finished run whose GDS is the layout, else the newest ([LVS of a hardened
   wrapper](../guide/tapeout.md#lvs-of-a-hardened-wrapper)).
+- The Tiny Tapeout export (`POST .../l/{lib}/tapeout/{cell}/export`, target `tt-sky130-analog`) takes `docs` in
+  `params`: a Markdown file of the project (a path from the project directory, e.g. `libs/<lib>/info.md`) that becomes
+  the bundle's `docs/info.md`, with the images it shows below its folder, instead of the page to complete; 400 for a
+  path outside the project or a file that is not a UTF-8 `.md` of at most 1 MiB. The bundle's checks then have
+  `tt_docs` ([Tapeout](../guide/tapeout.md#tiny-tapeout-sky130-analog)).
 - The ChipFoundry export (`POST .../l/{lib}/tapeout/{cell}/export`, target `chipfoundry-caravel`) takes `template` (a
   caravel_user_project checkout on the server), `run`, `user_defines` and `dv` in `params` and then writes
   `caravel_user_project/` into the bundle ([The repository tree](../guide/tapeout.md#the-repository-tree)); a path

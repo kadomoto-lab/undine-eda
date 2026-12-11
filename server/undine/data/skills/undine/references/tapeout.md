@@ -2,8 +2,10 @@
 
 A Tiny Tapeout analog tile (SKY130, 1.8 V) is assembled in a changeset with the `tt_` tools; no script is needed.
 They draw on the layout like `route`: one operation each, `dry_run` says what they would draw, and a shape that would
-touch another net or break a spacing is refused with where (move the point, change `layer`, give `run_y`). Name the
-top cell `tt_um_<name>`. Coordinates are um, the tile's origin at its lower left corner.
+touch another net or break a spacing is refused with where (move the point, change `layer`, give `run_y`). The tile's
+cell can keep a neutral name (`tt_sar8`, not `tt_um_<handle>_...`): `top_module` gives the shuttle name `tt_um_<name>`
+at export, which renames the top cell in the GDS only; do not rename cells for it. Coordinates are um, the tile's
+origin at its lower left corner.
 
 ## Order
 
@@ -37,6 +39,12 @@ top cell `tt_um_<name>`. Coordinates are um, the tile's origin at its lower left
     `tt-sky130-analog` (TT checks including `tt_metal`, KLayout and Magic DRC, Magic antenna, KLayout and Netgen
     LVS). `tt_metal` has no `tied`: a label on a stripe's net or two top labels on one net only warn there; a supply
     off its stripe, a VGND-VDPWR short or a top label on no metal fail.
+11. Export (`POST /api/p/{project}/l/{lib}/tapeout/{cell}/export`, target `tt-sky130-analog`, after the changeset is
+    applied): `params` has `top_module` (`tt_um_<name>`: the GDS's top cell, the files and info.yaml), `tiles`,
+    `title`, `author`, `description`, the pin descriptions, and `docs`: the library's datasheet (`libs/<lib>/info.md`,
+    with the sections How it works, How to test, External hardware) for the bundle's `docs/info.md`, instead of a
+    page to complete; the images it links below its folder go along. A `tt_docs` warning names a missing section or
+    image.
 
 ## Not covered
 

@@ -581,3 +581,120 @@ def test_export_bundle_refuses_a_top_name_that_leaves_the_tapeout_directory():
         else:
             raise AssertionError(f"exported with top_module {bad!r}")
     assert not outside.exists() and not (root / "tapeout").exists()
+
+
+DATASHEET = """## How it works
+
+An inverter. ![layout](img/tile.png) ![logo](https://example.org/x.png) ![gone](missing.png)
+
+## How to test
+
+Drive ua[0], watch ua[1].
+
+## External hardware
+
+None.
+"""
+
+
+def _with_datasheet(root: Path, text: str = DATASHEET, name: str = "info.md") -> Path:
+    """A project directory with libs/lib/<name> and the image it shows (each export in a project of its own: two
+    bundles of one top in the same second would share a directory)."""
+    lib = root / "libs" / "lib"
+    (lib / "img").mkdir(parents=True)
+    (lib / name).write_text(text)
+    (lib / "img" / "tile.png").write_bytes(b"\x89PNG fake")
+    return root
+
+
+def test_export_takes_a_librarys_datasheet_as_docs_info_md(tmp_path):
+    """docs=: a Markdown file of the project becomes docs/info.md (in place of the page to complete), with the images
+    it shows below its folder; what it lacks or shows that is not there warns (tt_docs); SUBMIT.md names it."""
+    proj = _with_datasheet(tmp_path / "a")
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": "libs/lib/info.md"})
+    d = proj / r["dir"]
+    assert (d / "docs" / "info.md").read_text() == DATASHEET
+    assert (d / "docs" / "img" / "tile.png").read_bytes() == b"\x89PNG fake" and "docs/img/tile.png" in r["files"]
+    rep = json.loads((d / "report.json").read_text())
+    assert rep["files"]["docs/img/tile.png"] and rep["params"]["docs"] == "libs/lib/info.md"
+    c = next(x for x in r["checks"] if x["id"] == "tt_docs")
+    assert c["status"] == "warn" and "from libs/lib/info.md; with 1 image" in c["detail"] and "missing.png" in c["detail"]
+    sub = (d / "SUBMIT.md").read_text()
+    assert "`docs/info.md` is `libs/lib/info.md` of the project" in sub and "Complete `docs/info.md`" not in sub
+    # every section, every image there: pass (the path's spaces around it do not count)
+    proj = _with_datasheet(tmp_path / "b", DATASHEET.replace(" ![gone](missing.png)", ""))
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": " libs/lib/info.md "})
+    assert next(x for x in r["checks"] if x["id"] == "tt_docs")["status"] == "pass"
+    # a section missing warns by name
+    proj = _with_datasheet(tmp_path / "c", "## How it works\n\nIt inverts.\n", "short.md")
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": "libs/lib/short.md"})
+    c = next(x for x in r["checks"] if x["id"] == "tt_docs")
+    assert c["status"] == "warn" and "'How to test', 'External hardware'" in c["detail"]
+    # blank: the page to complete, no tt_docs check, SUBMIT.md says to complete it
+    proj = _with_datasheet(tmp_path / "d")
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": ""})
+    assert "Describe the circuit." in (proj / r["dir"] / "docs" / "info.md").read_text()
+    assert not any(x["id"] == "tt_docs" for x in r["checks"])
+    assert "Complete `docs/info.md`" in (proj / r["dir"] / "SUBMIT.md").read_text()
+
+
+def test_export_refuses_docs_outside_the_project_or_not_markdown(tmp_path):
+    proj = tmp_path / "p"
+    (proj / "libs").mkdir(parents=True)
+    (tmp_path / "outside.md").write_text("## How it works\n")
+    (proj / "libs" / "notes.txt").write_text("x")
+    (proj / "libs" / "big.md").write_text("x" * (tapeout.TT_DOCS_MAX + 1))
+    (proj / "libs" / "bin.md").write_bytes(b"\xff\xfe\x00")
+    for docs, why in (("../outside.md", "not a file of the project"), (str(tmp_path / "outside.md"), "not a file of the project"),
+                      ("libs/none.md", "no such file"), ("libs/notes.txt", "not a Markdown file"),
+                      ("libs/big.md", "larger than"), ("libs/bin.md", "not UTF-8"), (["x"], "not list")):
+        with pytest.raises(ValueError, match=why):
+            tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": docs})
+    assert not (proj / "tapeout").exists()                   # refused before any bundle is written
+    # a link that climbs out of the datasheet's folder is not copied, and says so
+    (proj / "libs" / "lib").mkdir()
+    (proj / "libs" / "lib" / "info.md").write_text(DATASHEET.replace("img/tile.png", "../notes.txt"))
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": "libs/lib/info.md"})
+    c = next(x for x in r["checks"] if x["id"] == "tt_docs")
+    assert "../notes.txt" in c["detail"] and not (proj / r["dir"] / "notes.txt").exists()
+
+
+def test_docs_images_by_reference_and_html_go_along_too(tmp_path):
+    """tt_docs takes the images a datasheet shows by reference (`![..][ref]`, `![ref][]`) and as HTML (`<img src>`),
+    not only inline ones; one that is no file warns as an inline one does."""
+    text = ("## How it works\n\n![Tile][tile]\n\n![wave][]\n\n<img src=\"img/b.png\" width=300>\n"
+            "<IMG alt='x' SRC='img/gone.png'>\n\n## How to test\n\n## External hardware\n\nNone.\n\n"
+            "[tile]: img/tile.png\n[Wave]: <img/w.png> \"the waveform\"\n[plain]: img/unused.png\n")
+    proj = _with_datasheet(tmp_path / "p", text)
+    for f in ("b.png", "w.png", "unused.png"):
+        (proj / "libs" / "lib" / "img" / f).write_bytes(b"\x89PNG " + f.encode())
+    assert tapeout._image_links(text) == ["img/tile.png", "img/w.png", "img/b.png", "img/gone.png"]
+    r = tapeout.export_bundle(proj, tile(), "lib", "mycell", PDK, "tt-sky130-analog", {**P, "docs": "libs/lib/info.md"})
+    docs = proj / r["dir"] / "docs" / "img"
+    assert sorted(x.name for x in docs.iterdir()) == ["b.png", "tile.png", "w.png"]     # a link, not an image: no
+    c = next(x for x in r["checks"] if x["id"] == "tt_docs")
+    assert c["status"] == "warn" and "with 3 images" in c["detail"] and "img/gone.png" in c["detail"]
+
+
+def test_the_tt_target_offers_the_docs_field():
+    assert tapeout.TARGETS["tt-sky130-analog"]["params"]["docs"] == ""
+
+
+def test_export_api_takes_docs_from_the_project_and_refuses_one_outside_with_400(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from undine.server.api import Server, create_app
+    from undine.store.project import Project
+    monkeypatch.setattr(Project, "pdk", property(lambda self: PDK))
+    srv = Server(tmp_path / "projects", {}, [])
+    srv.store.create("p").create_library("l")
+    tile().write(str(tmp_path / "t.gds"))
+    srv.db("p", "l").import_oas(tmp_path / "t.gds")
+    (srv.project("p").path / "libs" / "l" / "info.md").write_text(DATASHEET)
+    c = TestClient(create_app(srv, None))
+    url = "/api/p/p/l/l/tapeout/mycell/export"
+    r = c.post(url, json={"target": "tt-sky130-analog", "params": {**P, "docs": "../../t.gds", "allow_fail": True}})
+    assert r.status_code == 400 and "not a file of the project" in r.json()["detail"]
+    r = c.post(url, json={"target": "tt-sky130-analog", "params": {**P, "docs": "libs/l/info.md", "allow_fail": True}})
+    assert r.status_code == 200, r.text
+    assert (srv.project("p").path / r.json()["dir"] / "docs" / "info.md").read_text() == DATASHEET
+    assert any(x["id"] == "tt_docs" for x in r.json()["checks"])

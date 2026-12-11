@@ -18,7 +18,7 @@ docker run -p 127.0.0.1:8700:8700 ghcr.io/kadomoto-lab/undine-eda
 | ツール | OSDI 対応の ngspice 47、KLayout アプリケーション 0.30.12、Magic、Netgen、Xschem、Verilator、sky130 用 PCell 環境(gdsfactory 8) |
 | PDK | SkyWater sky130A([Apache-2.0](https://github.com/google/skywater-pdk/blob/main/LICENSE))。ciel で、Undine がテストしているコミットを `/opt/pdk` に入れています。sky130B と I/O・SRAM ライブラリ(`sky130_fd_io`、`sky130_sram_macros`)は含みません |
 | サンプル | プロジェクト `demo`。ライブラリ `mylib` に[チュートリアル](../tutorials/inverter.md)のインバータ(回路図、シンボル、テストベンチ `tb_inv`、LVS を通るレイアウト)があります |
-| IP | プロジェクト `sky130_ip`。[kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip)(Apache-2.0)のリリース 0.2.0 を `master` で git clone したものです。ライブラリ `sky130_ana_ip` はアナログ 28 セル(OTA、コンパレータ、バンドギャップ、LDO、DAC、発振器など)で、回路図、DRC / LVS を通るレイアウト、テストベンチ、スペックがあります。ライブラリ `sky130_dig_ip` はデジタル 34 セル(RV32I CPU と小さな SoC、APB 周辺回路、FIFO、RAM など)の RTL とテストベンチで、うち 33 セルはレイアウトまで作ってあります。各ライブラリの README に、セルごとの役割と設計の理由があります。実行結果は入っていないので、シミュレーションやチェックは改めて実行されます |
+| IP | プロジェクト `sky130_ip`。[kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip)(Apache-2.0)のリリース 0.3.0 を `master` で git clone し、Undine 用に設定したもの(`undine git-setup`。チェンジセットを開けます)です。ライブラリ `sky130_ana_ip` はアナログ 28 セル(OTA、コンパレータ、バンドギャップ、LDO、DAC、発振器など)で、回路図、DRC / LVS を通るレイアウト、テストベンチ、スペックがあります。ライブラリ `sky130_dig_ip` はデジタル 34 セル(RV32I CPU と小さな SoC、APB 周辺回路、FIFO、RAM など)の RTL とテストベンチで、うち 33 セルはレイアウトまで作ってあります。各ライブラリの README に、セルごとの役割と設計の理由があります。実行結果は入っていないので、シミュレーションやチェックは改めて実行されます |
 
 プロジェクトはコンテナ内の `/home/undine/undine-projects` にあり、イメージには残りません。もう一度 `docker run` すると、上の 2 つのプロジェクトだけの
 状態から始まります。作業を残すには、コンテナに名前を付け、プロジェクトを名前付きボリュームに置きます(初回の起動で 2 つのプロジェクトがボリュームにコピーされます):
@@ -30,6 +30,8 @@ docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/
 以前のイメージで作ったボリュームは中身がそのまま使われます(Docker がイメージのプロジェクトをコピーするのは空のボリュームだけです)。
 そのボリュームに `sky130_ip` を加えるには、新しいイメージのコンテナで clone します:
 `docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`。
+続けて `docker exec undine undine git-setup sky130_ip` で Undine のチェンジセット用に設定します。
+以前のイメージから `sky130_ip` が入っているボリュームは、clone はあっても設定がありません(チェンジセットを開くと未設定として断られます)。`docker exec undine undine git-setup sky130_ip` を一度実行してください。
 
 あとで再開するときは `docker start -a undine` です(ボリュームなしで使った場合、作業は `docker ps -a` に出る停止したコンテナの中に、
 削除するまで残っています)。

@@ -18,7 +18,7 @@ not publish it to a network you do not trust.
 | Tools | ngspice 47 with OSDI, the KLayout application 0.30.12, Magic, Netgen, Xschem, Verilator, the sky130 PCell environment (gdsfactory 8) |
 | PDK | SkyWater sky130A ([Apache-2.0](https://github.com/google/skywater-pdk/blob/main/LICENSE)) through ciel, at the commit Undine is tested with, in `/opt/pdk`; without sky130B and the I/O and SRAM libraries (`sky130_fd_io`, `sky130_sram_macros`) |
 | Sample | the project `demo`: library `mylib` with the inverter of the [tutorial](../tutorials/inverter.md), its schematic, symbol, testbench `tb_inv` and an LVS-clean layout |
-| IP | the project `sky130_ip`: [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip) (Apache-2.0) at its release 0.2.0, a git clone on `master`. Library `sky130_ana_ip`: 28 analog cells (OTAs, comparators, a bandgap, an LDO, DACs, oscillators, ...) with schematics, DRC / LVS-clean layouts, testbenches and specs. Library `sky130_dig_ip`: 34 digital cells (an RV32I CPU and a small SoC, APB peripherals, FIFOs, a RAM, ...) in RTL with testbenches, 33 of them hardened into layouts. Each library's README says what every cell does and why. Run results are not included: simulations and checks run again |
+| IP | the project `sky130_ip`: [kadomoto-lab/sky130_ip](https://github.com/kadomoto-lab/sky130_ip) (Apache-2.0) at its release 0.3.0, a git clone on `master`, set up for Undine (`undine git-setup`: changesets open on it). Library `sky130_ana_ip`: 28 analog cells (OTAs, comparators, a bandgap, an LDO, DACs, oscillators, ...) with schematics, DRC / LVS-clean layouts, testbenches and specs. Library `sky130_dig_ip`: 34 digital cells (an RV32I CPU and a small SoC, APB peripherals, FIFOs, a RAM, ...) in RTL with testbenches, 33 of them hardened into layouts. Each library's README says what every cell does and why. Run results are not included: simulations and checks run again |
 
 Projects are in `/home/undine/undine-projects` inside the container, not in the image: a new `docker run` starts
 again from the two projects above. To keep your work, give the container a name and put the projects in a named
@@ -30,7 +30,10 @@ docker run --name undine -p 127.0.0.1:8700:8700 -v undine-projects:/home/undine/
 
 A volume made with an earlier image keeps what it has: Docker copies the image's projects only into an empty volume.
 To add `sky130_ip` to such a volume, clone it from a container of the new image:
-`docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`.
+`docker exec undine git clone https://github.com/kadomoto-lab/sky130_ip /home/undine/undine-projects/sky130_ip`,
+then set it up for Undine's changesets with `docker exec undine undine git-setup sky130_ip`.
+A volume whose `sky130_ip` came from an earlier image already has the clone but not its setup (opening a changeset
+on it is refused as not set up): run `docker exec undine undine git-setup sky130_ip` once.
 
 Start it again later with `docker start -a undine`. (Without a volume, your work is in the stopped container that
 `docker ps -a` lists, until you remove it.)

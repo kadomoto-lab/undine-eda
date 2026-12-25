@@ -294,9 +294,15 @@ def resolve(lib_dir: Path, top: str, deps: dict[str, Path], *, own: list[Path] |
             if other is not None:
                 raise SourceError(f"module {m} is defined both in {_rel(f, lib_dir, deps, name)} and in "
                                   f"{_rel(other, lib_dir, deps, name)}, and {top} needs both files: rename one of them")
+    gone = missing_modules(lib_dir, name, deps, lib_defs, texts, seen, absent, known) if missing else []
+    return DepRtl(taken, {n: deps[n] for n in dict.fromkeys(n for n, _ in taken)}, gone)
+
+
+def missing_modules(lib_dir, name, deps, look_in, texts, seen, absent, known=None) -> list[dict]:
+    """Use the same missing-module diagnostics for file-level and generated-model resolution."""
     gone: list[dict] = []
-    if missing and deps and absent and not any(_INCLUDE.search(texts[f]) for f in seen):   # an `include can define
-        looked = ", ".join([name, *lib_defs])                                              # modules: not judged
+    if deps and absent and not any(_INCLUDE.search(texts[f]) for f in seen):   # an `include can define
+        looked = ", ".join([name, *look_in])                                              # modules: not judged
         for m, f in absent.items():
             if (known and known(m)) or m not in instantiated(_unconditional(texts[f])):
                 continue
@@ -309,7 +315,7 @@ def resolve(lib_dir: Path, top: str, deps: dict[str, Path], *, own: list[Path] |
                 msg = (f"module {m} ({where_} instantiates it) is defined in no library: looked in {looked}; add the "
                        "library that defines it as a dependency (undine lib add), or write it")
             gone.append({"module": m, "file": where_, "message": msg})
-    return DepRtl(taken, {n: deps[n] for n in dict.fromkeys(n for n, _ in taken)}, gone)
+    return gone
 
 
 def _rel(f: Path, lib_dir: Path, deps: dict[str, Path], name: str | None = None) -> str:
@@ -497,6 +503,14 @@ def _extra_args(extra: dict | None, gen_dir: Path) -> tuple[list[str], list[str]
         (gen_dir / name).write_text(text)
         vlt.append(f'lint_off -rule PINCONNECTEMPTY -file "*/{name}"')
         names.append(name)
+    if model := extra.get("functional_verilog"):
+        rel = "undine-models/functional.v"
+        path = gen_dir / rel
+        path.parent.mkdir()
+        path.write_bytes(model.encode())
+        names.append(rel)
+        vlt.append(f'lint_off -file "*/{rel}"')
+        vlt.append("lint_off -rule TIMESCALEMOD")
     for m in extra.get("models") or []:
         vlt.append(f'lint_off -file "{m}"')
     if extra.get("models"):                     # the models' `timescale: the RTL's modules need none for them
@@ -527,13 +541,17 @@ def lint(lib_dir: Path, top: str, extra: dict | None = None) -> dict:
     models = {Path(m).name for m in (extra or {}).get("models") or []}
     # the PDK's models warn of themselves (a module the RTL defines too: MODDUP), which is no finding of the design
     msgs = [m for m in msgs if not (m["file"] in models and m["level"] == "warning")] + dep.messages()
+    msgs.extend({"level": "warning", "code": "YOSYSVERSION", "file": "", "line": None, "col": None, "message": w}
+                for w in (extra or {}).get("model_warnings", []))
     return {"ok": p.returncode == 0 and not any(m["level"] == "error" for m in msgs), "top": top,
             "messages": msgs, "files": [f.name for f in files] + names + [d for _, d in dep.dests()],
             **({"dependencies": dep.public()} if dep else {}),
             **({"unresolved": [m["message"] for m in dep.missing]} if dep.missing else {}),
             **({"gate_level": {"from_schematic": sorted(extra.get("cells") or {}),
                                "models": [str(m) for m in extra.get("models") or []],
-                               "defines": extra.get("defines") or []}} if extra and (extra.get("generated") or extra.get("models")) else {})}
+                               "defines": extra.get("defines") or [],
+                               **({"functional_model": extra["functional_model"]} if "functional_model" in extra else {})}}
+               if extra and (extra.get("generated") or extra.get("models") or extra.get("functional_verilog")) else {})}
 
 
 _ERRORLINE = re.compile(r"^(%Error|%Fatal|Error|Fatal|\[\d+\] %Error)|Assertion failed|\$fatal|\bERROR\b")
@@ -575,6 +593,9 @@ def submit_sim(jobs: Jobs, project_path: Path, lib_dir: Path, top: str, title: s
             **({"unresolved": [m["message"] for m in dep.missing]} if dep.missing else {}),
             **({"models": [str(m) for m in extra.get("models") or []], "defines": extra.get("defines") or [],
                 "from_schematic": sorted(extra.get("cells") or {})} if extra and (extra.get("models") or extra.get("generated")) else {}),
+            **({"functional_model": extra["functional_model"], "model_warnings": extra.get("model_warnings", []),
+                "functional_model_file": "src/undine-models/functional.v"}
+               if extra and extra.get("functional_model") else {}),
             **(meta or {}))
     try:
         jobs.track(job)                                         # refused once the server is stopping (sim.STOPPING)
@@ -594,6 +615,8 @@ def _run(jobs: Jobs, job: Job, exe: str, top: str, files: list[str], more: list[
         if not jobs.record(job, state="running", started=t0, phase="build"):
             return
         with log.open("w") as out:
+            for warning in job.status().get("model_warnings", []):
+                out.write(f"Warning: {warning}\n")
             build = [exe, "--binary", "--timing", "--trace", "-Wno-fatal", "-Wno-lint", "-Wno-style", "-j", "4",
                      "--top-module", top, "-Mdir", "obj", *[f"src/{f}" for f in files], *more]
             out.write("$ " + " ".join(build) + "\n")

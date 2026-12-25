@@ -137,6 +137,15 @@ limits = [
     "Magic may extract MOSCAPs as LV NMOS transistors",
 ]
 
+[profile.stdcell_functional]
+commit = "e73adb4045731ddec21634146d536380057f6a26"
+liberty = "libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib"
+sha256 = "34163f3e7de9f854afac57332ba06f1739b78e7ac35660a8a5ddd39c570124ad"
+
+[profile.stdcell_functional.cells]
+sg13cmos5l_inv_1 = [["A", "input"], ["Y", "output"]]
+sg13cmos5l_dfrbpq_1 = [["CLK", "input"], ["D", "input"], ["Q", "output"], ["RESET_B", "input"]]
+
 # Convert the PDK's LV MOS calls to LVS elements. This scale writes W and L in metres, which the deck expects.
 [profile.stdcell_lvs]
 mos = 'sg13_lv_[np]mos'

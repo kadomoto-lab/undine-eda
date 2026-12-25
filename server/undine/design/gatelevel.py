@@ -251,6 +251,117 @@ def of_cell(prj, lib: str, cell: str, supplies: dict[str, str] | None = None) ->
 _CALL = re.compile(r"\b([A-Za-z_][\w$]*)\s+(?:#\s*\(.*?\)\s*)?\\?[A-Za-z_][\w$\[\].]*\s*\(", re.S)
 
 
+# Only the generated-model path needs module-level reachability. Keep the installed-model path below intact.
+_RTL_UNIT = re.compile(
+    r"\b(?P<kind>module|macromodule|interface|program|primitive|checker)\s+"
+    r"(?:(?:automatic|static)\s+)?(?P<name>[A-Za-z_]\w*)\b(?P<body>.*?)"
+    r"\bend(?:module|(?P=kind))\b", re.S)
+
+
+def _functional_inputs(prj, lib, top, schematics, files, profile) -> dict:
+    from undine.design import functional_models, intent, rtl
+
+    lib_dir = prj.library(lib).path
+    deps = rtl.dependency_libs(prj, lib)
+    modules, source_defs, source_texts = {}, {}, {}
+    dependency_sources = {}
+    for owner, directory in deps.items():
+        try:
+            dependency_sources[owner] = rtl.sources(directory)
+        except cellpath.FlatLayoutError:
+            continue
+    for owner, paths in [(None, files), *dependency_sources.items()]:
+        for file in paths:
+            text = rtl._bare(file.read_text(errors="replace"))
+            source_texts[file] = text
+            source_defs[file] = rtl.definitions(text)
+            always = set(rtl.definitions(rtl._unconditional(text)))
+            for unit in _RTL_UNIT.finditer(text):
+                name = unit["name"]
+                if name in source_defs[file]:
+                    modules.setdefault(name, []).append((owner, file, unit["body"], name in always))
+
+    generated, schem, taken, used = {}, {}, {}, set()
+    seen, reached, absent, todo = set(), set(), {}, [(None, top, None)]
+    standard_cells = prj.pdk.profile.stdcell
+    saw_standard_cell = False
+    conflicts = []
+    while todo:
+        at, name, caller = todo.pop()
+        if (at, name) in seen:
+            continue
+        seen.add((at, name))
+        standard = standard_cells(name) is not None
+        saw_standard_cell |= standard
+        candidates = modules.get(name, [])
+        local = [entry for entry in candidates if entry[0] is None]
+        same_dep = [entry for entry in candidates if at is not None and entry[0] == at]
+        if same_dep and not standard:
+            # Like rtl.resolve: a dependency's internal helpers belong to that library.
+            candidates = same_dep
+        elif local:
+            candidates = local
+        elif name in schematics:
+            if name not in schem:
+                res = of_cell(prj, lib, name, intent.load(intent.path_of(lib_dir, name))["supplies"])
+                if res.get("error"):
+                    raise ValueError(f"Cannot netlist schematic {name}: {res['error']}")
+                generated[f"{name}.v"] = res["text"]
+                schem[name] = "schematic"
+                todo.extend((None, c, None) for c in res["cells"])
+            continue
+        if candidates:
+            owner, file, _, _ = candidates[0]
+            if (standard and len(candidates) > 1) or len({entry[0] for entry in candidates}) > 1:
+                places = ", ".join(f"{n or lib}/{f.name}" for n, f, _, _ in candidates)
+                conflicts.append(f"module {name} is defined more than once: {places}")
+            if standard and not candidates[0][3]:
+                conflicts.append(f"Standard-cell module {name} has only a conditional RTL definition")
+            reached.add(file)
+            if owner is not None:
+                taken[file] = owner
+            # Multiple alternative definitions in one ordinary RTL file can be valid after preprocessing.
+            # Follow all branches in that file; Verilator decides which definition to compile.
+            for _, candidate_file, body, _ in candidates:
+                if candidate_file == file:
+                    todo.extend((owner, m, file) for m in rtl.instantiated(body))
+        elif standard:
+            used.add(name)
+        elif caller is not None:
+            absent.setdefault(name, caller)
+
+    if not saw_standard_cell and not generated:
+        # Preserve ordinary RTL's whole-file dependency traversal and diagnostics exactly.
+        dep = rtl.resolve(lib_dir, top, deps, own=files, name=lib)
+        return {"generated": {}, "models": [], "defines": [], "cells": {}, "dependencies": dep}
+    if conflicts:
+        raise rtl.SourceError(conflicts[0])
+    # A partially used dependency file is still passed whole, so it must not redefine another source.
+    compiled_defs = {m for f in files for m in source_defs[f]} | set(schem)
+    for file, owner in taken.items():
+        conflict = sorted(compiled_defs.intersection(source_defs[file]))
+        if conflict:
+            raise rtl.SourceError(f"{owner}/{file.name} duplicates module(s) {', '.join(conflict)}")
+        compiled_defs.update(source_defs[file])
+    overlap = sorted(used & compiled_defs)
+    if overlap:
+        raise rtl.SourceError(f"Cannot generate model(s) for already defined module(s) {', '.join(overlap)}")
+    missing = rtl.missing_modules(lib_dir, lib, deps, dependency_sources, source_texts, reached, absent)
+    dep = rtl.DepRtl([(owner, f) for f, owner in taken.items()], {n: deps[n] for n in dict.fromkeys(taken.values())},
+                     missing)
+    out = {"generated": generated, "models": [], "defines": [], "cells": schem, "dependencies": dep}
+    if used:
+        compiled = [source_texts[f] for f in [*files, *taken]]
+        if any(re.search(r"(?m)^\s*`define\s+USE_POWER_PINS\b", text) for text in compiled):
+            raise ValueError("Generated standard-cell models have no power ports; turn off USE_POWER_PINS")
+        if any(rtl._INCLUDE.search(text) for text in compiled):
+            raise ValueError("Automatic standard-cell models require explicit RTL sources without includes; "
+                             "use project RTL models for " + ", ".join(sorted(used)))
+        model, meta, warnings = functional_models.models(prj.pdk, profile, used)
+        out.update(functional_verilog=model, functional_model=meta, model_warnings=warnings, stdcells=len(used))
+    return out
+
+
 def rtl_inputs(prj, lib: str, top: str) -> dict:
     """What a Verilator lint or simulation of `top` in library `lib` reads besides the library's RTL files: the
     gate-level netlists of the library's cells that have a schematic and no RTL and that the RTL instantiates (`top`
@@ -268,6 +379,8 @@ def rtl_inputs(prj, lib: str, top: str) -> dict:
     files = rtl.sources(lib_dir)
     pdk = prj.pdk
     schematics = {c for c, views in cellpath.cells_in(lib_dir).items() if ".sch" in views}
+    if pdk is not None and pdk.profile.stdcell_functional is not None:
+        return _functional_inputs(prj, lib, top, schematics, files, pdk.profile.stdcell_functional)
     dep = rtl.resolve(lib_dir, top, rtl.dependency_libs(prj, lib), own=files, name=lib,
                       known=lambda m: m in schematics or (pdk is not None and pdk.profile.stdcell(m) is not None))
     files = [*files, *dep.paths()]

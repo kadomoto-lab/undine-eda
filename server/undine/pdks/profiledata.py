@@ -437,6 +437,24 @@ class _Reader:
         for j, (pat, lib) in enumerate(p.stdcells):
             groups = self.regex(pat, path + ["stdcells", j, 0])
             self.library(lib, groups, path + ["stdcells", j, 1])
+        if p.stdcell_functional is not None:
+            f, fp = p.stdcell_functional, path + ["stdcell_functional"]
+            for key, size in (("commit", 40), ("sha256", 64)):
+                if not re.fullmatch(r"[0-9a-f]{%d}" % size, getattr(f, key)):
+                    raise self.err(fp + [key], f"expected {size} lowercase hex digits")
+            if not f.liberty.endswith(".lib") or _path_problem(f.liberty) or "{" in f.liberty or "}" in f.liberty:
+                raise self.err(fp + ["liberty"], "expected a relative Liberty file path")
+            if p.stdcell_verilog or p.stdcell_verilog_defines:
+                raise self.err(fp, "cannot combine generated and installed Verilog models")
+            if not f.cells:
+                raise self.err(fp + ["cells"], "expected at least one supported cell")
+            for name, pins in f.cells.items():
+                if not _IDENT.fullmatch(name) or p.stdcell(name) is None:
+                    raise self.err(fp + ["cells", name], "expected a standard-cell identifier")
+                if (len({pin for pin, _ in pins}) != len(pins)
+                        or not all(_IDENT.fullmatch(pin) and direction in ("input", "output") for pin, direction in pins)
+                        or not any(direction == "output" for _, direction in pins)):
+                    raise self.err(fp + ["cells", name], "expected unique functional port identifiers with directions and an output")
         if p.stdcell_lvs is not None:
             s, sp = p.stdcell_lvs, path + ["stdcell_lvs"]
             for k in ("mos", "resistor", "short", "physical"):

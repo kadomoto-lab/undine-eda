@@ -4406,6 +4406,8 @@ def run_rtl_sim(c: ToolCtx, a: dict):
         time.sleep(0.5)
     st = job.status()
     out = {"job": st["id"], "state": st["state"], **(st.get("summary") or {})}
+    if st.get("model_warnings"):
+        out["warnings"] = st["model_warnings"]
     if st.get("error"):
         out["error"] = st["error"]
     if st["state"] == "done" and (job.path / "wave.vcd").is_file():

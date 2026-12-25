@@ -71,6 +71,15 @@ STREAMOUT_PREFIX = r"[A-Z0-9]{2}_"
 
 
 @dataclass(frozen=True)
+class StdcellFunctional:
+    """A checked Liberty input and the supported module names and functional ports."""
+    commit: str
+    liberty: str
+    sha256: str
+    cells: dict[str, tuple[tuple[str, str], ...]]
+
+
+@dataclass(frozen=True)
 class StdcellLvs:
     """How the KLayout LVS of a layout with the PDK's standard cells reads them (checks/stdcells.py). The reference gets
     each standard cell it calls from the library's SPICE file (libs.ref/<lib>/spice/<lib>.spice): its transistor calls
@@ -354,6 +363,7 @@ class Profile:
     # Verilator's lint and simulation of a gate-level netlist (gatelevel.rtl_inputs); none: not offered
     stdcell_verilog: tuple[str, ...] = ()
     stdcell_verilog_defines: tuple[str, ...] = ()
+    stdcell_functional: StdcellFunctional | None = None
     stdcell_lvs: StdcellLvs | None = None              # KLayout LVS of layouts with standard cells (None: as drawn)
     stdcell_tie: str = ""                              # the tie cell a constant input takes its 1 / 0 from (its pins)
     stack: Stack | None = None                         # connectivity and drawing rules (None: those tools refuse)

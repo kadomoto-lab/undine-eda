@@ -108,6 +108,26 @@ not reported. A standard cell that the RTL defines itself (a stub) is taken from
 every standard cell it uses, no models are read. The power pins are inside `` `ifdef USE_POWER_PINS ``, which these runs leave undefined, so a
 testbench connects the logic ports only.
 
+#### Generated functional models for SG13CMOS5L
+
+With IHP-Open-PDK `e73adb40`, Lint and Simulate can generate functional models for
+`sg13cmos5l_inv_1` and `sg13cmos5l_dfrbpq_1` using the installed typical Liberty file. Install
+[Yosys](https://yosyshq.net/yosys/) and put `yosys` on the server's PATH or in `UNDINE_TOOLS/bin`.
+Yosys 0.72 is recommended. Other versions produce a warning and the run attempts generation.
+
+The top circuit's project RTL definitions take priority, followed by its dependencies and generated
+models. Yosys is optional when existing RTL covers all the required cells. Automatic generation
+reports unsupported cell names, missing tools and invalid models before Verilator starts. Use
+explicit RTL sources when generating models. An include directive or a definition of `USE_POWER_PINS` in any RTL file
+Verilator would read blocks generation, including in library files the top does not use. A needed standard cell defined only in a conditional block
+is reported by name, including definitions inside `ifndef`.
+
+The generated models cover two-state logic with no timing or power behavior. Leave
+`USE_POWER_PINS` undefined. The local Undine store reuses generated models for the same Liberty
+hash, exact Yosys version and cell selection. Each simulation job keeps the Verilog it used
+under `src/undine-models/` and records its hash and generation inputs. Version warnings appear in
+lint messages and the simulation log.
+
 ## LibreLane: RTL to GDS
 
 The **LibreLane** tab builds the cell's layout from its RTL with [LibreLane](https://librelane.readthedocs.io/). A

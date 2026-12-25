@@ -955,6 +955,7 @@
     "FUNCTIONAL",
     "UNIT_DELAY="
    ],
+   "stdcell_functional": null,
    "stdcell_lvs": {
     "$": "StdcellLvs",
     "mos": "sky130_fd_pr__(special_)?[np]fet\\w*",
@@ -1863,6 +1864,7 @@
    ],
    "stdcell_verilog": [],
    "stdcell_verilog_defines": [],
+   "stdcell_functional": null,
    "stdcell_lvs": null,
    "stdcell_tie": "",
    "stack": {
@@ -2877,6 +2879,7 @@
    ],
    "stdcell_verilog": [],
    "stdcell_verilog_defines": [],
+   "stdcell_functional": null,
    "stdcell_lvs": null,
    "stdcell_tie": "",
    "stack": {
@@ -3547,6 +3550,50 @@
    ],
    "stdcell_verilog": [],
    "stdcell_verilog_defines": [],
+   "stdcell_functional": {
+    "$": "StdcellFunctional",
+    "commit": "e73adb4045731ddec21634146d536380057f6a26",
+    "liberty": "libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib",
+    "sha256": "34163f3e7de9f854afac57332ba06f1739b78e7ac35660a8a5ddd39c570124ad",
+    "cells": {
+     "dict": [
+      [
+       "sg13cmos5l_inv_1",
+       [
+        [
+         "A",
+         "input"
+        ],
+        [
+         "Y",
+         "output"
+        ]
+       ]
+      ],
+      [
+       "sg13cmos5l_dfrbpq_1",
+       [
+        [
+         "CLK",
+         "input"
+        ],
+        [
+         "D",
+         "input"
+        ],
+        [
+         "Q",
+         "output"
+        ],
+        [
+         "RESET_B",
+         "input"
+        ]
+       ]
+      ]
+     ]
+    }
+   },
    "stdcell_lvs": {
     "$": "StdcellLvs",
     "mos": "sg13_lv_[np]mos",
@@ -3864,6 +3911,7 @@
    ],
    "stdcell_verilog": [],
    "stdcell_verilog_defines": [],
+   "stdcell_functional": null,
    "stdcell_lvs": null,
    "stdcell_tie": "",
    "stack": null,
